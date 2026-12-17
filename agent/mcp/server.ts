@@ -19,8 +19,10 @@ import {
   bridgePublish,
   bridgeQueueCancel,
   bridgeQueueEnqueue,
+  bridgeQueueRebalance,
   bridgeQueueResume,
   bridgeQueueStatus,
+  bridgeRateLimits,
   bridgeRecipes,
   bridgeRemoveConnectedAccount,
   bridgeSyncRecipes,
@@ -335,6 +337,21 @@ const TOOLS = [
         jobId: { type: "string" },
       },
       required: ["jobId"],
+    },
+  },
+  {
+    name: "postpilot_rate_limits",
+    description: "查询 15 大平台发布频率与单账号 24 小时防限流安全上限策略（每平台每小时 1 条并行 + 单日安全上限）。",
+    inputSchema: { type: "object" as const, properties: {} },
+  },
+  {
+    name: "postpilot_rebalance_queue",
+    description: "按各平台每小时 1 条公平轮转与 24 小时防限流安全上限重新排布当前在途自主队列。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        intervalMinutes: { type: "number", description: "同平台相邻槽位最小间隔分钟数，默认 60" },
+      },
     },
   },
   {
@@ -707,6 +724,26 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (typeof a.jobId !== "string" || !a.jobId) return bridgeFailure(new Error("INVALID_INPUT"));
       try {
         return jsonResult(await bridgeQueueCancel(a.jobId));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_rate_limits": {
+      try {
+        return jsonResult(await bridgeRateLimits());
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_rebalance_queue": {
+      try {
+        return jsonResult(
+          await bridgeQueueRebalance({
+            intervalMinutes: typeof a.intervalMinutes === "number" ? a.intervalMinutes : undefined,
+          }),
+        );
       } catch (error) {
         return bridgeFailure(error);
       }

@@ -16,9 +16,11 @@ import {
   bridgePublish,
   bridgeQueueCancel,
   bridgeQueueEnqueue,
+  bridgeQueueRebalance,
   bridgeQueueResume,
   bridgeQueueStatus,
   bridgeQueueTick,
+  bridgeRateLimits,
   bridgeRecipes,
   bridgeReloadExtension,
   bridgeRemoveConnectedAccount,
@@ -104,6 +106,7 @@ async function main() {
         "account-connect",
         "account-remove",
         "matrix",
+        "rate-limits",
         "drafts",
         "draft",
         "draft-save",
@@ -115,6 +118,7 @@ async function main() {
         "queue-enqueue",
         "queue-resume",
         "queue-cancel",
+        "queue-rebalance",
         "queue-tick",
         "extension-reload",
         "wechat-mp-config",
@@ -279,6 +283,7 @@ async function main() {
     return await bridgeRemoveConnectedAccount(accountId);
   }
   if (command === "matrix") return { capabilities: await bridgeCapabilities() };
+  if (command === "rate-limits") return await bridgeRateLimits();
   if (command === "queue") {
     const filter = await readOptionalInput(values);
     return await bridgeQueueStatus({
@@ -309,6 +314,12 @@ async function main() {
     const data = await readInput(values);
     if (typeof data.jobId !== "string" || !data.jobId) fail("INVALID_INPUT");
     return await bridgeQueueCancel(data.jobId);
+  }
+  if (command === "queue-rebalance") {
+    const data = await readOptionalInput(values);
+    return await bridgeQueueRebalance({
+      intervalMinutes: typeof data.intervalMinutes === "number" ? data.intervalMinutes : undefined,
+    });
   }
   if (command === "queue-tick") {
     return await bridgeQueueTick();

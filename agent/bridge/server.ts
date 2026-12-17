@@ -12,6 +12,7 @@ import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { sanitizeWeixinChannelShortTitle } from "../core/adapt.js";
+import { listPlatformRateLimits } from "../core/rate-limits.js";
 import { type BiliupPublishInput, executeBiliupPublish } from "../engines/biliup.js";
 import { type CdpStepAction, executeCdpActions } from "../engines/cdp.js";
 import {
@@ -1065,6 +1066,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       json(res, 200, { ok: true, result });
       return;
     }
+    if (action === "rebalance") {
+      const result = await autonomousScheduler.rebalanceQueue({
+        intervalMinutes: typeof body.intervalMinutes === "number" ? body.intervalMinutes : undefined,
+      });
+      void autonomousScheduler.tick().catch(() => undefined);
+      json(res, 200, { ok: true, result });
+      return;
+    }
     if (action === "tick") {
       const result = await autonomousScheduler.tick();
       json(res, 200, { ok: true, result: { ...result, summary: autonomousScheduler.getSummary() } });
@@ -1462,6 +1471,20 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       return;
     }
     const result = await autonomousScheduler.cancelJob(body.jobId.trim());
+    json(res, 200, { ok: true, result });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/rate-limits") {
+    json(res, 200, { ok: true, result: { policies: listPlatformRateLimits() } });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/queue/rebalance") {
+    const body = await readBody(req);
+    const result = await autonomousScheduler.rebalanceQueue({
+      intervalMinutes: typeof body.intervalMinutes === "number" ? body.intervalMinutes : undefined,
+    });
     json(res, 200, { ok: true, result });
     return;
   }

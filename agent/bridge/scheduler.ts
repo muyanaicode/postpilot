@@ -11,6 +11,7 @@ import { chmod, copyFile, mkdir, readFile, readdir, rename, stat, unlink, writeF
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sanitizeWeixinChannelShortTitle } from "../core/adapt.js";
+import { getPlatformRateLimitPolicy } from "../core/rate-limits.js";
 import {
   type WeChatMpPublishParams,
   type WeChatMpPublishReceipt,
@@ -184,6 +185,9 @@ export interface SchedulerDeps {
   isWeChatMpConfigured?: () => Promise<boolean>;
   nowMs?: () => number;
   pacingMs?: number;
+  perPlatformUploadCooldownMs?: number;
+  enforceDailySafetyCaps?: boolean;
+  platformDailyCapOverrides?: Record<string, number>;
   bilibiliMaxActive?: number;
   kuaishouMaxPer24h?: number;
   quotaRetryDelayMs?: number;
@@ -222,7 +226,6 @@ const MIN_NATIVE_SCHEDULE_LEAD_MS = 125 * 60_000;
 const DEFAULT_QUOTA_RETRY_MS = 30 * 60_000;
 const DEFAULT_UPLOAD_RETRY_MS = 20 * 60_000;
 const DEFAULT_BILIBILI_MAX_ACTIVE = 7;
-const DEFAULT_KUAISHOU_MAX_24H = 4;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 function ceilTo15Min(ms: number): number {
@@ -555,9 +558,50 @@ export class AutonomousDripScheduler {
       }
     }
     for (const [key, list] of Object.entries(this.state.platformRecentDispatches)) {
-      if (key === "VIDEO_KUAISHOU" || key.startsWith("VIDEO_KUAISHOU::")) {
-        this.state.platformRecentDispatches[key] = (list ?? []).filter((ts) => now - ts < ONE_DAY_MS);
+      const pruned = (list ?? []).filter((ts) => now - ts < ONE_DAY_MS);
+      if (pruned.length > 0) {
+        this.state.platformRecentDispatches[key] = pruned;
+      } else {
+        delete this.state.platformRecentDispatches[key];
       }
+    }
+  }
+
+  private resolveDailyCap(platform: string): number {
+    const explicit = this.deps.platformDailyCapOverrides?.[platform];
+    if (typeof explicit === "number" && Number.isFinite(explicit) && explicit >= 1) {
+      return Math.floor(explicit);
+    }
+    if (platform === "VIDEO_KUAISHOU" && typeof this.deps.kuaishouMaxPer24h === "number") {
+      return Math.max(1, Math.floor(this.deps.kuaishouMaxPer24h));
+    }
+    return getPlatformRateLimitPolicy(platform).safeDailyMax;
+  }
+
+  private collectPlatformRecent24hTimestamps(now: number, platform: string, accountId?: string): number[] {
+    this.prunePlatformCounters(now);
+    const scopeKey = this.quotaScopeKey(platform, accountId);
+    const merged = new Set<number>();
+    for (const ts of this.state.platformRecentDispatches[scopeKey] ?? []) {
+      if (ts > 0 && now - ts < ONE_DAY_MS) merged.add(ts);
+    }
+    for (const job of this.state.jobs) {
+      if (job.status !== "completed") continue;
+      if (!this.sameAccountScope(job, { platform, accountId })) continue;
+      const doneMs = Date.parse(job.completedAt || job.updatedAt || "");
+      if (Number.isFinite(doneMs) && doneMs > 0 && now - doneMs < ONE_DAY_MS) {
+        merged.add(doneMs);
+      }
+    }
+    return [...merged].sort((a, b) => a - b);
+  }
+
+  private recordPlatformDispatch(platform: string, accountId: string | undefined, timestampMs: number): void {
+    const scopeKey = this.quotaScopeKey(platform, accountId);
+    const list = this.state.platformRecentDispatches[scopeKey] ?? [];
+    if (!list.includes(timestampMs)) {
+      list.push(timestampMs);
+      this.state.platformRecentDispatches[scopeKey] = list;
     }
   }
 
@@ -1128,6 +1172,104 @@ export class AutonomousDripScheduler {
     return { cancelled: true, summary: this.getSummary() };
   }
 
+  async rebalanceQueue(opts?: {
+    intervalMinutes?: number;
+  }): Promise<{ rebalanced: number; summary: AutonomousQueueSummary }> {
+    await this.load();
+    const now = this.now();
+    this.prunePlatformCounters(now);
+    const baseIntervalMinutes =
+      typeof opts?.intervalMinutes === "number" && Number.isFinite(opts.intervalMinutes) && opts.intervalMinutes >= 1
+        ? Math.min(Math.floor(opts.intervalMinutes), 10_080)
+        : DEFAULT_DRIP_INTERVAL_MINUTES;
+    const biliMax = this.deps.bilibiliMaxActive ?? DEFAULT_BILIBILI_MAX_ACTIVE;
+
+    const activeJobs = this.state.jobs.filter(
+      (job) => job.status === "pending" || job.status === "waiting_quota_window",
+    );
+    if (activeJobs.length === 0) {
+      return { rebalanced: 0, summary: this.getSummary() };
+    }
+
+    const activeIds = new Set(activeJobs.map((j) => j.id));
+    const grouped = new Map<string, { platform: string; accountId?: string; jobs: AutonomousQueueJob[] }>();
+    for (const job of activeJobs) {
+      const scopeKey = this.quotaScopeKey(job.platform, job.accountId);
+      const entry = grouped.get(scopeKey) ?? { platform: job.platform, accountId: job.accountId, jobs: [] };
+      entry.jobs.push(job);
+      grouped.set(scopeKey, entry);
+    }
+
+    let rebalanced = 0;
+    for (const { platform, accountId, jobs: group } of grouped.values()) {
+      group.sort((a, b) => a.scheduledAtMs - b.scheduledAtMs || a.createdAt.localeCompare(b.createdAt));
+      const policy = getPlatformRateLimitPolicy(platform);
+      const dailyCap = this.resolveDailyCap(platform);
+      const intervalMs = Math.max(baseIntervalMinutes, policy.minIntervalMinutes) * 60_000;
+      const simDispatches = [...this.collectPlatformRecent24hTimestamps(now, platform, accountId)];
+      const occupied = this.collectOccupiedPlatformSlots(platform, now, activeIds, accountId);
+
+      for (const job of group) {
+        let dispatchMs = Math.max(
+          now,
+          simDispatches.length > 0 ? (simDispatches[simDispatches.length - 1] ?? now) + intervalMs : now,
+        );
+
+        while (true) {
+          const activeInWindow = simDispatches.filter((ts) => dispatchMs - ts < ONE_DAY_MS);
+          if (activeInWindow.length < dailyCap) break;
+          const releaseBase = activeInWindow[activeInWindow.length - dailyCap] ?? activeInWindow[0] ?? dispatchMs;
+          const nextOpen = releaseBase + ONE_DAY_MS + 60_000;
+          dispatchMs = Math.max(dispatchMs + 60_000, nextOpen);
+        }
+
+        if (platform === "VIDEO_BILIBILI") {
+          while (true) {
+            const activeSlots = occupied.filter((ts) => ts > dispatchMs).sort((a, b) => a - b);
+            if (activeSlots.length < biliMax) break;
+            const releaseSlot = activeSlots[activeSlots.length - biliMax] ?? activeSlots[0] ?? dispatchMs;
+            dispatchMs = Math.max(dispatchMs + 60_000, releaseSlot + 60_000);
+          }
+        }
+
+        if (job.strategy === "native_schedule") {
+          const minPub = ceilTo15Min(dispatchMs + MIN_NATIVE_SCHEDULE_LEAD_MS);
+          const nextSched = this.allocateFreeSlot(minPub, true, occupied, intervalMs);
+          job.scheduledAtMs = nextSched;
+          job.scheduledAt = new Date(nextSched).toISOString();
+          job.nextAttemptAtMs = dispatchMs;
+        } else {
+          const nextSched = this.allocateFreeSlot(dispatchMs, false, occupied, intervalMs);
+          job.scheduledAtMs = nextSched;
+          job.scheduledAt = new Date(nextSched).toISOString();
+          job.nextAttemptAtMs = nextSched;
+          dispatchMs = nextSched;
+        }
+
+        const recentAtNow = simDispatches.filter((ts) => now - ts < ONE_DAY_MS).length;
+        if (job.nextAttemptAtMs > now + 60_000) {
+          job.status = "waiting_quota_window";
+          job.lastReason =
+            recentAtNow >= dailyCap
+              ? platform === "VIDEO_KUAISHOU"
+                ? `kuaishou_rolling_24h_cap_${dailyCap}`
+                : `daily_safety_cap_${dailyCap}`
+              : "hourly_platform_pacing";
+        } else {
+          job.status = "pending";
+          job.lastReason = undefined;
+        }
+        job.updatedAt = new Date(now).toISOString();
+        simDispatches.push(dispatchMs);
+        simDispatches.sort((a, b) => a - b);
+        rebalanced += 1;
+      }
+    }
+
+    await this.save();
+    return { rebalanced, summary: this.getSummary() };
+  }
+
   private buildBrowserSyncData(job: AutonomousQueueJob, now: number): Record<string, unknown> {
     const isFutureNativeSchedule = job.strategy === "native_schedule" && job.scheduledAtMs > now + 5 * 60_000;
     const isDynamic = job.platform.startsWith("DYNAMIC_");
@@ -1189,14 +1331,33 @@ export class AutonomousDripScheduler {
       const quotaRetryMs = this.deps.quotaRetryDelayMs ?? DEFAULT_QUOTA_RETRY_MS;
       const uploadRetryMs = this.deps.uploadTimeoutRetryMs ?? DEFAULT_UPLOAD_RETRY_MS;
       const biliMax = this.deps.bilibiliMaxActive ?? DEFAULT_BILIBILI_MAX_ACTIVE;
-      const ksMax = this.deps.kuaishouMaxPer24h ?? DEFAULT_KUAISHOU_MAX_24H;
       const pacingMs = this.deps.pacingMs ?? DEFAULT_PACING_MS;
+      const enforceDailySafetyCaps = this.deps.enforceDailySafetyCaps !== false;
+      const perPlatformCooldownMs =
+        this.deps.perPlatformUploadCooldownMs !== undefined
+          ? Math.max(0, this.deps.perPlatformUploadCooldownMs)
+          : pacingMs === 0
+            ? 0
+            : DEFAULT_DRIP_INTERVAL_MINUTES * 60_000;
 
-      const candidates = this.state.jobs
-        .filter(
-          (job) => (job.status === "pending" || job.status === "waiting_quota_window") && job.nextAttemptAtMs <= now,
-        )
-        .sort((a, b) => a.scheduledAtMs - b.scheduledAtMs || a.createdAt.localeCompare(b.createdAt));
+      const lastDispatchByScope = new Map<string, number>();
+      const rawCandidates = this.state.jobs.filter(
+        (job) => (job.status === "pending" || job.status === "waiting_quota_window") && job.nextAttemptAtMs <= now,
+      );
+      for (const job of rawCandidates) {
+        const scopeKey = this.quotaScopeKey(job.platform, job.accountId);
+        if (!lastDispatchByScope.has(scopeKey)) {
+          const recent = this.collectPlatformRecent24hTimestamps(now, job.platform, job.accountId);
+          lastDispatchByScope.set(scopeKey, recent.length > 0 ? (recent[recent.length - 1] ?? 0) : 0);
+        }
+      }
+
+      const candidates = rawCandidates.sort((a, b) => {
+        const lastA = lastDispatchByScope.get(this.quotaScopeKey(a.platform, a.accountId)) ?? 0;
+        const lastB = lastDispatchByScope.get(this.quotaScopeKey(b.platform, b.accountId)) ?? 0;
+        if (lastA !== lastB) return lastA - lastB;
+        return a.scheduledAtMs - b.scheduledAtMs || a.createdAt.localeCompare(b.createdAt);
+      });
 
       let stateMutated = false;
 
@@ -1227,6 +1388,7 @@ export class AutonomousDripScheduler {
             job.lastError = undefined;
             job.completedAt = new Date(finishedNow).toISOString();
             job.updatedAt = job.completedAt;
+            this.recordPlatformDispatch(job.platform, job.accountId, finishedNow);
             await this.save();
             await this.cleanupUnusedMedia();
             return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };
@@ -1292,13 +1454,45 @@ export class AutonomousDripScheduler {
           }
         }
 
-        // 快手 rolling 24h cap check (independent per account!)
-        if (job.platform === "VIDEO_KUAISHOU") {
-          if (this.countKuaishouRecent24h(now, job.accountId) >= ksMax) {
-            const reopenAt = this.earliestKuaishouWindowOpenMs(now, job.accountId);
+        // All-platform rolling 24h anti-shadowban safety cap check (independent per account!)
+        const recent24h = this.collectPlatformRecent24hTimestamps(now, job.platform, job.accountId);
+        if (enforceDailySafetyCaps) {
+          const dailyCap = this.resolveDailyCap(job.platform);
+          if (recent24h.length >= dailyCap) {
+            const releaseBase = recent24h[recent24h.length - dailyCap] ?? recent24h[0] ?? now;
+            const reopenAt = releaseBase + ONE_DAY_MS + 60_000;
             job.status = "waiting_quota_window";
-            job.lastReason = "kuaishou_rolling_24h_cap_4";
-            job.nextAttemptAtMs = reopenAt ? Math.min(reopenAt, now + quotaRetryMs) : now + quotaRetryMs;
+            job.lastReason =
+              job.platform === "VIDEO_KUAISHOU"
+                ? `kuaishou_rolling_24h_cap_${dailyCap}`
+                : `daily_safety_cap_${dailyCap}`;
+            job.nextAttemptAtMs = Math.min(reopenAt, now + quotaRetryMs);
+            if (job.scheduledAtMs < reopenAt) {
+              const occupied = this.collectOccupiedPlatformSlots(job.platform, now, new Set([job.id]), job.accountId);
+              const isNative = job.strategy === "native_schedule";
+              const nextSlot = this.allocateFreeSlot(
+                isNative ? reopenAt + MIN_NATIVE_SCHEDULE_LEAD_MS : reopenAt,
+                isNative,
+                occupied,
+                DEFAULT_DRIP_INTERVAL_MINUTES * 60_000,
+              );
+              job.scheduledAtMs = nextSlot;
+              job.scheduledAt = new Date(nextSlot).toISOString();
+            }
+            job.updatedAt = new Date(now).toISOString();
+            stateMutated = true;
+            continue;
+          }
+        }
+
+        // Per-(platform, accountId) 1h upload/dispatch cooldown (prevents back-to-back burst uploads)
+        if (perPlatformCooldownMs > 0 && recent24h.length > 0) {
+          const latestTs = recent24h[recent24h.length - 1] ?? 0;
+          if (latestTs > 0 && now - latestTs < perPlatformCooldownMs) {
+            const nextUploadAt = latestTs + perPlatformCooldownMs;
+            job.status = "waiting_quota_window";
+            job.lastReason = "hourly_platform_pacing";
+            job.nextAttemptAtMs = nextUploadAt;
             job.updatedAt = new Date(now).toISOString();
             stateMutated = true;
             continue;
@@ -1376,12 +1570,7 @@ export class AutonomousDripScheduler {
             list.push(job.scheduledAtMs);
             this.state.platformActiveSlots[scopeKey] = list;
           }
-          if (job.platform === "VIDEO_KUAISHOU") {
-            const scopeKey = this.quotaScopeKey("VIDEO_KUAISHOU", job.accountId);
-            const list = this.state.platformRecentDispatches[scopeKey] ?? [];
-            list.push(finishedNow);
-            this.state.platformRecentDispatches[scopeKey] = list;
-          }
+          this.recordPlatformDispatch(job.platform, job.accountId, finishedNow);
           await this.save();
           await this.cleanupUnusedMedia();
           return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };

@@ -52,6 +52,7 @@ import {
 } from "~postpilot/gtm";
 import { getLocale } from "~postpilot/i18n";
 import { getImageConfig } from "~postpilot/image";
+import { getPlatformRateLimitPolicy } from "../../agent/core/rate-limits";
 import PlatformLogo from "./PlatformLogo";
 
 const DEFAULT_STUDIO_ENDPOINT = "https://studio.pulseagent.io";
@@ -1656,6 +1657,10 @@ export default function WorkspaceAgents({
                 const rowAccountKey = resolveAccountKeyForPlatformName(row.platform);
                 const rowAccounts = accountsByKey.get(rowAccountKey) ?? [];
                 const accountSuffix = formatPlatformAccountSuffix(rowAccounts, 2);
+                const ratePolicy = getPlatformRateLimitPolicy(row.platform);
+                const rateHint = isZh
+                  ? `每小时 1 条 · 单日上限 ${ratePolicy.safeDailyMax} 条`
+                  : `1/hr · Safe cap ${ratePolicy.safeDailyMax}/day`;
                 return (
                   <li key={row.platform}>
                     <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -1665,6 +1670,9 @@ export default function WorkspaceAgents({
                           · {accountSuffix}
                         </span>
                       )}
+                      <span className="pp-account-meta" data-queue-platform-rate-limit={row.platform}>
+                        ({rateHint})
+                      </span>
                     </div>
                     <div
                       style={{

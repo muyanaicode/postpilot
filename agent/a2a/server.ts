@@ -12,6 +12,8 @@ import {
   bridgeEngineExecute,
   bridgePlatforms,
   bridgePublish,
+  bridgeQueueRebalance,
+  bridgeRateLimits,
   bridgeRecipes,
   bridgeSyncRecipes,
   bridgeTask,
@@ -39,6 +41,8 @@ const AGENT_CARD = {
     { id: "lint-content", name: "发布前体检", description: "检查内容是否符合平台规范" },
     { id: "check-accounts", name: "账号检查", description: "读取扩展缓存的平台账号" },
     { id: "list-platforms", name: "平台列表", description: "列出扩展平台与本地内容画像" },
+    { id: "get-rate-limits", name: "频率与限流上限", description: "查询 15 大平台每小时 1 条与单日防限流安全上限策略" },
+    { id: "rebalance-queue", name: "重排自主队列", description: "按跨平台公平轮转与单日安全上限重排在途任务" },
     { id: "draft-management", name: "草稿管理", description: "通过本机 bridge 列出/读取/保存/恢复/删除草稿" },
   ],
 };
@@ -182,6 +186,24 @@ async function handleTask(task: any): Promise<any> {
       }
     }
 
+    case "get-rate-limits": {
+      try {
+        return await bridgeRateLimits();
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "rebalance-queue": {
+      try {
+        return await bridgeQueueRebalance({
+          intervalMinutes: typeof data.intervalMinutes === "number" ? data.intervalMinutes : undefined,
+        });
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
     case "dual-engine-publish": {
       if ((data.engine !== "biliup" && data.engine !== "cdp") || !data.params || typeof data.params !== "object") {
         return { error: "engine (biliup|cdp) and params are required" };
@@ -200,6 +222,9 @@ async function handleTask(task: any): Promise<any> {
 
 function detectSkill(message: string): string {
   const lower = message.toLowerCase();
+  if (lower.includes("重排") || lower.includes("rebalance")) return "rebalance-queue";
+  if (lower.includes("频率") || lower.includes("限流") || lower.includes("rate limit") || lower.includes("上限"))
+    return "get-rate-limits";
   if (lower.includes("配方") || lower.includes("recipe"))
     return lower.includes("同步") || lower.includes("sync") ? "sync-recipes" : "get-recipes";
   if (lower.includes("biliup") || lower.includes("cdp") || lower.includes("双引擎")) return "dual-engine-publish";

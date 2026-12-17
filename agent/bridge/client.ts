@@ -623,6 +623,17 @@ export async function bridgeQueueTick(): Promise<Record<string, unknown>> {
   });
 }
 
+export async function bridgeQueueRebalance(input?: { intervalMinutes?: number }): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/queue/rebalance", {
+    method: "POST",
+    body: JSON.stringify(input ?? {}),
+  });
+}
+
+export async function bridgeRateLimits(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/rate-limits");
+}
+
 export async function bridgeReloadExtension(): Promise<{ reloading: boolean }> {
   return request<{ reloading: boolean }>(await ensureBridge(), "/v1/extension/reload", {
     method: "POST",
