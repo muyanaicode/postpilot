@@ -3,8 +3,17 @@ import type { PlasmoCSConfig } from "plasmo";
 import type { ExtensionExternalRequest, ExtensionExternalResponse } from "~types/external";
 
 export const config: PlasmoCSConfig = {
-  matches: ["<all_urls>"],
-  run_at: "document_start",
+  matches: [
+    "https://console.paibaowork.com/*",
+    "https://geo.paibaowork.com/*",
+    "https://sdr.paibaowork.com/*",
+    "https://console.pulseagent.io/*",
+    "https://geo.pulseagent.io/*",
+    "https://sdr.pulseagent.io/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+  ],
+  run_at: "document_idle",
 };
 
 const ACTIONS_NOT_NEED_TRUST_DOMAIN = ["MULTIPOST_EXTENSION_REQUEST_TRUST_DOMAIN"];
@@ -29,7 +38,7 @@ function postResponse(event: MessageEvent, response: ExtensionExternalResponse<u
   window.postMessage(response, targetOrigin);
 }
 
-async function authorizeRequest(request: ExtensionExternalRequest<unknown>, event: MessageEvent): Promise<boolean> {
+async function authorizeRequest(request: ExtensionExternalRequest<unknown>, _event: MessageEvent): Promise<boolean> {
   if (ACTIONS_NOT_NEED_TRUST_DOMAIN.includes(getRightAction(request.action))) return true;
 
   try {

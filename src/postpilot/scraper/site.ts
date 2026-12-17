@@ -15,18 +15,18 @@ export interface SiteScraperConfig {
   digest?: ValueSelector[];
 }
 
-function readFirst(selectors: ValueSelector[] | undefined): string {
+function readFirst(doc: Document, selectors: ValueSelector[] | undefined): string {
   for (const candidate of selectors ?? []) {
-    const element = document.querySelector(candidate.selector);
+    const element = doc.querySelector(candidate.selector);
     const value = candidate.attribute ? element?.getAttribute(candidate.attribute) : element?.textContent;
     if (value?.trim()) return value.trim();
   }
   return "";
 }
 
-function readHtml(selectors: string[]): string {
+function readHtml(doc: Document, selectors: string[]): string {
   for (const selector of selectors) {
-    const content = document.querySelector(selector)?.innerHTML;
+    const content = doc.querySelector(selector)?.innerHTML;
     if (content?.trim()) return content.trim();
   }
   return "";
@@ -36,21 +36,16 @@ function normalizeUrl(value: string): string {
   return value.startsWith("//") ? `https:${value}` : value;
 }
 
-export async function scrapeConfiguredSite(config: SiteScraperConfig): Promise<ArticleData | undefined> {
-  console.debug(`${config.label} spider ...`);
-
-  const title = readFirst(config.title);
-  const content = readHtml(config.content);
-  if (!title || !content) {
-    console.log("failedToGetArticleContent");
-    return;
-  }
+export async function scrapeConfiguredSite(doc: Document, config: SiteScraperConfig): Promise<ArticleData | undefined> {
+  const title = readFirst(doc, config.title);
+  const content = readHtml(doc, config.content);
+  if (!title || !content) return;
 
   return {
     title,
-    author: readFirst(config.author),
-    cover: normalizeUrl(readFirst(config.cover)),
+    author: readFirst(doc, config.author),
+    cover: normalizeUrl(readFirst(doc, config.cover)),
     content: preprocessor(content),
-    digest: readFirst(config.digest),
+    digest: readFirst(doc, config.digest),
   };
 }

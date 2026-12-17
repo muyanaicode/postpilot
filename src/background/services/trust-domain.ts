@@ -6,6 +6,69 @@ import { TRUSTED_DOMAINS_STORAGE_KEY, ensureLegacyVendorCleanup } from "./vendor
 const storage = new Storage({ area: "local" });
 
 const AUTHORIZE_EXTERNAL_REQUEST = "MULTIPOST_EXTENSION_AUTHORIZE_EXTERNAL_REQUEST";
+const CUSTOM_TRUSTED_SCRIPT_ID = "postpilot-custom-trusted-domains";
+
+function resolveExtensionContentScriptFiles(): string[] {
+  const scripts = chrome.runtime.getManifest().content_scripts || [];
+  for (const entry of scripts) {
+    const jsFiles = Array.isArray(entry.js) ? entry.js : [];
+    if (jsFiles.some((file) => /(?:^|\/)extension(?:\.[^/]+)?\.js$/i.test(file))) {
+      return jsFiles;
+    }
+  }
+  return [];
+}
+
+function toTrustedMatchPattern(domain: string): string | null {
+  const cleaned = domain
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/.*$/, "");
+  if (!cleaned || cleaned.includes("/") || cleaned.includes(" ")) return null;
+  if (cleaned === "localhost" || cleaned === "127.0.0.1") return null;
+  if ((FIRST_PARTY_CONSOLE_HOSTS as readonly string[]).includes(cleaned)) return null;
+  if (!/^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(cleaned)) {
+    return null;
+  }
+  return `https://${cleaned}/*`;
+}
+
+export async function syncTrustedDomainContentScripts(): Promise<void> {
+  if (!chrome.scripting?.registerContentScripts) return;
+  try {
+    await ensureLegacyVendorCleanup();
+    const trustedDomains =
+      (await storage.get<Array<{ id: string; domain: string }>>(TRUSTED_DOMAINS_STORAGE_KEY)) || [];
+    const matches = Array.from(
+      new Set(
+        trustedDomains
+          .map((item) => (typeof item?.domain === "string" ? toTrustedMatchPattern(item.domain) : null))
+          .filter((pattern): pattern is string => Boolean(pattern)),
+      ),
+    );
+    const existing = await chrome.scripting
+      .getRegisteredContentScripts({ ids: [CUSTOM_TRUSTED_SCRIPT_ID] })
+      .catch(() => []);
+    if (existing.length > 0) {
+      await chrome.scripting.unregisterContentScripts({ ids: [CUSTOM_TRUSTED_SCRIPT_ID] }).catch(() => {});
+    }
+    if (matches.length === 0) return;
+    const js = resolveExtensionContentScriptFiles();
+    if (js.length === 0) return;
+    await chrome.scripting.registerContentScripts([
+      {
+        id: CUSTOM_TRUSTED_SCRIPT_ID,
+        matches,
+        js,
+        runAt: "document_idle",
+        persistAcrossSessions: true,
+      },
+    ]);
+  } catch (error) {
+    console.warn("PostPilot custom trusted-domain script sync skipped", error instanceof Error ? error.name : "Error");
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -81,6 +144,7 @@ async function manageTrustedDomains(request: Record<string, unknown>, sendRespon
         (await storage.get<Array<{ id: string; domain: string }>>(TRUSTED_DOMAINS_STORAGE_KEY)) || [];
       const updatedDomains = trustedDomains.filter((item) => item.id !== domainId);
       await storage.set(TRUSTED_DOMAINS_STORAGE_KEY, updatedDomains);
+      await syncTrustedDomainContentScripts();
       sendResponse({ success: true, trustedDomains: updatedDomains });
     } catch (error) {
       sendResponse({ success: false, message: String(error instanceof Error ? error.message : error) });
@@ -169,6 +233,9 @@ export const trustDomainMessageHandler = (request: unknown, sender: chrome.runti
             isExtensionPage(authSender)
           ) {
             const { trusted, status } = message;
+            if (trusted) {
+              void syncTrustedDomainContentScripts();
+            }
             sendResponse({ trusted, status });
             authSendResponse("success");
             chrome.runtime.onMessage.removeListener(trustDomainListener);

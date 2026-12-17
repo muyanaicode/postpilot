@@ -39,13 +39,15 @@ import {
   tabsManagerHandleTabUpdated,
   tabsManagerMessageHandler,
 } from "./services/tabs";
-import { trustDomainMessageHandler } from "./services/trust-domain";
+import { syncTrustedDomainContentScripts, trustDomainMessageHandler } from "./services/trust-domain";
 import { ensureLegacyVendorCleanup } from "./services/vendor-cleanup";
 
 // PostPilot：本分支不依赖任何上游在线服务。
 // 每次 Service Worker 启动即清理上游账号关联数据与 multipost.app 默认信任域，
 // 保证授权检查永远看不到上游默认可信域（与 onInstalled 使用的是同一个幂等 Promise）。
-void ensureLegacyVendorCleanup().catch(console.error);
+void ensureLegacyVendorCleanup()
+  .then(() => syncTrustedDomainContentScripts())
+  .catch(console.error);
 const publicationRecovery = recoverInterruptedPublications(Date.now());
 void publicationRecovery.catch((error) =>
   console.error("PostPilot publication recovery failed", error instanceof Error ? error.name : "Error"),
@@ -59,7 +61,9 @@ chrome.runtime.onInstalled.addListener((object) => {
     chrome.runtime.openOptionsPage(); // PostPilot：安装后打开本地编辑器
   }
   // 安装与升级都要迁移历史数据（幂等，可重复执行）
-  void ensureLegacyVendorCleanup().catch(console.error);
+  void ensureLegacyVendorCleanup()
+    .then(() => syncTrustedDomainContentScripts())
+    .catch(console.error);
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
 });
 

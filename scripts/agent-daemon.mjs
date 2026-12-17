@@ -141,6 +141,18 @@ async function installLaunchd() {
   const bridgeDist = path.join(ROOT, "agent", "dist", "bridge", "server.js");
   const a2aDist = path.join(ROOT, "agent", "dist", "a2a", "server.js");
   if (!fs.existsSync(bridgeDist) || !fs.existsSync(a2aDist)) {
+    const tscBin = path.join(ROOT, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
+    if (fs.existsSync(tscBin)) {
+      const built = spawnSync(tscBin, ["-p", path.join(ROOT, "agent", "tsconfig.json")], {
+        cwd: ROOT,
+        stdio: "inherit",
+      });
+      if (built.status !== 0) {
+        throw new Error("Failed to build agent runtime (`tsc -p agent/tsconfig.json`).");
+      }
+    }
+  }
+  if (!fs.existsSync(bridgeDist) || !fs.existsSync(a2aDist)) {
     throw new Error("Run `pnpm agent:build` first so agent/dist/{bridge,a2a}/server.js exist");
   }
   fs.mkdirSync(LOG_DIR, { recursive: true, mode: 0o700 });
@@ -215,6 +227,55 @@ async function installLaunchd() {
   process.exit(1);
 }
 
+async function startDetachedSupervisor() {
+  const daemonScript = path.join(ROOT, "scripts", "agent-daemon.mjs");
+  const bridgeDist = path.join(ROOT, "agent", "dist", "bridge", "server.js");
+  const a2aDist = path.join(ROOT, "agent", "dist", "a2a", "server.js");
+  if (!fs.existsSync(bridgeDist) || !fs.existsSync(a2aDist)) {
+    const tscBin = path.join(ROOT, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
+    if (fs.existsSync(tscBin)) {
+      spawnSync(tscBin, ["-p", path.join(ROOT, "agent", "tsconfig.json")], { cwd: ROOT, stdio: "inherit" });
+    }
+  }
+  if (!fs.existsSync(bridgeDist) || !fs.existsSync(a2aDist)) {
+    throw new Error("Run `pnpm agent:build` first so agent/dist/{bridge,a2a}/server.js exist");
+  }
+  fs.mkdirSync(LOG_DIR, { recursive: true, mode: 0o700 });
+  const outFd = fs.openSync(LOG_PATH, "a");
+  const child = spawn(process.execPath, [daemonScript, "run"], {
+    cwd: ROOT,
+    detached: true,
+    stdio: ["ignore", outFd, outFd],
+    env: { ...process.env, POSTPILOT_BRIDGE_PORT: String(BRIDGE_PORT), POSTPILOT_A2A_PORT: String(A2A_PORT) },
+  });
+  child.unref();
+  fs.writeFileSync(path.join(LOG_DIR, "agent-hub.pid"), `${child.pid}\n`, { mode: 0o600 });
+  for (let i = 0; i < 20; i += 1) {
+    const st = await getStatus();
+    if (st.bridgeOnline && st.a2aOnline) {
+      console.log(JSON.stringify({ ok: true, started: true, mode: "detached", pid: child.pid, log: LOG_PATH, status: st }, null, 2));
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  const finalSt = await getStatus();
+  console.error(JSON.stringify({ ok: false, started: true, warning: "services still booting", status: finalSt }, null, 2));
+  process.exit(1);
+}
+
+async function initCompanion() {
+  const existing = await getStatus();
+  if (existing.ok) {
+    console.log(JSON.stringify({ ok: true, alreadyRunning: true, status: existing }, null, 2));
+    return;
+  }
+  if (process.platform === "darwin") {
+    await installLaunchd();
+    return;
+  }
+  await startDetachedSupervisor();
+}
+
 const cmd = process.argv[2] || "status";
 if (cmd === "run") {
   await runSupervisor();
@@ -222,9 +283,11 @@ if (cmd === "run") {
   const st = await getStatus();
   console.log(JSON.stringify(st, null, 2));
   if (!st.ok) process.exit(1);
+} else if (cmd === "init") {
+  await initCompanion();
 } else if (cmd === "install-launchd") {
   await installLaunchd();
 } else {
-  console.error("Usage: node scripts/agent-daemon.mjs [run|status|install-launchd]");
+  console.error("Usage: node scripts/agent-daemon.mjs [init|run|status|install-launchd]");
   process.exit(2);
 }

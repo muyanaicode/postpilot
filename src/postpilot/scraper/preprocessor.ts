@@ -16,7 +16,6 @@ export function preprocessor(content: string, options: PreprocessorOptions = def
     const parser = new DOMParser();
     const doc = parser.parseFromString(content, "text/html");
 
-    // 处理图片
     Array.from(doc.getElementsByTagName("img")).forEach((img) => {
       if (!img.getAttribute("referrerpolicy")) {
         img.setAttribute("referrerpolicy", "no-referrer");
@@ -24,7 +23,6 @@ export function preprocessor(content: string, options: PreprocessorOptions = def
       const dataSrc = img.getAttribute("data-src");
       if (dataSrc) {
         img.setAttribute("src", dataSrc);
-        console.debug("设置src为data-src", dataSrc);
       }
       const src = img.getAttribute("src");
       if (src?.startsWith("//")) {
@@ -34,34 +32,27 @@ export function preprocessor(content: string, options: PreprocessorOptions = def
       img.removeAttribute("title");
     });
 
-    // 处理视频
     Array.from(doc.getElementsByTagName("video")).forEach((video) => {
       const poster = video.getAttribute("poster");
       if (poster && video.parentNode) {
         const img = doc.createElement("img");
         img.setAttribute("src", poster);
         video.parentNode.replaceChild(img, video);
-        console.debug("将视频替换为图片", video, img);
       } else if (video.parentNode) {
         video.parentNode.removeChild(video);
       }
     });
 
-    // 移除特定标签
     if (resolvedOptions.tagsToRemove?.length) {
       resolvedOptions.tagsToRemove.forEach((tag) => {
         doc.querySelectorAll(tag).forEach((el) => el.remove());
       });
     }
 
-    // 移除不可编辑的元素
     if (resolvedOptions.removeNonEditableElements) {
-      const nonEditableElements = doc.querySelectorAll('*[contenteditable="false"]');
-      console.debug("不可编辑的元素 ", nonEditableElements);
-      nonEditableElements.forEach((el) => el.remove());
+      doc.querySelectorAll('*[contenteditable="false"]').forEach((el) => el.remove());
     }
 
-    // 移除空段落
     if (resolvedOptions.removeEmptyParagraphs) {
       doc.querySelectorAll("p").forEach((p) => {
         if (p.innerHTML.trim() === "") {
@@ -78,7 +69,7 @@ export function preprocessor(content: string, options: PreprocessorOptions = def
 
     return doc.body.innerHTML;
   } catch (error) {
-    console.error("预处理内容时出错:", error);
-    return content; // 发生错误时返回原始内容
+    console.error("PostPilot scraper preprocessing failed", error instanceof Error ? error.name : "Error");
+    return content;
   }
 }

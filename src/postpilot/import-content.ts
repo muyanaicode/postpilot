@@ -5,6 +5,7 @@ import type { Draft } from "~drafts/types";
 import type { FileData } from "~sync/common";
 import { uiError } from "./i18n";
 import { renderMarkdown } from "./markup";
+import { scrapeContentFromDocument } from "./scraper/default";
 
 const IMPORT_TIMEOUT_MS = 60_000;
 const turndown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
@@ -111,6 +112,68 @@ export async function importFile(file: File): Promise<ImportedContent> {
   return { title: file.name.replace(/\.[^.]+$/, ""), ...imported, format, sourceFile };
 }
 
+async function captureRenderedTabDom(): Promise<{ finalUrl: string; html: string }> {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  for (let attempt = 0; attempt < 50 && !document.body; attempt++) {
+    await sleep(100);
+  }
+  const requestedWait = Number(new URLSearchParams(window.location.search).get("wait") || 0);
+  if (Number.isFinite(requestedWait) && requestedWait > 0) {
+    await sleep(Math.min(requestedWait, 30) * 1000);
+  }
+  const href = window.location.href;
+  const host = window.location.hostname;
+  if (host === "x.com") {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const el = document.querySelector("div[data-testid='longformRichTextComponent'] > div");
+      if (el?.textContent?.trim()) break;
+      await sleep(1000);
+    }
+  } else if (href.includes("notion.site/")) {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (document.querySelector("div.notion-page-content")) break;
+      await sleep(500);
+    }
+  } else if (document.body) {
+    const startHeight = document.body.scrollHeight;
+    if (startHeight > window.innerHeight) {
+      window.scrollTo({ top: startHeight, behavior: "smooth" });
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          window.removeEventListener("scroll", onScroll);
+          clearTimeout(timer);
+          resolve();
+        };
+        const onScroll = () => {
+          if (document.body && window.innerHeight + window.scrollY >= document.body.offsetHeight - 4) {
+            finish();
+          }
+        };
+        const timer = setTimeout(finish, 3000);
+        window.addEventListener("scroll", onScroll);
+        onScroll();
+      });
+      await sleep(400);
+    }
+  }
+  for (const img of Array.from(document.querySelectorAll("img"))) {
+    const dataSrc = img.getAttribute("data-src");
+    const raw = dataSrc || img.getAttribute("src");
+    if (!raw) continue;
+    try {
+      const resolved = new URL(raw, href).href;
+      if (dataSrc) img.setAttribute("data-src", resolved);
+      if (img.getAttribute("src")) img.setAttribute("src", resolved);
+    } catch {
+      // ignore unresolvable image URL
+    }
+  }
+  return { finalUrl: window.location.href, html: document.documentElement.outerHTML };
+}
+
 async function scrapeUrl(url: string): Promise<unknown> {
   const tab = await chrome.tabs.create({ url, active: false });
   const tabId = tab.id!;
@@ -138,13 +201,20 @@ async function scrapeUrl(url: string): Promise<unknown> {
         })
         .catch((cause) => finish(cause));
     });
-    return await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(uiError("wsImportTimeout")), IMPORT_TIMEOUT_MS);
-      chrome.tabs
-        .sendMessage(tabId, { type: "MULTIPOST_EXTENSION_REQUEST_SCRAPER_START" })
-        .then(resolve, reject)
-        .finally(() => clearTimeout(timer));
+    const executed = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: captureRenderedTabDom,
     });
+    const captured = executed?.[0]?.result as { finalUrl?: string; html?: string } | undefined;
+    if (!captured?.html) return null;
+    const finalUrl = captured.finalUrl || url;
+    const parsedDoc = new DOMParser().parseFromString(captured.html, "text/html");
+    if (!parsedDoc.querySelector("base") && parsedDoc.head) {
+      const base = parsedDoc.createElement("base");
+      base.href = finalUrl;
+      parsedDoc.head.prepend(base);
+    }
+    return await scrapeContentFromDocument(parsedDoc, finalUrl);
   } finally {
     await chrome.tabs
       .remove(tabId)

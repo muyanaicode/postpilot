@@ -244,6 +244,7 @@ export default function WorkspaceAgents({
   const [checking, setChecking] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [copiedCompanionCmd, setCopiedCompanionCmd] = useState(false);
 
   const [vocCategory, setVocCategory] = useState("bug");
   const [vocPlatform, setVocPlatform] = useState("VIDEO_WEIXINCHANNEL");
@@ -696,6 +697,26 @@ export default function WorkspaceAgents({
     }
   }
 
+  async function handleCopyCompanionInit() {
+    const cmd = "npx --yes github:muyanaicode/postpilot init";
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedCompanionCmd(true);
+      setAutonomousNotice({
+        ok: true,
+        text: isZh
+          ? "已复制 24/7 后台排期组件安装命令，粘贴到终端运行即可自动启动并在本页生效。"
+          : "Copied 1-command 24/7 companion installer — run it in your terminal, then refresh this page.",
+      });
+      setTimeout(() => setCopiedCompanionCmd(false), 3000);
+    } catch {
+      setAutonomousNotice({
+        ok: false,
+        text: isZh ? `自动复制受限，请手动在终端运行：${cmd}` : `Clipboard unavailable. Run in your terminal: ${cmd}`,
+      });
+    }
+  }
+
   async function handleToggleAutonomousMode(next: boolean) {
     setAutonomousEnabled(next);
     setAutonomousNotice(null);
@@ -903,7 +924,7 @@ export default function WorkspaceAgents({
           ok: false,
           text: isZh
             ? "未连接到本地多账号守护服务，已为你直接打开平台登录页（需多号并存时请先确保后台守护服务运行）。"
-            : "Local multi-account daemon is offline; opened the platform login page directly.",
+            : "Local multi-account companion is offline; opened the platform login page directly.",
         });
       }
     } finally {
@@ -1544,6 +1565,36 @@ export default function WorkspaceAgents({
             ? "开启自动投递后，AI 助手排期的系列内容将由本机 24/7 后台调度器自动错峰投递，遇到平台日限额自动排队续传，仅在登录失效、滑块验证或未认证公众号需扫码时暂停提醒你。"
             : "When autonomous mode is enabled, series scheduled by your AI assistant run on the 24/7 background drip scheduler, respect platform quota windows, and pause only when login, CAPTCHA, or QR verification requires you."}
         </p>
+
+        {extStatus !== null && !extStatus.paired && (
+          <div className="pp-connected-empty" data-companion-onboarding style={{ marginBottom: 12 }}>
+            <p>
+              {isZh
+                ? "浏览器直连模式已就绪：手动创作、AI 多渠道改写、云端 AI 助手暂存草稿与一键填充 100+ 平台编辑器均可立即使用，无需安装任何本地组件。如需 24/7 后台错峰自动排期或同平台多账号隔离空间，可复制下方一键命令启动本机伴侣。"
+                : "Browser Direct Mode is ready: writing drafts, AI channel adaptation, cloud AI assistant staging, and 1-click filling across 100+ platforms work immediately with zero local install. Want 24/7 unattended drip scheduling or isolated multi-account spaces? Install the optional local companion in one command."}
+            </p>
+            <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
+              <button
+                type="button"
+                className="pp-primary"
+                data-action="copy-companion-init"
+                onClick={() => void handleCopyCompanionInit()}>
+                {copiedCompanionCmd ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                {copiedCompanionCmd
+                  ? isZh
+                    ? "已复制安装命令"
+                    : "Installer Command Copied"
+                  : isZh
+                    ? "复制 24/7 后台伴侣安装命令"
+                    : "Copy 1-Command 24/7 Companion Installer"}
+              </button>
+              <button type="button" disabled={checking} onClick={() => void handleCheckConnection()}>
+                <RefreshCw size={14} aria-hidden="true" />
+                {isZh ? "重新检测伴侣状态" : "Re-check Companion"}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div
           className="pp-backup-actions"

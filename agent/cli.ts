@@ -1,6 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   bridgeAccounts,
@@ -99,6 +101,8 @@ async function main() {
   if (values.help || !command)
     return {
       commands: [
+        "init",
+        "daemon-status",
         "login",
         "whoami",
         "platforms",
@@ -142,6 +146,24 @@ async function main() {
         status: "bridge",
       },
     };
+  if (command === "init" || command === "daemon-status") {
+    const baseDir = typeof __dirname === "string" ? __dirname : process.cwd();
+    const candidateRoot = resolve(baseDir, "..", "..");
+    const repoRoot = existsSync(join(candidateRoot, "scripts", "agent-daemon.mjs"))
+      ? candidateRoot
+      : resolve(baseDir, "..");
+    const daemonScript = join(repoRoot, "scripts", "agent-daemon.mjs");
+    const sub = command === "init" ? "init" : "status";
+    const run = spawnSync(process.execPath, [daemonScript, sub], { cwd: repoRoot, encoding: "utf8" });
+    if (run.status !== 0) {
+      throw new Error((run.stderr || run.stdout || `DAEMON_${sub.toUpperCase()}_FAILED`).trim());
+    }
+    try {
+      return JSON.parse(run.stdout);
+    } catch {
+      return { output: run.stdout.trim() };
+    }
+  }
   const sessionPath = join(homedir(), ".postpilot", "cloud-session.json");
   if (command === "login") {
     const brand = values.brand === "pulseagent" ? "pulseagent" : "paibaowork";
