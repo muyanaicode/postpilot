@@ -1,0 +1,245 @@
+// PostPilot A2A Server
+// Agent-to-Agent 协议实现
+
+import { createServer } from "node:http";
+import {
+  bridgeAccounts,
+  bridgeDraft,
+  bridgeDraftDelete,
+  bridgeDraftRestore,
+  bridgeDraftSave,
+  bridgeDrafts,
+  bridgeEngineExecute,
+  bridgePlatforms,
+  bridgePublish,
+  bridgeRecipes,
+  bridgeSyncRecipes,
+  bridgeTask,
+} from "../bridge/client.js";
+import { lint, ruleAdapt } from "../core/adapt.js";
+import { getProfile, listPlatforms } from "../core/profiles.js";
+
+const A2A_PORT = Number(process.env.POSTPILOT_A2A_PORT || 8796);
+
+const AGENT_CARD = {
+  name: "PostPilot Agent",
+  description: "PostPilot v1.0 多渠道适配、Ed25519 云端签名 DOM Recipes 热更新、静默排期发布与 CDP/biliup 双引擎调度",
+  version: "1.0.0",
+  url: `http://127.0.0.1:${A2A_PORT}`,
+  capabilities: { streaming: false, pushNotifications: false },
+  defaultInputModes: ["text/plain", "application/json"],
+  defaultOutputModes: ["text/plain", "application/json"],
+  skills: [
+    { id: "adapt-content", name: "内容适配", description: "将母稿适配为各平台的原生版本" },
+    { id: "publish-content", name: "内容发布", description: "在本机扩展中创建静默投递（需 bridge）" },
+    { id: "dual-engine-publish", name: "双引擎直传", description: "经 biliup 协议或无焦点 CDP 引擎执行发布" },
+    { id: "get-recipes", name: "查询签名配方", description: "读取已验签的声明式 DOM Recipes" },
+    { id: "sync-recipes", name: "热更新配方", description: "从云端拉取并验签最新 DOM Recipes" },
+    { id: "task-status", name: "任务状态", description: "读取发布任务台账" },
+    { id: "lint-content", name: "发布前体检", description: "检查内容是否符合平台规范" },
+    { id: "check-accounts", name: "账号检查", description: "读取扩展缓存的平台账号" },
+    { id: "list-platforms", name: "平台列表", description: "列出扩展平台与本地内容画像" },
+    { id: "draft-management", name: "草稿管理", description: "通过本机 bridge 列出/读取/保存/恢复/删除草稿" },
+  ],
+};
+
+const send = (res: any, code: number, body: any) => {
+  res.writeHead(code, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+};
+
+const unavailable = (operation: string) => ({
+  error: { code: "CAPABILITY_NOT_CONNECTED", message: `${operation}尚未接通，本次未执行。` },
+});
+
+const bridgeError = (error: unknown) => ({
+  error: {
+    code: error instanceof Error ? error.message : "BRIDGE_ERROR",
+    message: error instanceof Error ? error.message : String(error),
+  },
+});
+
+async function handleTask(task: any): Promise<any> {
+  const message = task.message?.parts?.[0]?.text || "";
+  const data = task.data || {};
+
+  // Route based on message content or explicit skill
+  const skill = task.skill || detectSkill(message);
+
+  switch (skill) {
+    case "adapt-content": {
+      const { title, content, tags, platforms, useAI } = data;
+      if (useAI) return unavailable("AI 适配");
+      const master = { title, content, tags };
+      const variants: Record<string, any> = {};
+      for (const key of platforms || []) {
+        const profile = getProfile(key);
+        if (profile) variants[key] = ruleAdapt(master, profile);
+      }
+      return { variants };
+    }
+
+    case "publish-content": {
+      const syncData =
+        data.syncData && typeof data.syncData === "object"
+          ? data.syncData
+          : {
+              platforms: Array.isArray(data.platforms) ? data.platforms.map((name: string) => ({ name })) : [],
+              isAutoPublish: data.autoPublish === true,
+              data:
+                data.data && typeof data.data === "object"
+                  ? data.data
+                  : {
+                      title: data.title ?? "",
+                      content: data.content ?? "",
+                      tags: Array.isArray(data.tags) ? data.tags : [],
+                      images: [],
+                      videos: [],
+                    },
+            };
+      try {
+        const result = await bridgePublish(
+          syncData,
+          Number.isInteger(data.sourceWindowId) ? data.sourceWindowId : undefined,
+        );
+        return { ...result, note: "Delivery started; poll task-status. Auto-publish only runs on verified channels." };
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "task-status": {
+      if (typeof data.taskId !== "string" || !data.taskId) return { error: "taskId is required" };
+      try {
+        return await bridgeTask(data.taskId);
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "lint-content": {
+      const { platform, title, content, tags, imageCount, videoCount, audioCount, kind } = data;
+      const profile = getProfile(platform);
+      if (!profile) return { error: "Unknown platform" };
+      const issues = lint({ title, content, tags }, profile, imageCount || 0, { kind, videoCount, audioCount });
+      return { issues, pass: issues.filter((i: any) => i.level === "error").length === 0 };
+    }
+
+    case "check-accounts":
+      try {
+        return { accounts: await bridgeAccounts() };
+      } catch (error) {
+        return bridgeError(error);
+      }
+
+    case "list-platforms": {
+      const profiles = listPlatforms().map((key) => ({ key, ...getProfile(key) }));
+      try {
+        const platforms = await bridgePlatforms();
+        return { source: "extension", platforms, profiles };
+      } catch (error) {
+        return { source: "local-profiles", platforms: profiles, bridgeError: bridgeError(error) };
+      }
+    }
+
+    case "draft-management": {
+      try {
+        if (typeof data.draftId === "string" && data.delete === true) {
+          return await bridgeDraftDelete(data.draftId);
+        }
+        if (typeof data.draftId === "string" && Number.isInteger(data.version)) {
+          return await bridgeDraftRestore(data.draftId, data.version);
+        }
+        if (data.draft && typeof data.draft === "object" && !Array.isArray(data.draft)) {
+          return await bridgeDraftSave(data.draft, typeof data.draftId === "string" ? data.draftId : undefined);
+        }
+        if (typeof data.draftId === "string") return await bridgeDraft(data.draftId);
+        return {
+          drafts: await bridgeDrafts(typeof data.status === "string" ? data.status : undefined),
+        };
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "get-recipes": {
+      try {
+        return await bridgeRecipes();
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "sync-recipes": {
+      try {
+        return await bridgeSyncRecipes({
+          ...(typeof data.sourceUrl === "string" && data.sourceUrl ? { sourceUrl: data.sourceUrl } : {}),
+          ...(typeof data.allowSameVersion === "boolean" ? { allowSameVersion: data.allowSameVersion } : {}),
+        });
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "dual-engine-publish": {
+      if ((data.engine !== "biliup" && data.engine !== "cdp") || !data.params || typeof data.params !== "object") {
+        return { error: "engine (biliup|cdp) and params are required" };
+      }
+      try {
+        return await bridgeEngineExecute({ engine: data.engine, params: data.params });
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    default:
+      return { error: `Unknown skill: ${skill}` };
+  }
+}
+
+function detectSkill(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes("配方") || lower.includes("recipe"))
+    return lower.includes("同步") || lower.includes("sync") ? "sync-recipes" : "get-recipes";
+  if (lower.includes("biliup") || lower.includes("cdp") || lower.includes("双引擎")) return "dual-engine-publish";
+  if (lower.includes("状态") || lower.includes("status") || lower.includes("task")) return "task-status";
+  if (lower.includes("草稿") || lower.includes("draft") || lower.includes("恢复")) return "draft-management";
+  if (lower.includes("账号") || lower.includes("account") || lower.includes("登录")) return "check-accounts";
+  if (lower.includes("适配") || lower.includes("adapt")) return "adapt-content";
+  if (lower.includes("发布") || lower.includes("publish") || lower.includes("同步")) return "publish-content";
+  if (lower.includes("体检") || lower.includes("lint") || lower.includes("检查")) return "lint-content";
+  if (lower.includes("平台") || lower.includes("platform")) return "list-platforms";
+  return "adapt-content";
+}
+
+createServer(async (req, res) => {
+  if (req.url === "/.well-known/agent.json") {
+    return send(res, 200, AGENT_CARD);
+  }
+
+  if (req.method === "POST" && req.url === "/tasks/send") {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    try {
+      const task = JSON.parse(raw);
+      const result = await handleTask(task);
+      send(res, 200, {
+        id: task.id || crypto.randomUUID(),
+        status: { state: result.error ? "failed" : "completed" },
+        artifacts: [{ parts: [{ type: "application/json", text: JSON.stringify(result) }] }],
+      });
+    } catch (e: any) {
+      send(res, 400, { error: e.message });
+    }
+    return;
+  }
+
+  // GET agent card
+  if (req.method === "GET" && req.url === "/") {
+    return send(res, 200, AGENT_CARD);
+  }
+
+  send(res, 404, { error: "not found" });
+}).listen(A2A_PORT, "127.0.0.1", () => {
+  console.log(`PostPilot A2A Server started on port ${A2A_PORT}`);
+});

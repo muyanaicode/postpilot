@@ -1,0 +1,2119 @@
+{
+  "records": [
+    {
+      "brand": "500px",
+      "entries": [
+        "directory:500px"
+      ],
+      "file": "500px.svg",
+      "bytes": 1300,
+      "originalBytes": 1300,
+      "sha256": "cee485ec932c1f093850a76d0d0ff64950490269519c357ebbea44d11c983ecf",
+      "source": "https://icon-sets.iconify.design/simple-icons/500px/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "51cto",
+      "entries": [
+        "ARTICLE_51CTO"
+      ],
+      "file": "51cto.webp",
+      "bytes": 468,
+      "originalBytes": 1908,
+      "sha256": "6692313505ba05b6fe06a3ff01b5b827e51946bdd7eaa2807109c3fb1df07047",
+      "source": "https://blog.51cto.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "acast",
+      "entries": [
+        "directory:acast"
+      ],
+      "file": "acast.webp",
+      "bytes": 426,
+      "originalBytes": 728,
+      "sha256": "09c9515f65e1d94f1fbe122dba182a6ec27c84d4909769a52e48d8367d0c95f4",
+      "source": "https://cdn.prod.website-files.com/67b6f863dda3a85687e777a6/67dc3038bbe4e190fa744089_favicon%20(2).png",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "alipay",
+      "entries": [
+        "VIDEO_ALIPAY"
+      ],
+      "file": "alipay.svg",
+      "bytes": 781,
+      "originalBytes": 781,
+      "sha256": "56cc9d0416b170c8a99a5de954610379085237f8897d88b7910b6c9d773ed49b",
+      "source": "https://icon-sets.iconify.design/simple-icons/alipay/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "aliyun",
+      "entries": [
+        "ARTICLE_ALIYUN"
+      ],
+      "file": "aliyun.svg",
+      "bytes": 518,
+      "originalBytes": 518,
+      "sha256": "575617b258651920d3962d66262f28fcadf1efe21f7303a5a64fbf9ae7e3755b",
+      "source": "https://icon-sets.iconify.design/simple-icons/alibabacloud/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "amazon-music-podcasts",
+      "entries": [
+        "directory:amazon-music-podcasts"
+      ],
+      "file": "amazon-music-podcasts.svg",
+      "bytes": 5095,
+      "originalBytes": 5095,
+      "sha256": "6911eeef964d38619478464b65cc6c6ca4473a6700f7764147685b2941d3e899",
+      "source": "https://icon-sets.iconify.design/simple-icons/amazonmusic/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "ameba-blog",
+      "entries": [
+        "directory:ameba-blog"
+      ],
+      "file": "ameba-blog.svg",
+      "bytes": 2507,
+      "originalBytes": 2507,
+      "sha256": "6a44be95e8bc424e83d7af57123b8a7eacbcf713c8237b1a60dd92686495d0f5",
+      "source": "https://icon-sets.iconify.design/simple-icons/ameba/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "apple-podcasts",
+      "entries": [
+        "directory:apple-podcasts"
+      ],
+      "file": "apple-podcasts.svg",
+      "bytes": 1886,
+      "originalBytes": 1886,
+      "sha256": "a86d7c76b7c3114d4c4be9b97bbdec59338e90ab284deae9a7227c1e772bbeea",
+      "source": "https://icon-sets.iconify.design/simple-icons/applepodcasts/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "audioboom",
+      "entries": [
+        "directory:audioboom"
+      ],
+      "file": "audioboom.svg",
+      "bytes": 795,
+      "originalBytes": 795,
+      "sha256": "7686cf6293200f21fe10586267180be728cba87806d1eeb5250b9d551227e4fa",
+      "source": "https://icon-sets.iconify.design/simple-icons/audioboom/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "autohome",
+      "entries": [
+        "ARTICLE_AUTOHOME"
+      ],
+      "file": "autohome.webp",
+      "bytes": 358,
+      "originalBytes": 4286,
+      "sha256": "12116c2b9ea9e7593156763ad722dc2fdfd152c95ff43ac5e935b2af702e8627",
+      "source": "https://www.autohome.com.cn/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "baijiahao",
+      "entries": [
+        "DYNAMIC_BAIJIAHAO",
+        "ARTICLE_BAIJIAHAO",
+        "VIDEO_BAIJIAHAO"
+      ],
+      "file": "baijiahao.webp",
+      "bytes": 1438,
+      "originalBytes": 16958,
+      "sha256": "ee4c980ee2382defe5a3df09a5981dbab8eecc3a5b4036df00255d843486c95b",
+      "source": "https://pic.rmb.bdstatic.com/10e1e2b43c35577e1315f0f6aad6ba24.vnd.microsoft.icon",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "band",
+      "entries": [
+        "directory:band"
+      ],
+      "file": "band.webp",
+      "bytes": 572,
+      "originalBytes": 33310,
+      "sha256": "51df7bda30c474af54807b15a1f8f5cc82c57b6896cdb603c10457f92045cf67",
+      "source": "https://band.us/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "beehiiv",
+      "entries": [
+        "directory:beehiiv"
+      ],
+      "file": "beehiiv.webp",
+      "bytes": 6112,
+      "originalBytes": 180975,
+      "sha256": "5a73eecd48ff6da1044aa84067487e9bc3c301e3e38b315ab4c3bd2ae672f4b9",
+      "source": "https://beehiiv-marketing-images.s3.amazonaws.com/Redesign2023/favicon.png",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "behance",
+      "entries": [
+        "directory:behance"
+      ],
+      "file": "behance.svg",
+      "bytes": 1409,
+      "originalBytes": 1409,
+      "sha256": "ab1ed2e2b54c265d0277cf3c7ccf11a52f9f2c4f511342ebc88477018ddf0a95",
+      "source": "https://icon-sets.iconify.design/simple-icons/behance/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "bilibili",
+      "entries": [
+        "DYNAMIC_BILIBILI",
+        "ARTICLE_BILIBILI",
+        "VIDEO_BILIBILI"
+      ],
+      "file": "bilibili.svg",
+      "bytes": 1042,
+      "originalBytes": 1042,
+      "sha256": "352f089e18cfbd7bd6acd773f5aa26175626be7c59d1922565eb29a42312c5e9",
+      "source": "https://icon-sets.iconify.design/simple-icons/bilibili/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "blogger",
+      "entries": [
+        "directory:blogger"
+      ],
+      "file": "blogger.svg",
+      "bytes": 604,
+      "originalBytes": 604,
+      "sha256": "3d3fc0393ff6e13b22c3ba0b6ab4189386f1463290ae6f6532d7cd24d2fceb0f",
+      "source": "https://icon-sets.iconify.design/simple-icons/blogger/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "bluesky",
+      "entries": [
+        "DYNAMIC_BLUESKY",
+        "VIDEO_BLUESKY"
+      ],
+      "file": "bluesky.svg",
+      "bytes": 553,
+      "originalBytes": 553,
+      "sha256": "e74207b36de97b3028babd9550526856c74145507c4e7d21f916865092c87cfe",
+      "source": "https://icon-sets.iconify.design/simple-icons/bluesky/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "brevo",
+      "entries": [
+        "directory:brevo"
+      ],
+      "file": "brevo.svg",
+      "bytes": 583,
+      "originalBytes": 583,
+      "sha256": "b1b53f0ae3cde8927a5977b2341c67b4acc20e67ffdb35ed6ddb1e9c8d49d273",
+      "source": "https://icon-sets.iconify.design/simple-icons/brevo/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "buttondown",
+      "entries": [
+        "directory:buttondown"
+      ],
+      "file": "buttondown.webp",
+      "bytes": 664,
+      "originalBytes": 1366,
+      "sha256": "c2dea3fb6b292a539c31abd5bc594e62f311625df2fbd37925f25935b208ac07",
+      "source": "https://buttondown.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "buy-me-a-coffee",
+      "entries": [
+        "directory:buy-me-a-coffee"
+      ],
+      "file": "buy-me-a-coffee.svg",
+      "bytes": 2418,
+      "originalBytes": 2418,
+      "sha256": "bf2b72625aed3dd8304955fccfdcd47fa39d8f6a2e109fed522f795962344bfe",
+      "source": "https://icon-sets.iconify.design/simple-icons/buymeacoffee/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "buzzsprout",
+      "entries": [
+        "directory:buzzsprout"
+      ],
+      "file": "buzzsprout.webp",
+      "bytes": 960,
+      "originalBytes": 15406,
+      "sha256": "c86ff98eb3834ea7f32323d2526a27e1f94a5ea0116351b3164c9ce514953170",
+      "source": "https://www.buzzsprout.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "campaign-monitor",
+      "entries": [
+        "directory:campaign-monitor"
+      ],
+      "file": "campaign-monitor.svg",
+      "bytes": 279,
+      "originalBytes": 279,
+      "sha256": "ac56d2d7c7791d1a15f77e2e2aa61b7650ead7642b3984629acf88b9da626c32",
+      "source": "https://icon-sets.iconify.design/simple-icons/campaignmonitor/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "captivate",
+      "entries": [
+        "directory:captivate"
+      ],
+      "file": "captivate.webp",
+      "bytes": 570,
+      "originalBytes": 995,
+      "sha256": "ee4abf3b1c51d1904930429ebfe614098070379a358837609c160382d70c49db",
+      "source": "https://www.captivate.fm/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "castbox",
+      "entries": [
+        "directory:castbox"
+      ],
+      "file": "castbox.svg",
+      "bytes": 1339,
+      "originalBytes": 1339,
+      "sha256": "5ecccb9355f3b0e660aada9ee4c109601ed259c152f4fd46918951fb9610223f",
+      "source": "https://icon-sets.iconify.design/simple-icons/castbox/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "chejiahao",
+      "entries": [
+        "VIDEO_CHEJIAHAO"
+      ],
+      "file": "chejiahao.webp",
+      "bytes": 452,
+      "originalBytes": 4286,
+      "sha256": "107b2d090b5066785efeff175a81062000f14eee17ea142faa77bb3903a15203",
+      "source": "https://z.autoimg.cn/www/pc/chejiahao/favicon.ico?v=1.3",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "cnblogs",
+      "entries": [
+        "ARTICLE_CNBLOGS"
+      ],
+      "file": "cnblogs.webp",
+      "bytes": 1676,
+      "originalBytes": 4286,
+      "sha256": "46dc2fee6248a6f38d928023e3c702b86a3b366713dcaf8a80fda72d060a5858",
+      "source": "https://common.cnblogs.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "csdn",
+      "entries": [
+        "ARTICLE_CSDN"
+      ],
+      "file": "csdn.svg",
+      "bytes": 2255,
+      "originalBytes": 2255,
+      "sha256": "8cae30e2a2d7ee8f7946bcc3a2e61e5db8789292e30992a7ea1a7eb5a58528db",
+      "source": "https://icon-sets.iconify.design/simple-icons/csdn/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "dailymotion",
+      "entries": [
+        "directory:dailymotion"
+      ],
+      "file": "dailymotion.svg",
+      "bytes": 1311,
+      "originalBytes": 1311,
+      "sha256": "f37059e444a8987d4df327c6b5134208ea1386c7acdcba27ad610d60dd56bf2c",
+      "source": "https://icon-sets.iconify.design/simple-icons/dailymotion/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "dayu",
+      "entries": [
+        "ARTICLE_DAYUHAO",
+        "VIDEO_DAYU"
+      ],
+      "file": "dayu.webp",
+      "bytes": 1634,
+      "originalBytes": 4286,
+      "sha256": "9eba6898e6e1de6215abba2bc632222760c4c981eda9d250ea7819ffdcd7e48a",
+      "source": "https://image.uc.cn/s/uae/g/1v/images/index/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "dedao",
+      "entries": [
+        "DYNAMIC_DEDAO"
+      ],
+      "file": "dedao.webp",
+      "bytes": 11280,
+      "originalBytes": 67646,
+      "sha256": "aa4060d9c35dc533015cc154e3d049359d6c4fa412249c0a01eed9193fe509ec",
+      "source": "https://www.dedao.cn/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "deezer-podcasts",
+      "entries": [
+        "directory:deezer-podcasts"
+      ],
+      "file": "deezer-podcasts.svg",
+      "bytes": 1151,
+      "originalBytes": 1151,
+      "sha256": "e62bf85c3f698da8d5c53ed71a3fd2d1476da31f6bfc95ec4a40404d9915e86c",
+      "source": "https://icon-sets.iconify.design/simple-icons/deezer/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "dev-community",
+      "entries": [
+        "directory:dev-community"
+      ],
+      "file": "dev-community.svg",
+      "bytes": 763,
+      "originalBytes": 763,
+      "sha256": "d3d6a54a4a299d1ab236e55dfa6963d775ce613f9736c16bfe9c6a5a0b220205",
+      "source": "https://icon-sets.iconify.design/simple-icons/devdotto/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "deviantart",
+      "entries": [
+        "directory:deviantart"
+      ],
+      "file": "deviantart.svg",
+      "bytes": 277,
+      "originalBytes": 277,
+      "sha256": "5958389496989bcea665dc3b3ad56b5334e6aca4404acc141d827b71b73a5e71",
+      "source": "https://icon-sets.iconify.design/simple-icons/deviantart/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "dewu",
+      "entries": [
+        "VIDEO_DEWU"
+      ],
+      "file": "dewu.webp",
+      "bytes": 984,
+      "originalBytes": 16958,
+      "sha256": "b159c1d8462e16bf3dc82d6e510420df3ada372f4a0d9dd976a8db0799efadbf",
+      "source": "https://creator.dewu.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "dingduanhao",
+      "entries": [
+        "ARTICLE_DINGDUANHAO"
+      ],
+      "file": "dingduanhao.webp",
+      "bytes": 4742,
+      "originalBytes": 11428,
+      "sha256": "cee57a42dfd14684fb1ca4e5a78693e4dfa57208c2b7d52d7e8b133f0c8d588d",
+      "source": "https://mp.topnews.cn/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "discord",
+      "entries": [
+        "directory:discord"
+      ],
+      "file": "discord.svg",
+      "bytes": 1113,
+      "originalBytes": 1113,
+      "sha256": "06d79e55d0b2c11dc870023c1c19a0c5b96be62c5579a8ff43a709c0645d3494",
+      "source": "https://icon-sets.iconify.design/simple-icons/discord/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "dlive",
+      "entries": [
+        "directory:dlive"
+      ],
+      "file": "dlive.webp",
+      "bytes": 3782,
+      "originalBytes": 7123,
+      "sha256": "16890fce85972b0f77f7d435397328229024ad0f7c2ba6ff6f8d1a418924214e",
+      "source": "https://dlive.tv/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "dongchedi",
+      "entries": [
+        "ARTICLE_DONGCHEDI"
+      ],
+      "file": "dongchedi.webp",
+      "bytes": 3420,
+      "originalBytes": 4884,
+      "sha256": "42dbcd7005bcc7ed32bca0d217824df22b93dde2c5979949d2b2bd1890cbb5c4",
+      "source": "https://p3-dcd.byteimg.com/obj/tos-cn-i-dcdx/4e214394e186b0a95bc9ab7fc5154770",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "douban",
+      "entries": [
+        "DYNAMIC_DOUBAN",
+        "ARTICLE_DOUBAN"
+      ],
+      "file": "douban.svg",
+      "bytes": 274,
+      "originalBytes": 274,
+      "sha256": "7576cb3a1643abe428e66a5f308060e7e57d1e9b54e7dad1c0e310bf5017a5d4",
+      "source": "https://icon-sets.iconify.design/simple-icons/douban/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "douyin",
+      "entries": [
+        "DYNAMIC_DOUYIN",
+        "ARTICLE_DOUYIN",
+        "VIDEO_DOUYIN"
+      ],
+      "file": "douyin.webp",
+      "bytes": 514,
+      "originalBytes": 4286,
+      "sha256": "aa867e096bb29f6fbab607b7a9c3798e315a59bd3e470c720377c5299e47340e",
+      "source": "https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "dribbble",
+      "entries": [
+        "directory:dribbble"
+      ],
+      "file": "dribbble.svg",
+      "bytes": 925,
+      "originalBytes": 925,
+      "sha256": "ae08373c7f78c428e5ef0c9d5303ba4e036387c98cdcb71647fc095f1f2c32be",
+      "source": "https://icon-sets.iconify.design/simple-icons/dribbble/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "eastmoney",
+      "entries": [
+        "ARTICLE_EASTMONEY",
+        "VIDEO_EASTMONEY"
+      ],
+      "file": "eastmoney.webp",
+      "bytes": 466,
+      "originalBytes": 4286,
+      "sha256": "7cf4bddf3a988633d57c612f12c6d73b53f4e5ca1193ff252921390acf475a84",
+      "source": "https://mycaifuhao.eastmoney.com/public/publish/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "facebook",
+      "entries": [
+        "DYNAMIC_FACEBOOK"
+      ],
+      "file": "facebook.svg",
+      "bytes": 498,
+      "originalBytes": 498,
+      "sha256": "9d025f3e875337ef53c7003dd1f0d231c8e90b81d9392622f054bdb398041bb3",
+      "source": "https://icon-sets.iconify.design/simple-icons/facebook/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "fc2-blog",
+      "entries": [
+        "directory:fc2-blog"
+      ],
+      "file": "fc2-blog.webp",
+      "bytes": 168,
+      "originalBytes": 1150,
+      "sha256": "35ff1e02852c047cf79fce3549e3efc901d2201aaabf8ab978fea4f4523e2f52",
+      "source": "https://blog.fc2.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "flickr",
+      "entries": [
+        "directory:flickr"
+      ],
+      "file": "flickr.svg",
+      "bytes": 281,
+      "originalBytes": 281,
+      "sha256": "ff22b2b64a4f81b6fd2374cf514ef8da7c50bc845584c39acda736f8195eb6e3",
+      "source": "https://icon-sets.iconify.design/simple-icons/flickr/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "gab",
+      "entries": [
+        "directory:gab"
+      ],
+      "file": "gab.webp",
+      "bytes": 756,
+      "originalBytes": 4286,
+      "sha256": "8b2fb87d5b2797cfe714d4835905ce9940e65273c3a2f44a2e91e229078f4729",
+      "source": "https://gab.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "gelonghui",
+      "entries": [
+        "ARTICLE_GELONGHUI"
+      ],
+      "file": "gelonghui.webp",
+      "bytes": 308,
+      "originalBytes": 1150,
+      "sha256": "384115159e3dd56adea812c8f98839c12300a534132dcb8dd0f801aab94b37c5",
+      "source": "https://www.gelonghui.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "gettr",
+      "entries": [
+        "directory:gettr"
+      ],
+      "file": "gettr.webp",
+      "bytes": 764,
+      "originalBytes": 8200,
+      "sha256": "6eb1fc7e28f14c98d75024d1025733221aa0ebdda46c239bbcaa52c807224b31",
+      "source": "https://gettr.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "ghost",
+      "entries": [
+        "directory:ghost"
+      ],
+      "file": "ghost.svg",
+      "bytes": 456,
+      "originalBytes": 456,
+      "sha256": "c6917486d9d542254a85c0e69e6a761798f0d1fbb99577eb21d76c80f757ba81",
+      "source": "https://icon-sets.iconify.design/simple-icons/ghost/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "google-business-profile",
+      "entries": [
+        "directory:google-business-profile"
+      ],
+      "file": "google-business-profile.webp",
+      "bytes": 1178,
+      "originalBytes": 1322,
+      "sha256": "7003f305236f485f27e92bec137d5bef1d036cdfa5d60187c03f86c8ea8ecae3",
+      "source": "https://business.google.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "hashnode",
+      "entries": [
+        "directory:hashnode"
+      ],
+      "file": "hashnode.svg",
+      "bytes": 306,
+      "originalBytes": 306,
+      "sha256": "b584d3e0f87228b172707ed67ddeb8f98f960d8f89bb26af03ea7d7e2cbc78da",
+      "source": "https://icon-sets.iconify.design/simple-icons/hashnode/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "hatena-blog",
+      "entries": [
+        "directory:hatena-blog"
+      ],
+      "file": "hatena-blog.webp",
+      "bytes": 706,
+      "originalBytes": 1087,
+      "sha256": "423621022383e255cb0f9180f4932d09d855c06ed7c84d04960b6e63c16f2946",
+      "source": "https://cdn.blog.st-hatena.com/images/favicon.png",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "hubpages",
+      "entries": [
+        "directory:hubpages"
+      ],
+      "file": "hubpages.webp",
+      "bytes": 134,
+      "originalBytes": 318,
+      "sha256": "b954f5ee423199e899207adae2753e3538388a93ef160c4b4d221455be3ce3e3",
+      "source": "https://hubpages.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "iheart-podcasts",
+      "entries": [
+        "directory:iheart-podcasts"
+      ],
+      "file": "iheart-podcasts.svg",
+      "bytes": 3679,
+      "originalBytes": 3679,
+      "sha256": "01ad143d68a5940f8a081a5465dc09850c28b119fae5d7c626b876b398fcca6a",
+      "source": "https://icon-sets.iconify.design/simple-icons/iheartradio/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "infoq",
+      "entries": [
+        "ARTICLE_INFOQ"
+      ],
+      "file": "infoq.svg",
+      "bytes": 2351,
+      "originalBytes": 2351,
+      "sha256": "2c7a8b3ae8c0216616000d2e6e0c86fd8bef8bf9eb63136ee6ccc13258de23fc",
+      "source": "https://icon-sets.iconify.design/simple-icons/infoq/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "instagram",
+      "entries": [
+        "DYNAMIC_INSTAGRAM"
+      ],
+      "file": "instagram.svg",
+      "bytes": 1633,
+      "originalBytes": 1633,
+      "sha256": "d66abc7b239b4edf334546504d4d766afcd101433c8fdfe89a073addf18c12a0",
+      "source": "https://icon-sets.iconify.design/simple-icons/instagram/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "iqiyi",
+      "entries": [
+        "VIDEO_IQIYI"
+      ],
+      "file": "iqiyi.webp",
+      "bytes": 5790,
+      "originalBytes": 32038,
+      "sha256": "2ef87732e6452a408506688e954d41a90b6e290ff346d22529d8b25bf892ea52",
+      "source": "https://www.iqiyi.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "jiankangjie",
+      "entries": [
+        "ARTICLE_JIANKANGJIE"
+      ],
+      "file": "jiankangjie.webp",
+      "bytes": 502,
+      "originalBytes": 201,
+      "sha256": "85776e0a905a383bd2b8332c8a0a5c1377ae66d2efc9a051938931c5fe5e2c1c",
+      "source": "https://files.cn-healthcare.com/skin/jkj5/images/n_web_icon.png",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "jianpian",
+      "entries": [
+        "ARTICLE_JIANPIAN"
+      ],
+      "file": "jianpian.webp",
+      "bytes": 1064,
+      "originalBytes": 4286,
+      "sha256": "1dd3912c8d617b652bed60721ea9a1f5457a774b7ae7ca45f970bf9c4fd34731",
+      "source": "https://ss2.meipian.me/editor-v3/webcdn/logo.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "jianshu",
+      "entries": [
+        "ARTICLE_JIANSHU"
+      ],
+      "file": "jianshu.webp",
+      "bytes": 442,
+      "originalBytes": 4286,
+      "sha256": "b290257a5ae2ce1938d6ee91cfa4078fd010310a610b3d8f5c7d3f9548bed3cd",
+      "source": "https://cdn2.jianshu.io/writer/favicon.c183daf7eab8ea4c81a845f12734f77f.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "juejin",
+      "entries": [
+        "DYNAMIC_JUEJIN",
+        "ARTICLE_JUEJIN"
+      ],
+      "file": "juejin.svg",
+      "bytes": 343,
+      "originalBytes": 343,
+      "sha256": "9474fc0f307919d2383d1d9a90f53650dad513c9ea0e943e5ca8dbf4470e6917",
+      "source": "https://icon-sets.iconify.design/simple-icons/juejin/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "kaidiwang",
+      "entries": [
+        "ARTICLE_KAIDIWANG"
+      ],
+      "file": "kaidiwang.webp",
+      "bytes": 1278,
+      "originalBytes": 1590,
+      "sha256": "9eac82ba9d5638f613a2ef1e197b79171f8eb72213c1a05a8f2c729c3d30d5e4",
+      "source": "https://www.9kd.com/favicon2.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "kick",
+      "entries": [
+        "directory:kick"
+      ],
+      "file": "kick.svg",
+      "bytes": 199,
+      "originalBytes": 199,
+      "sha256": "e1ce97b60e0b4c8b2c02156b5b2adb246a59c09efba3c7323559165b1f3a1422",
+      "source": "https://icon-sets.iconify.design/simple-icons/kick/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "kit",
+      "entries": [
+        "directory:kit"
+      ],
+      "file": "kit.svg",
+      "bytes": 673,
+      "originalBytes": 673,
+      "sha256": "625bccffd2d4eac22de0abc1192f2e62f30e679c7a52d23f79874a25ae26639c",
+      "source": "https://icon-sets.iconify.design/simple-icons/kit/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "ko-fi",
+      "entries": [
+        "directory:ko-fi"
+      ],
+      "file": "ko-fi.svg",
+      "bytes": 1108,
+      "originalBytes": 1108,
+      "sha256": "62e5951625a2ce78f9c8a534f91eb6a43f70ad24472bf4bce84f8b5adf9000b5",
+      "source": "https://icon-sets.iconify.design/simple-icons/kofi/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "kuaichuanhao",
+      "entries": [
+        "ARTICLE_KUAICHUANHAO"
+      ],
+      "file": "kuaichuanhao.webp",
+      "bytes": 394,
+      "originalBytes": 1325,
+      "sha256": "9b809da624a232fa1d2f643e051d0f50f8090b95f0f6cae3fe853a5f3be3f9db",
+      "source": "https://p0.ssl.qhimg.com/t0144491522ec4696d3.png",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "kuaishou",
+      "entries": [
+        "DYNAMIC_KUAISHOU",
+        "VIDEO_KUAISHOU"
+      ],
+      "file": "kuaishou.svg",
+      "bytes": 1101,
+      "originalBytes": 1101,
+      "sha256": "67feef07edfb187039df776f90b668cea53c433c17c6ed1889d4319fd666bbeb",
+      "source": "https://icon-sets.iconify.design/simple-icons/kuaishou/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "lemmy",
+      "entries": [
+        "directory:lemmy"
+      ],
+      "file": "lemmy.svg",
+      "bytes": 2395,
+      "originalBytes": 2395,
+      "sha256": "e9d22d7a9530724d09e27c1364dc007e2087da21363a4034d6af6591f195aa95",
+      "source": "https://icon-sets.iconify.design/simple-icons/lemmy/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "libsyn",
+      "entries": [
+        "directory:libsyn"
+      ],
+      "file": "libsyn.webp",
+      "bytes": 5494,
+      "originalBytes": 3087,
+      "sha256": "4fffe5cf060b5d9673ba68f85f4e9d404ceed0c470ac084fddf042de73595d94",
+      "source": "https://libsyn.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "line-official-account",
+      "entries": [
+        "directory:line-official-account"
+      ],
+      "file": "line-official-account.svg",
+      "bytes": 956,
+      "originalBytes": 956,
+      "sha256": "534be05460094a2e723270f2fb570c496a6d4d58c1ac7a21b37f696d48bde112",
+      "source": "https://icon-sets.iconify.design/simple-icons/line/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "linkedin",
+      "entries": [
+        "DYNAMIC_LINKEDIN"
+      ],
+      "file": "linkedin.svg",
+      "bytes": 516,
+      "originalBytes": 516,
+      "sha256": "7bc758b61708ecb736caa55761c10c664a7ed0a4d4e43fbbe0e6a214780a69f5",
+      "source": "https://icon-sets.iconify.design/simple-icons/linkedin/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "livejournal",
+      "entries": [
+        "directory:livejournal"
+      ],
+      "file": "livejournal.svg",
+      "bytes": 445,
+      "originalBytes": 445,
+      "sha256": "fd93babf2f932c8fc1834b47770e7f30716cf912ed352adf4f110f8285ba1ec0",
+      "source": "https://icon-sets.iconify.design/simple-icons/livejournal/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "lizhi",
+      "entries": [
+        "PODCAST_LIZHI"
+      ],
+      "file": "lizhi.webp",
+      "bytes": 4388,
+      "originalBytes": 6717,
+      "sha256": "452d53759154e0e977f413ae45f35f0fa5c4926e809d4e5441d1e45dad026d03",
+      "source": "https://nj.lizhi.fm/static/newsite/logo240.png",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "mailchimp",
+      "entries": [
+        "directory:mailchimp"
+      ],
+      "file": "mailchimp.svg",
+      "bytes": 4018,
+      "originalBytes": 4018,
+      "sha256": "315170d5aecddb5b29b2fb012aec604f0ef2bc790c0cba28b9ac44fce82fada5",
+      "source": "https://icon-sets.iconify.design/simple-icons/mailchimp/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "mailerlite",
+      "entries": [
+        "directory:mailerlite"
+      ],
+      "file": "mailerlite.webp",
+      "bytes": 388,
+      "originalBytes": 527,
+      "sha256": "c0c497b576059667b9ab02462a3df8d1a3e5e84e29f79b2e92aaeaa287b528b8",
+      "source": "https://www.mailerlite.com/site/themes/new/img/favicons/favicon-48x48.png",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "maimai",
+      "entries": [
+        "DYNAMIC_MAIMAI"
+      ],
+      "file": "maimai.webp",
+      "bytes": 1014,
+      "originalBytes": 16958,
+      "sha256": "52d421cef6bd808a54f8b0cbb6368566cada9db38f54f06864c12e648218faf6",
+      "source": "https://maimai.cn/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "mastodon",
+      "entries": [
+        "directory:mastodon"
+      ],
+      "file": "mastodon.svg",
+      "bytes": 1164,
+      "originalBytes": 1164,
+      "sha256": "dd26a90d53f1527638f53e7b4997809724d5082e55280d35a77bd3bd3a99054c",
+      "source": "https://icon-sets.iconify.design/simple-icons/mastodon/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "mbin",
+      "entries": [
+        "directory:mbin"
+      ],
+      "file": "mbin.webp",
+      "bytes": 2328,
+      "originalBytes": 34494,
+      "sha256": "eb8e87910bda299a22d0b78a4b9dc947309f8c7bcf02db00b6b1d617807c0a29",
+      "source": "https://joinmbin.org/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "medium",
+      "entries": [
+        "ARTICLE_MEDIUM"
+      ],
+      "file": "medium.svg",
+      "bytes": 914,
+      "originalBytes": 914,
+      "sha256": "45530ff9e91b9da0221b85a27f4a7ef334d7dc2c46fb9d2589d5b82379b7570a",
+      "source": "https://icon-sets.iconify.design/simple-icons/medium/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "mewe",
+      "entries": [
+        "directory:mewe"
+      ],
+      "file": "mewe.svg",
+      "bytes": 1769,
+      "originalBytes": 1769,
+      "sha256": "40b78aef902185e7b56bc0abf92627ff0826f15ea5a9cfeee44fb9caa25b192b",
+      "source": "https://icon-sets.iconify.design/simple-icons/mewe/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "minds",
+      "entries": [
+        "directory:minds"
+      ],
+      "file": "minds.svg",
+      "bytes": 1507,
+      "originalBytes": 1507,
+      "sha256": "4d3f5761e19b0ff6d95bcf4d64e415cda6b7dd29a7a1090b451b216a8efe300a",
+      "source": "https://icon-sets.iconify.design/simple-icons/minds/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "misskey",
+      "entries": [
+        "directory:misskey"
+      ],
+      "file": "misskey.svg",
+      "bytes": 1017,
+      "originalBytes": 1017,
+      "sha256": "33d0bff4f5cdaf8d3e82779cd705e87e942e819f55a8f6dae1527c9bb73418b0",
+      "source": "https://icon-sets.iconify.design/simple-icons/misskey/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "naver-blog",
+      "entries": [
+        "directory:naver-blog"
+      ],
+      "file": "naver-blog.svg",
+      "bytes": 156,
+      "originalBytes": 156,
+      "sha256": "7c74ab995eb584cf4ebee3f6133e2bdc1fe388f6b3ede6c4ddd05435916be8fa",
+      "source": "https://icon-sets.iconify.design/simple-icons/naver/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "naver-cafe",
+      "entries": [
+        "directory:naver-cafe"
+      ],
+      "file": "naver-blog.svg",
+      "bytes": 156,
+      "originalBytes": 156,
+      "sha256": "7c74ab995eb584cf4ebee3f6133e2bdc1fe388f6b3ede6c4ddd05435916be8fa",
+      "source": "https://icon-sets.iconify.design/simple-icons/naver/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "netease",
+      "entries": [
+        "ARTICLE_NETEASE",
+        "VIDEO_NETEASE",
+        "PODCAST_NETEASE"
+      ],
+      "file": "netease.webp",
+      "bytes": 4852,
+      "originalBytes": 4221,
+      "sha256": "957141925cff53097724dfab53f80c02b681c7b171e6f1055cb70fefb44a3dc6",
+      "source": "https://static.ws.126.net/163/f2e/news/yxybd_pc/resource/static/share-icon.png",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "nextdoor",
+      "entries": [
+        "directory:nextdoor"
+      ],
+      "file": "nextdoor.svg",
+      "bytes": 2504,
+      "originalBytes": 2504,
+      "sha256": "db6bd5544c39678f33f99a7a9343949af358357e7792b143bf726222bd7e6fbe",
+      "source": "https://icon-sets.iconify.design/simple-icons/nextdoor/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "nostr",
+      "entries": [
+        "directory:nostr"
+      ],
+      "file": "nostr.webp",
+      "bytes": 1782,
+      "originalBytes": 4172,
+      "sha256": "8c63681521ea68224281d6357d0efa6e5bd63ace4114fc0c34f929ba92b4151e",
+      "source": "https://nostr.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "note",
+      "entries": [
+        "directory:note"
+      ],
+      "file": "note.svg",
+      "bytes": 302,
+      "originalBytes": 302,
+      "sha256": "fbcdbc2f20a9eda2d18947053dc8f51f514d3a732b2d6a81fccbcd445ee4f3b6",
+      "source": "https://icon-sets.iconify.design/simple-icons/note/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "odnoklassniki",
+      "entries": [
+        "directory:odnoklassniki"
+      ],
+      "file": "odnoklassniki.svg",
+      "bytes": 628,
+      "originalBytes": 628,
+      "sha256": "6e932f5f18b01e29011b81bb5d7f70ef26d2bfa90439a981acdaa857649aa5f1",
+      "source": "https://icon-sets.iconify.design/simple-icons/odnoklassniki/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "odysee",
+      "entries": [
+        "directory:odysee"
+      ],
+      "file": "odysee.svg",
+      "bytes": 1933,
+      "originalBytes": 1933,
+      "sha256": "e5f44c404a333a6b38181b602500620b1877b3b3cae3de0f53b992accb5e2fd5",
+      "source": "https://icon-sets.iconify.design/simple-icons/odysee/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "okjike",
+      "entries": [
+        "DYNAMIC_OKJIKE",
+        "VIDEO_OKJIKE"
+      ],
+      "file": "okjike.webp",
+      "bytes": 1018,
+      "originalBytes": 15086,
+      "sha256": "8ba2633d9cf1daab704bc4d653434cd1eac437d6e883441568e3d27cb0a439db",
+      "source": "https://web.okjike.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "oschina",
+      "entries": [
+        "ARTICLE_OSCHINA"
+      ],
+      "file": "oschina.webp",
+      "bytes": 892,
+      "originalBytes": 4286,
+      "sha256": "342142bec12eb9b88270d1cdf18111682535ac8a73654f11a27829d92adb83ba",
+      "source": "https://www.oschina.net/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "patreon",
+      "entries": [
+        "directory:patreon"
+      ],
+      "file": "patreon.svg",
+      "bytes": 351,
+      "originalBytes": 351,
+      "sha256": "5e8fa3a9e34a7a57bd5c9a889c438fd3f8c7c9b05821c10c72c94fa59ca13e8c",
+      "source": "https://icon-sets.iconify.design/simple-icons/patreon/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "peertube",
+      "entries": [
+        "directory:peertube"
+      ],
+      "file": "peertube.svg",
+      "bytes": 160,
+      "originalBytes": 160,
+      "sha256": "5d91f7ef0a308d2a4e86805d9578e5e4976b489a7d4ffb026e2e4cd5cad3b6e1",
+      "source": "https://icon-sets.iconify.design/simple-icons/peertube/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "pinduoduo",
+      "entries": [
+        "VIDEO_PINDUODUO"
+      ],
+      "file": "pinduoduo.webp",
+      "bytes": 2268,
+      "originalBytes": 9662,
+      "sha256": "aa293116ffd15feef37aba7d844b3658477b68e50a539753e8d010dd2fd48a5f",
+      "source": "https://mms-static.pinduoduo.com/express/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "pinterest",
+      "entries": [
+        "DYNAMIC_PINTEREST"
+      ],
+      "file": "pinterest.svg",
+      "bytes": 889,
+      "originalBytes": 889,
+      "sha256": "2fc7147a4c7fffb7665b98a27cc063ec4f087d5c5940c465db05f5123ac16a6e",
+      "source": "https://icon-sets.iconify.design/simple-icons/pinterest/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "pixelfed",
+      "entries": [
+        "directory:pixelfed"
+      ],
+      "file": "pixelfed.svg",
+      "bytes": 284,
+      "originalBytes": 284,
+      "sha256": "1e8ab0036142cdb2f78db52b7a2df6b36ab35c5c1f96bcc68a742773f9e7a443",
+      "source": "https://icon-sets.iconify.design/simple-icons/pixelfed/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "plurk",
+      "entries": [
+        "directory:plurk"
+      ],
+      "file": "plurk.svg",
+      "bytes": 1650,
+      "originalBytes": 1650,
+      "sha256": "6cbb347d13102afe19641e06da3819782ab0706fb4c1265285d8df45983adbd9",
+      "source": "https://icon-sets.iconify.design/simple-icons/plurk/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "pocket-casts",
+      "entries": [
+        "directory:pocket-casts"
+      ],
+      "file": "pocket-casts.svg",
+      "bytes": 310,
+      "originalBytes": 310,
+      "sha256": "87180bfe8bcd96f498a29c8da47ba7e7dfa6d03fc075ec45983c1530cbbf2515",
+      "source": "https://icon-sets.iconify.design/simple-icons/pocketcasts/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "podbean",
+      "entries": [
+        "directory:podbean"
+      ],
+      "file": "podbean.webp",
+      "bytes": 3478,
+      "originalBytes": 9662,
+      "sha256": "5b84f7baee577e34ff144984fa637592c7e2181300b1217690faa374ddf75b2d",
+      "source": "https://www.podbean.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "podcast-addict",
+      "entries": [
+        "directory:podcast-addict"
+      ],
+      "file": "podcast-addict.svg",
+      "bytes": 830,
+      "originalBytes": 830,
+      "sha256": "129e9acd62fabefcf4ea8ddf9c4a6902e6da6761a272710295e4340ea1e5b2e8",
+      "source": "https://icon-sets.iconify.design/simple-icons/podcastaddict/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "qie",
+      "entries": [
+        "ARTICLE_QQ",
+        "VIDEO_QIE"
+      ],
+      "file": "qie.webp",
+      "bytes": 1210,
+      "originalBytes": 1592,
+      "sha256": "f49e88f48884a6f504ed34cf3ac52cab2cfd54a63bbaa62dabc7f089bc1a4772",
+      "source": "https://om.qq.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "qiita",
+      "entries": [
+        "directory:qiita"
+      ],
+      "file": "qiita.svg",
+      "bytes": 1137,
+      "originalBytes": 1137,
+      "sha256": "56356c94c18d0cf564be984415117307064878886a14eb19829326ce52284f5e",
+      "source": "https://icon-sets.iconify.design/simple-icons/qiita/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "qingting",
+      "entries": [
+        "PODCAST_QINGTING"
+      ],
+      "file": "qingting.webp",
+      "bytes": 2600,
+      "originalBytes": 147147,
+      "sha256": "5dd260438af0fcafd59053877ac5da932902a7784569103290c05637b9c0d9c9",
+      "source": "https://www.qingting.fm/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "qqmusic",
+      "entries": [
+        "PODCAST_QQMUSIC"
+      ],
+      "file": "qqmusic.webp",
+      "bytes": 504,
+      "originalBytes": 9662,
+      "sha256": "58c2654d71dbd452a501ad42fd5d62529c76fd58191ae2cbcfeb7c164697d386",
+      "source": "https://mp.tencentmusic.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "quora",
+      "entries": [
+        "directory:quora"
+      ],
+      "file": "quora.svg",
+      "bytes": 294,
+      "originalBytes": 294,
+      "sha256": "149d96c2631616ffe42b2ad73e99723dff94ac1617ad5df515dc978d4976616d",
+      "source": "https://icon-sets.iconify.design/simple-icons/quora/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "redcircle",
+      "entries": [
+        "directory:redcircle"
+      ],
+      "file": "redcircle.webp",
+      "bytes": 3162,
+      "originalBytes": 15086,
+      "sha256": "e06947a6f622b5f36d71ef657613168bf8a265b31c3d61bda073778fc630b3c4",
+      "source": "https://redcircle.com/favicon/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "reddit",
+      "entries": [
+        "DYNAMIC_REDDIT"
+      ],
+      "file": "reddit.svg",
+      "bytes": 973,
+      "originalBytes": 973,
+      "sha256": "1027cca50c2af39527def80e0db942bd09ac8e3c8f14641907382f4c4dc3dbd5",
+      "source": "https://icon-sets.iconify.design/simple-icons/reddit/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "rednote",
+      "entries": [
+        "DYNAMIC_REDNOTE",
+        "VIDEO_REDNOTE"
+      ],
+      "file": "rednote.svg",
+      "bytes": 3400,
+      "originalBytes": 3400,
+      "sha256": "7b421455f71a6146a1d3591df5b45efdd24e367b2effaa3829bdc18662bd8a3c",
+      "source": "https://icon-sets.iconify.design/simple-icons/xiaohongshu/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "rss-com",
+      "entries": [
+        "directory:rss-com"
+      ],
+      "file": "rss-com.svg",
+      "bytes": 368,
+      "originalBytes": 368,
+      "sha256": "0deb9184620e36b73d13dcfbe008c96abcd901c497648e004020e2d5f974a688",
+      "source": "https://icon-sets.iconify.design/simple-icons/rss/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "rumble",
+      "entries": [
+        "directory:rumble"
+      ],
+      "file": "rumble.svg",
+      "bytes": 499,
+      "originalBytes": 499,
+      "sha256": "eb0ddfc8490fa9296c04be73d19de88854e170a57121bdfe79ddfd474c5f5ad4",
+      "source": "https://icon-sets.iconify.design/simple-icons/rumble/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "segmentfault",
+      "entries": [
+        "ARTICLE_SEGMENTFAULT"
+      ],
+      "file": "segmentfault.webp",
+      "bytes": 2924,
+      "originalBytes": 3130,
+      "sha256": "dd1b951db620fb11aa186134852a5d93fdedcaa481e19818f3eab534195e666f",
+      "source": "https://static.segmentfault.com/main_site_next/prod/touch-icon.png",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "simplecast",
+      "entries": [
+        "directory:simplecast"
+      ],
+      "file": "simplecast.webp",
+      "bytes": 298,
+      "originalBytes": 389,
+      "sha256": "005e9cc54a5d5c151a67e377bf7975c5c130a4cdb2b878caf652a9bc6589656b",
+      "source": "https://www.simplecast.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "smzdm",
+      "entries": [
+        "ARTICLE_SMZDM"
+      ],
+      "file": "smzdm.webp",
+      "bytes": 718,
+      "originalBytes": 4286,
+      "sha256": "9e40a9f9f03c9c074a37ab49b10bb1d1b23063a29b572b3105c684566cb5fcf9",
+      "source": "https://www.smzdm.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "snapchat",
+      "entries": [
+        "directory:snapchat"
+      ],
+      "file": "snapchat.svg",
+      "bytes": 1414,
+      "originalBytes": 1414,
+      "sha256": "c591410bb2d14502fd76adeefebb2f3de588367da9cdcbdf9682b836b4fe3571",
+      "source": "https://icon-sets.iconify.design/simple-icons/snapchat/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "sohu",
+      "entries": [
+        "ARTICLE_SOHU",
+        "VIDEO_SOHU"
+      ],
+      "file": "sohu.webp",
+      "bytes": 4724,
+      "originalBytes": 8099,
+      "sha256": "791c648ac8756a867a2347c3d930ec7e06fd7a080affc20f06451ee222844c61",
+      "source": "https://statics.itc.cn/mp-new/icon/1.1/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "sohutv",
+      "entries": [
+        "DYNAMIC_SOHUTV",
+        "VIDEO_SOHUTV"
+      ],
+      "file": "sohutv.webp",
+      "bytes": 1014,
+      "originalBytes": 5430,
+      "sha256": "e72856f2275060a5d8ddfd731940cacbbe5d24a411185939edc13c36a0038be4",
+      "source": "https://tv.sohu.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "soundcloud",
+      "entries": [
+        "directory:soundcloud"
+      ],
+      "file": "soundcloud.svg",
+      "bytes": 1133,
+      "originalBytes": 1133,
+      "sha256": "885c2555e8ec1e19fadf05067f3a6fc693e92f157d6d46a7e3327f4bf76b5972",
+      "source": "https://icon-sets.iconify.design/simple-icons/soundcloud/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "spotify",
+      "entries": [
+        "PODCAST_SPOTIFY"
+      ],
+      "file": "spotify.svg",
+      "bytes": 677,
+      "originalBytes": 677,
+      "sha256": "7d5b29d38d4f85f53ea4d0bda05d62fc1799d2cdf56924194bb4c93afe53cea3",
+      "source": "https://icon-sets.iconify.design/simple-icons/spotify/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "spreaker",
+      "entries": [
+        "directory:spreaker"
+      ],
+      "file": "spreaker.svg",
+      "bytes": 214,
+      "originalBytes": 214,
+      "sha256": "e4dfcd3fdb8f1085ad26803e12b3227d34a22f649b3a12b5d1efc8b0d9121808",
+      "source": "https://icon-sets.iconify.design/simple-icons/spreaker/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "sspai",
+      "entries": [
+        "ARTICLE_SSPAI"
+      ],
+      "file": "sspai.webp",
+      "bytes": 1006,
+      "originalBytes": 16958,
+      "sha256": "9b39568ccd78bc711a7860e89611a405b4ae9342aa87cef5a6966e2ce8a8d09a",
+      "source": "https://cdn-static.sspai.com/favicon/sspai.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "substack",
+      "entries": [
+        "DYNAMIC_SUBSTACK",
+        "ARTICLE_SUBSTACK"
+      ],
+      "file": "substack.svg",
+      "bytes": 191,
+      "originalBytes": 191,
+      "sha256": "d9b1157df507378d4aea50d7661abfff9ed8fcf4a5f23342cb54cdc8f377feaf",
+      "source": "https://icon-sets.iconify.design/simple-icons/substack/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "telegra-ph",
+      "entries": [
+        "directory:telegra-ph"
+      ],
+      "file": "telegra-ph.svg",
+      "bytes": 130,
+      "originalBytes": 130,
+      "sha256": "46441663d201f772ff41f793835b519ffe8bc2234500351cfad113c75eb5ab95",
+      "source": "https://icon-sets.iconify.design/simple-icons/telegraph/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "telegram-channels",
+      "entries": [
+        "directory:telegram-channels"
+      ],
+      "file": "telegram-channels.svg",
+      "bytes": 671,
+      "originalBytes": 671,
+      "sha256": "e9649f319d6bd563f5b9cfb38a8eebd57e249c1fbf6aa861e7c872dda3b59d2c",
+      "source": "https://icon-sets.iconify.design/simple-icons/telegram/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "tencentvideo",
+      "entries": [
+        "VIDEO_TENCENTVIDEO"
+      ],
+      "file": "tencentvideo.webp",
+      "bytes": 498,
+      "originalBytes": 4286,
+      "sha256": "0d0fbdb87ccc6317bbe93efcd191b6318f8814b052d6a6c65bab9387921e0614",
+      "source": "https://v.qq.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "tencentyun",
+      "entries": [
+        "ARTICLE_TENCENTYUN"
+      ],
+      "file": "tencentyun.webp",
+      "bytes": 526,
+      "originalBytes": 949,
+      "sha256": "e8ca16ad3c5359af14a695150707044825e03941743ec7e76e0ad226de1acb06",
+      "source": "https://cloud.tencent.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "threads",
+      "entries": [
+        "DYNAMIC_THREADS"
+      ],
+      "file": "threads.svg",
+      "bytes": 822,
+      "originalBytes": 822,
+      "sha256": "2b8244bf950e76235e7bb4e53ec38635091f9131de8017f899af47efd43f5ae8",
+      "source": "https://icon-sets.iconify.design/simple-icons/threads/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "tiktok",
+      "entries": [
+        "VIDEO_TIKTOK"
+      ],
+      "file": "tiktok.svg",
+      "bytes": 706,
+      "originalBytes": 706,
+      "sha256": "5715f5ac5e7acec3e57843187f3b7493d07f5b091f25c53c8514188b01e56a47",
+      "source": "https://icon-sets.iconify.design/simple-icons/tiktok/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "tonghuashun",
+      "entries": [
+        "ARTICLE_TONGHUASHUN"
+      ],
+      "file": "tonghuashun.webp",
+      "bytes": 492,
+      "originalBytes": 1150,
+      "sha256": "d4d6919eb2ec7ab55e83d5a2e065ecd1998d9b6cbc91b10f5e68156a044f18ed",
+      "source": "https://t.10jqka.com.cn/circle/images/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "toutiao",
+      "entries": [
+        "DYNAMIC_TOUTIAO",
+        "DYNAMIC_TOUTIAOHAO",
+        "ARTICLE_TOUTIAO",
+        "VIDEO_TOUTIAOHAO"
+      ],
+      "file": "toutiao.webp",
+      "bytes": 986,
+      "originalBytes": 1837,
+      "sha256": "c35da83ae81b97ec400a90136dda807a318dcf365b7513b1bc55538fa463f06f",
+      "source": "https://sf1-cdn-tos.toutiaostatic.com/obj/ttfe/pgcfe/sz/mp_logo.png",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "transistor",
+      "entries": [
+        "directory:transistor"
+      ],
+      "file": "transistor.webp",
+      "bytes": 1262,
+      "originalBytes": 29026,
+      "sha256": "529dae2b47a5d3d15ea7c347e0943a7e0088e7b37d9ad14a302dce125734abd2",
+      "source": "https://transistor.fm/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "truth-social",
+      "entries": [
+        "directory:truth-social"
+      ],
+      "file": "truth-social.webp",
+      "bytes": 2196,
+      "originalBytes": 16958,
+      "sha256": "de83de8590ecf98a4439db7bb39bfae4fcae3fbe626f0dd224dbc0133fbdcf63",
+      "source": "https://truthsocial.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "tumblr",
+      "entries": [
+        "directory:tumblr"
+      ],
+      "file": "tumblr.svg",
+      "bytes": 367,
+      "originalBytes": 367,
+      "sha256": "d10d31a2f3d77cb23253d1082b24fe0eaecdbd9471ddfba501de2a599d08b224",
+      "source": "https://icon-sets.iconify.design/simple-icons/tumblr/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "twitch",
+      "entries": [
+        "directory:twitch"
+      ],
+      "file": "twitch.svg",
+      "bytes": 275,
+      "originalBytes": 275,
+      "sha256": "da4786b77d87709001e001d1d4a228f643995928f21a013487a7e78208114965",
+      "source": "https://icon-sets.iconify.design/simple-icons/twitch/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "v2ex",
+      "entries": [
+        "DYNAMIC_V2EX"
+      ],
+      "file": "v2ex.svg",
+      "bytes": 324,
+      "originalBytes": 324,
+      "sha256": "7772cad8759ac5c2e04fae83fd3d75c3517714eeb08e099436271cdd0ed87008",
+      "source": "https://icon-sets.iconify.design/simple-icons/v2ex/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "vimeo",
+      "entries": [
+        "directory:vimeo"
+      ],
+      "file": "vimeo.svg",
+      "bytes": 564,
+      "originalBytes": 564,
+      "sha256": "8ae955710b2045efc85fc8610a10de7ca9dacfad1cfae106305d97725a350ca3",
+      "source": "https://icon-sets.iconify.design/simple-icons/vimeo/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "vivovideo",
+      "entries": [
+        "VIDEO_VIVOVIDEO"
+      ],
+      "file": "vivovideo.webp",
+      "bytes": 548,
+      "originalBytes": 2081,
+      "sha256": "5344f55dbf9944627c8ed612e666c6bf3be824d699ec8afd09854b462873c4b2",
+      "source": "https://www.vivo.com.cn/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "vk",
+      "entries": [
+        "directory:vk"
+      ],
+      "file": "vk.svg",
+      "bytes": 1304,
+      "originalBytes": 1304,
+      "sha256": "1797b9250d7592f4e3aecefaf165229503cd3a3b1c8b0d76656d99c2723a2c43",
+      "source": "https://icon-sets.iconify.design/simple-icons/vk/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "volcengine",
+      "entries": [
+        "ARTICLE_VOLCENGINE"
+      ],
+      "file": "volcengine.webp",
+      "bytes": 3354,
+      "originalBytes": 3251,
+      "sha256": "5e3c0affbf9347ba90df9532a27e6fa157ec92605ef07b6181210aa978aedb16",
+      "source": "https://lf1-cdn-tos.bytegoofy.com/goofy/tech-fe/fav.png",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "weibo",
+      "entries": [
+        "DYNAMIC_WEIBO",
+        "ARTICLE_WEIBO",
+        "VIDEO_WEIBO"
+      ],
+      "file": "weibo.webp",
+      "bytes": 310,
+      "originalBytes": 10134,
+      "sha256": "08d13b718e3888e14677f3cab15a2aec3794375368b6dcba04429315ccae8706",
+      "source": "https://weibo.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "weixin",
+      "entries": [
+        "DYNAMIC_WEIXIN",
+        "ARTICLE_WEIXIN"
+      ],
+      "file": "weixinchannel.svg",
+      "bytes": 1302,
+      "originalBytes": 1302,
+      "sha256": "ab709695ad3685d4d3c96b853e26137c1c79de8494cacd0ef485de8fc37370bf",
+      "source": "https://icon-sets.iconify.design/simple-icons/wechat/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "weixinchannel",
+      "entries": [
+        "DYNAMIC_WEIXINCHANNEL",
+        "VIDEO_WEIXINCHANNEL"
+      ],
+      "file": "weixinchannel.svg",
+      "bytes": 1302,
+      "originalBytes": 1302,
+      "sha256": "ab709695ad3685d4d3c96b853e26137c1c79de8494cacd0ef485de8fc37370bf",
+      "source": "https://icon-sets.iconify.design/simple-icons/wechat/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "whatsapp-channels",
+      "entries": [
+        "directory:whatsapp-channels"
+      ],
+      "file": "whatsapp-channels.svg",
+      "bytes": 1173,
+      "originalBytes": 1173,
+      "sha256": "5384dfaebb1e12aff6cd1b0058ad1259fb2c627e9cf846abb1bbab40bea8353d",
+      "source": "https://icon-sets.iconify.design/simple-icons/whatsapp/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "wistia",
+      "entries": [
+        "directory:wistia"
+      ],
+      "file": "wistia.svg",
+      "bytes": 544,
+      "originalBytes": 544,
+      "sha256": "330eff02f8da939ee0d4bbef77573f173c1d95936ac212f3a8cdbfa6336eb5b4",
+      "source": "https://icon-sets.iconify.design/simple-icons/wistia/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "wordpress",
+      "entries": [
+        "ARTICLE_WORDPRESS"
+      ],
+      "file": "wordpress.svg",
+      "bytes": 1028,
+      "originalBytes": 1028,
+      "sha256": "5ab8d5f23c677a54835111ba01c8e72904bfd7e1e1178b2bff51588618f70aa8",
+      "source": "https://icon-sets.iconify.design/simple-icons/wordpress/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "woshipm",
+      "entries": [
+        "ARTICLE_WOSHIPM"
+      ],
+      "file": "woshipm.webp",
+      "bytes": 1594,
+      "originalBytes": 4286,
+      "sha256": "99be7ffe1cf3204159e0d484121f52932ed13b9b47962a7ec673b8de6c47d690",
+      "source": "https://www.woshipm.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "write-as",
+      "entries": [
+        "directory:write-as"
+      ],
+      "file": "write-as.svg",
+      "bytes": 925,
+      "originalBytes": 925,
+      "sha256": "3c3c33729261649487c3015c3b4680d632c273afa78838a55a70875bee7d18d5",
+      "source": "https://icon-sets.iconify.design/simple-icons/writedotas/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "x",
+      "entries": [
+        "DYNAMIC_X",
+        "VIDEO_X"
+      ],
+      "file": "x.svg",
+      "bytes": 289,
+      "originalBytes": 289,
+      "sha256": "d956eda7b58acd96b8dc0773f55323f88d666465d5e11251e85c3246518a584a",
+      "source": "https://icon-sets.iconify.design/simple-icons/x/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "xarticle",
+      "entries": [
+        "ARTICLE_XARTICLE"
+      ],
+      "file": "xarticle.webp",
+      "bytes": 254,
+      "originalBytes": 487,
+      "sha256": "48534afdcb4adc44c64312dc0f3e8811dbb9d1c908eb59d8166617ed3318de94",
+      "source": "https://picx.zhimg.com/80/v2-fe30eaa8ebd8c0e49febff8c9bd0d5e4_1440w.png",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "xiaoheihe",
+      "entries": [
+        "DYNAMIC_XIAOHEIHE",
+        "VIDEO_XIAOHEIHE"
+      ],
+      "file": "xiaoheihe.webp",
+      "bytes": 1978,
+      "originalBytes": 1304,
+      "sha256": "f84fe411578c3d9c92a9664547aff15c1cce9d05d6d7608d6679289a4e00910a",
+      "source": "https://www.xiaoheihe.cn/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "xiaoyuzhou",
+      "entries": [
+        "PODCAST_XIAOYUZHOU"
+      ],
+      "file": "xiaoyuzhou.webp",
+      "bytes": 2270,
+      "originalBytes": 15086,
+      "sha256": "3a5a93357f74646f9b1408bdb6e7ff9828ad70616559ef60ab0d1b839dbabeb3",
+      "source": "https://podcaster.xiaoyuzhoufm.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "ximalaya",
+      "entries": [
+        "PODCAST_XIMALAYA"
+      ],
+      "file": "ximalaya.webp",
+      "bytes": 448,
+      "originalBytes": 9662,
+      "sha256": "7873b91a032b56cba034be83cd16337ec7586b280784bba6b1ca926a7f5f00ff",
+      "source": "https://www.ximalaya.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "xueqiu",
+      "entries": [
+        "DYNAMIC_XUEQIU",
+        "ARTICLE_XUEQIU"
+      ],
+      "file": "xueqiu.webp",
+      "bytes": 1016,
+      "originalBytes": 15086,
+      "sha256": "80eec26c7b8705f12e30c608cacd299e02a4c2cfcf7416e9d32c39c616346697",
+      "source": "https://xueqiu.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "yiche",
+      "entries": [
+        "VIDEO_YICHE"
+      ],
+      "file": "yiche.webp",
+      "bytes": 504,
+      "originalBytes": 1150,
+      "sha256": "bcb5cf56596a333cda5a8ee8c358e859af6c8e8a8dc1ff89ebc1390d433e9d90",
+      "source": "https://www.yiche.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "yidian",
+      "entries": [
+        "ARTICLE_YIDIANZIXUN",
+        "VIDEO_YIDIAN"
+      ],
+      "file": "yidian.webp",
+      "bytes": 400,
+      "originalBytes": 4286,
+      "sha256": "f649057c189bd2961ce5137b315a9f1e363124005014a3bcfeb82761c6550023",
+      "source": "https://www.yidianzixun.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "youku",
+      "entries": [
+        "VIDEO_YOUKU"
+      ],
+      "file": "youku.webp",
+      "bytes": 1490,
+      "originalBytes": 9662,
+      "sha256": "022a39237dc40523e7147ab30ca33441468a82c6f834118ac62b5a3f755c22f5",
+      "source": "https://www.youku.com/favicon.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    },
+    {
+      "brand": "youtube",
+      "entries": [
+        "VIDEO_YOUTUBE"
+      ],
+      "file": "youtube.svg",
+      "bytes": 419,
+      "originalBytes": 419,
+      "sha256": "cdea62a808d4a08935f74718c49c60c249225ec1f0cfe97bc027fa2839e63cf5",
+      "source": "https://icon-sets.iconify.design/simple-icons/youtube/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "zenn",
+      "entries": [
+        "directory:zenn"
+      ],
+      "file": "zenn.svg",
+      "bytes": 382,
+      "originalBytes": 382,
+      "sha256": "dbcc3917e4cc017db8db322778cf9af5e8bc307e8e59d3a88dbcb431947d820a",
+      "source": "https://icon-sets.iconify.design/simple-icons/zenn/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "zhihu",
+      "entries": [
+        "DYNAMIC_ZHIHU",
+        "ARTICLE_ZHIHU",
+        "VIDEO_ZHIHU"
+      ],
+      "file": "zhihu.svg",
+      "bytes": 891,
+      "originalBytes": 891,
+      "sha256": "9a1709e39e36e129bfc6494712e6e2ffdb3f83650c08dfeff4e7506bae6b26c2",
+      "source": "https://icon-sets.iconify.design/simple-icons/zhihu/",
+      "sourceKind": "simple-icons",
+      "license": "Simple Icons collection; brand-specific trademark rights apply"
+    },
+    {
+      "brand": "zsxq",
+      "entries": [
+        "DYNAMIC_ZSXQ",
+        "ARTICLE_ZSXQ"
+      ],
+      "file": "zsxq.webp",
+      "bytes": 394,
+      "originalBytes": 4286,
+      "sha256": "816c73c22c07a0894b80fd90d76c64edd6b3d5293f685d4ec5ac0c0c8fd43aa8",
+      "source": "https://wx.zsxq.com/assets_dweb/images/favicon_32.ico",
+      "sourceKind": "platform-favicon",
+      "license": "Platform brand asset; rights retained by the platform"
+    }
+  ],
+  "missing": []
+}

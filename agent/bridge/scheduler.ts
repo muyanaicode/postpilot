@@ -1,0 +1,1384 @@
+// 24/7 Autonomous Drip Scheduler for PostPilot Local Agent Hub.
+// Persists multi-platform publishing jobs in ${POSTPILOT_HOME}/autonomous-queue.json (0600),
+// stages local media durably in ${POSTPILOT_HOME}/autonomous-media/ via APFS copy-on-write clone,
+// enforces platform quota windows (B站 7-slot native schedule cap, 快手 4/day rolling window),
+// executes due-time direct publishing for platforms without native schedulers (知乎/微博/动态),
+// routes certified 微信公众号 articles through official API with automatic browser fallback,
+// and auto-pauses on human gates (login/QR/CAPTCHA) with 1-click resume.
+import { randomBytes, randomUUID } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
+import { chmod, copyFile, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { basename, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  type WeChatMpPublishParams,
+  type WeChatMpPublishReceipt,
+  executeLocalWeChatMpPublish,
+  readLocalWeChatMpConfig,
+  resolvePostPilotHome,
+} from "../engines/wechat-mp.js";
+
+export type AutonomousJobStrategy = "cloud_wechat_mp_api" | "native_schedule" | "due_time_direct";
+
+export type AutonomousJobStatus =
+  | "pending"
+  | "running"
+  | "waiting_quota_window"
+  | "paused_human_action"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface AutonomousMediaPayload {
+  videoPath?: string;
+  coverPath?: string;
+  verticalCoverPath?: string;
+  horizontalCoverPath?: string;
+  audioPath?: string;
+  imagePaths?: string[];
+}
+
+export interface AutonomousQueueJob {
+  id: string;
+  seriesId: string;
+  clipId?: string;
+  platform: string;
+  contentType: "dynamic" | "article" | "video" | "podcast";
+  strategy: AutonomousJobStrategy;
+  status: AutonomousJobStatus;
+  scheduledAt: string;
+  scheduledAtMs: number;
+  nextAttemptAtMs: number;
+  attempts: number;
+  maxAttempts: number;
+  title: string;
+  content: string;
+  description?: string;
+  digest?: string;
+  htmlContent?: string;
+  markdownContent?: string;
+  tags: string[];
+  category?: string;
+  original?: boolean;
+  media?: AutonomousMediaPayload;
+  sourceMedia?: AutonomousMediaPayload;
+  autoPublish: boolean;
+  sourceClient: string;
+  lastTaskId?: string;
+  lastReason?: string;
+  lastError?: string;
+  humanActionReason?: string;
+  resultUrl?: string;
+  wechatDraftMediaId?: string;
+  wechatPublishId?: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
+export interface AutonomousPlatformSummary {
+  platform: string;
+  pending: number;
+  running: number;
+  waitingQuota: number;
+  pausedHuman: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+}
+
+export interface AutonomousQueueSummary {
+  total: number;
+  pending: number;
+  waitingQuota: number;
+  pausedHuman: number;
+  running: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  nextRunAt: string | null;
+  updatedAt: string;
+  pausedPlatforms: string[];
+  byPlatform: AutonomousPlatformSummary[];
+}
+
+export interface EnqueueItemInput {
+  clipId?: string;
+  title?: string;
+  content?: string;
+  description?: string;
+  digest?: string;
+  htmlContent?: string;
+  markdownContent?: string;
+  contentType?: "dynamic" | "article" | "video" | "podcast";
+  tags?: string[];
+  category?: string;
+  original?: boolean;
+  platforms?: string[];
+  scheduledPublishTime?: string | number;
+  autoPublish?: boolean;
+  videoPath?: string;
+  coverPath?: string;
+  verticalCoverPath?: string;
+  horizontalCoverPath?: string;
+  audioPath?: string;
+  imagePaths?: string[];
+  mediaHints?: AutonomousMediaPayload | null;
+  sourceMedia?: AutonomousMediaPayload | null;
+  variants?: Record<string, Record<string, unknown>>;
+}
+
+export interface EnqueueRequest extends EnqueueItemInput {
+  seriesId?: string;
+  startAt?: string | number;
+  intervalMinutes?: number;
+  autoStagger?: boolean;
+  sourceClient?: string;
+  items?: EnqueueItemInput[];
+  seedBilibiliActiveSlots?: Array<string | number>;
+  seedKuaishouRecentDispatches?: Array<string | number>;
+}
+
+export interface SchedulerDispatchOutcome {
+  ok: boolean;
+  taskId?: string;
+  targetStatus?: string;
+  reason?: string;
+  error?: string;
+  url?: string;
+}
+
+export interface SchedulerDeps {
+  isExtensionConnected: () => boolean;
+  dispatchBrowserPublish: (input: {
+    platform: string;
+    syncData: Record<string, unknown>;
+    autoPublish: boolean;
+  }) => Promise<SchedulerDispatchOutcome>;
+  executeWeChatMp?: (params: WeChatMpPublishParams) => Promise<WeChatMpPublishReceipt>;
+  isWeChatMpConfigured?: () => Promise<boolean>;
+  nowMs?: () => number;
+  pacingMs?: number;
+  bilibiliMaxActive?: number;
+  kuaishouMaxPer24h?: number;
+  quotaRetryDelayMs?: number;
+  uploadTimeoutRetryMs?: number;
+}
+
+interface PersistedQueueState {
+  schema: "postpilot.autonomous-queue/v1";
+  updatedAt: string;
+  platformActiveSlots: Record<string, number[]>;
+  platformRecentDispatches: Record<string, number[]>;
+  jobs: AutonomousQueueJob[];
+}
+
+const NATIVE_SCHEDULE_PLATFORMS = new Set([
+  "VIDEO_BILIBILI",
+  "VIDEO_DOUYIN",
+  "VIDEO_KUAISHOU",
+  "VIDEO_REDNOTE",
+  "VIDEO_WEIXINCHANNEL",
+  "VIDEO_YOUTUBE",
+  "ARTICLE_CSDN",
+]);
+
+const HUMAN_GATE_REASONS = new Set([
+  "login_required",
+  "captcha_required",
+  "qr_required",
+  "sms_required",
+  "account_restricted",
+]);
+
+const DEFAULT_PACING_MS = 35_000;
+const DEFAULT_DRIP_INTERVAL_MINUTES = 60;
+const MIN_NATIVE_SCHEDULE_LEAD_MS = 125 * 60_000;
+const DEFAULT_QUOTA_RETRY_MS = 30 * 60_000;
+const DEFAULT_UPLOAD_RETRY_MS = 20 * 60_000;
+const DEFAULT_BILIBILI_MAX_ACTIVE = 7;
+const DEFAULT_KUAISHOU_MAX_24H = 4;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+function ceilTo15Min(ms: number): number {
+  const step = 15 * 60_000;
+  return Math.ceil(ms / step) * step;
+}
+
+function normalizeMediaObject(
+  raw: AutonomousMediaPayload | null | undefined,
+  excludeDirPrefix?: string,
+): AutonomousMediaPayload | undefined {
+  if (!raw) return undefined;
+  const pick = (val: unknown): string | undefined => {
+    const local = resolveLocalPath(val);
+    if (!local) return undefined;
+    if (excludeDirPrefix && local.startsWith(`${excludeDirPrefix}/`)) return undefined;
+    return local;
+  };
+  const videoPath = pick(raw.videoPath);
+  const coverPath = pick(raw.coverPath);
+  const verticalCoverPath = pick(raw.verticalCoverPath);
+  const horizontalCoverPath = pick(raw.horizontalCoverPath);
+  const audioPath = pick(raw.audioPath);
+  const imagePaths = Array.isArray(raw.imagePaths)
+    ? raw.imagePaths.map((p) => pick(p)).filter((p): p is string => Boolean(p))
+    : undefined;
+  if (!videoPath && !coverPath && !verticalCoverPath && !horizontalCoverPath && !audioPath && !imagePaths?.length) {
+    return undefined;
+  }
+  return {
+    ...(videoPath ? { videoPath } : {}),
+    ...(coverPath ? { coverPath } : {}),
+    ...(verticalCoverPath ? { verticalCoverPath } : {}),
+    ...(horizontalCoverPath ? { horizontalCoverPath } : {}),
+    ...(audioPath ? { audioPath } : {}),
+    ...(imagePaths?.length ? { imagePaths } : {}),
+  };
+}
+
+function mergeMediaPayloads(
+  base?: AutonomousMediaPayload,
+  override?: AutonomousMediaPayload,
+): AutonomousMediaPayload | undefined {
+  if (!base && !override) return undefined;
+  const merged: AutonomousMediaPayload = {
+    ...(base ?? {}),
+    ...(override ?? {}),
+  };
+  if (
+    !merged.videoPath &&
+    !merged.coverPath &&
+    !merged.verticalCoverPath &&
+    !merged.horizontalCoverPath &&
+    !merged.audioPath &&
+    !merged.imagePaths?.length
+  ) {
+    return undefined;
+  }
+  return merged;
+}
+
+function parseTimestampMs(raw: unknown): number | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+  if (typeof raw === "string" && raw.trim()) {
+    const num = Number(raw.trim());
+    if (Number.isFinite(num) && num > 1_000_000_000_000) return Math.floor(num);
+    const parsed = Date.parse(raw.trim());
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return undefined;
+}
+
+function resolveLocalPath(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      return fileURLToPath(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (/^https?:\/\//i.test(trimmed) || /^data:/i.test(trimmed) || /^blob:/i.test(trimmed)) {
+    return null;
+  }
+  return isAbsolute(trimmed) ? trimmed : null;
+}
+
+function isQuotaLimitFailure(outcome: SchedulerDispatchOutcome): boolean {
+  const reason = (outcome.reason || "").toLowerCase();
+  const err = (outcome.error || "").toLowerCase();
+  if (reason === "daily_quota_reached" || reason === "schedule_quota_reached" || reason === "quota_window_full") {
+    return true;
+  }
+  return /上限|最多.*定时|每日.*次数|quota|rate.?limit|daily.?limit|too many scheduled/i.test(`${reason} ${err}`);
+}
+
+export class AutonomousDripScheduler {
+  private readonly deps: SchedulerDeps;
+  private state: PersistedQueueState = {
+    schema: "postpilot.autonomous-queue/v1",
+    updatedAt: new Date().toISOString(),
+    platformActiveSlots: {},
+    platformRecentDispatches: {},
+    jobs: [],
+  };
+  private loaded = false;
+  private tickInFlight = false;
+  private lastBrowserDispatchAtMs = 0;
+
+  constructor(deps: SchedulerDeps) {
+    this.deps = deps;
+  }
+
+  private now(): number {
+    return this.deps.nowMs ? this.deps.nowMs() : Date.now();
+  }
+
+  private queueFilePath(): string {
+    return join(resolvePostPilotHome(), "autonomous-queue.json");
+  }
+
+  private mediaStageDir(): string {
+    return join(resolvePostPilotHome(), "autonomous-media");
+  }
+
+  async load(): Promise<void> {
+    if (this.loaded) return;
+    this.loaded = true;
+    try {
+      const parsed = JSON.parse(await readFile(this.queueFilePath(), "utf8")) as Partial<PersistedQueueState>;
+      if (parsed && Array.isArray(parsed.jobs)) {
+        this.state = {
+          schema: "postpilot.autonomous-queue/v1",
+          updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date(this.now()).toISOString(),
+          platformActiveSlots:
+            parsed.platformActiveSlots && typeof parsed.platformActiveSlots === "object"
+              ? parsed.platformActiveSlots
+              : {},
+          platformRecentDispatches:
+            parsed.platformRecentDispatches && typeof parsed.platformRecentDispatches === "object"
+              ? parsed.platformRecentDispatches
+              : {},
+          jobs: parsed.jobs.map((job) =>
+            job.status === "running"
+              ? { ...job, status: "pending", updatedAt: new Date(this.now()).toISOString() }
+              : job,
+          ),
+        };
+      }
+    } catch {
+      // First run or clean state
+    }
+  }
+
+  async save(): Promise<void> {
+    const home = resolvePostPilotHome();
+    await mkdir(home, { recursive: true, mode: 0o700 });
+    this.state.updatedAt = new Date(this.now()).toISOString();
+    const target = this.queueFilePath();
+    const tmp = `${target}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+    await writeFile(tmp, `${JSON.stringify(this.state, null, 2)}\n`, { mode: 0o600 });
+    await chmod(tmp, 0o600);
+    await rename(tmp, target);
+  }
+
+  private async stageOneFile(
+    rawPath: string | undefined,
+    stagedCache?: Map<string, string>,
+  ): Promise<string | undefined> {
+    if (!rawPath) return undefined;
+    const localPath = resolveLocalPath(rawPath);
+    if (!localPath) return rawPath;
+    const dir = this.mediaStageDir();
+    if (localPath.startsWith(`${dir}/`)) return localPath;
+    const cached = stagedCache?.get(localPath);
+    if (cached) return cached;
+    const info = await stat(localPath).catch(() => null);
+    if (!info?.isFile()) {
+      throw new Error(`LOCAL_MEDIA_NOT_FOUND: ${localPath}`);
+    }
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const safeName = basename(localPath).replace(/[/\\]/g, "_");
+    const dest = join(dir, `${randomBytes(8).toString("hex")}_${safeName}`);
+    await copyFile(localPath, dest, fsConstants.COPYFILE_FICLONE).catch(() => copyFile(localPath, dest));
+    stagedCache?.set(localPath, dest);
+    return dest;
+  }
+
+  private async stageMediaPayload(
+    raw?: AutonomousMediaPayload | null,
+    stagedCache?: Map<string, string>,
+  ): Promise<AutonomousMediaPayload | undefined> {
+    if (!raw) return undefined;
+    const videoPath = await this.stageOneFile(raw.videoPath, stagedCache);
+    const coverPath = await this.stageOneFile(raw.coverPath, stagedCache);
+    const verticalCoverPath = await this.stageOneFile(raw.verticalCoverPath, stagedCache);
+    const horizontalCoverPath = await this.stageOneFile(raw.horizontalCoverPath, stagedCache);
+    const audioPath = await this.stageOneFile(raw.audioPath, stagedCache);
+    const imagePaths = Array.isArray(raw.imagePaths)
+      ? ((await Promise.all(raw.imagePaths.map((p) => this.stageOneFile(p, stagedCache)))).filter(Boolean) as string[])
+      : undefined;
+    if (!videoPath && !coverPath && !verticalCoverPath && !horizontalCoverPath && !audioPath && !imagePaths?.length) {
+      return undefined;
+    }
+    return {
+      ...(videoPath ? { videoPath } : {}),
+      ...(coverPath ? { coverPath } : {}),
+      ...(verticalCoverPath ? { verticalCoverPath } : {}),
+      ...(horizontalCoverPath ? { horizontalCoverPath } : {}),
+      ...(audioPath ? { audioPath } : {}),
+      ...(imagePaths?.length ? { imagePaths } : {}),
+    };
+  }
+
+  private async ensureJobMediaStaged(job: AutonomousQueueJob): Promise<boolean> {
+    const src = job.sourceMedia;
+    const cur = job.media;
+    if (!src && !cur) return false;
+
+    const singleFields = ["videoPath", "coverPath", "verticalCoverPath", "horizontalCoverPath", "audioPath"] as const;
+    const nextMedia: AutonomousMediaPayload = { ...(cur ?? {}) };
+    let changed = false;
+
+    for (const field of singleFields) {
+      const stagedPath = nextMedia[field];
+      const sourcePath = src?.[field];
+      if (stagedPath) {
+        const local = resolveLocalPath(stagedPath);
+        const exists = local ? Boolean((await stat(local).catch(() => null))?.isFile()) : false;
+        if (exists) {
+          if (local && !local.startsWith(`${this.mediaStageDir()}/`)) {
+            if (!job.sourceMedia) job.sourceMedia = {};
+            if (!job.sourceMedia[field]) job.sourceMedia[field] = local;
+            nextMedia[field] = await this.stageOneFile(local);
+            changed = true;
+          }
+          continue;
+        }
+      }
+      if (sourcePath) {
+        nextMedia[field] = await this.stageOneFile(sourcePath);
+        changed = true;
+      } else if (stagedPath) {
+        throw new Error(`LOCAL_MEDIA_NOT_FOUND: ${stagedPath}`);
+      }
+    }
+
+    const curImages = Array.isArray(cur?.imagePaths) ? (cur?.imagePaths ?? []) : [];
+    const srcImages = Array.isArray(src?.imagePaths) ? (src?.imagePaths ?? []) : [];
+    if (curImages.length > 0 || srcImages.length > 0) {
+      const count = Math.max(curImages.length, srcImages.length);
+      const nextImages: string[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const curImg = curImages[i];
+        const srcImg = srcImages[i];
+        if (curImg) {
+          const local = resolveLocalPath(curImg);
+          const exists = local ? Boolean((await stat(local).catch(() => null))?.isFile()) : false;
+          if (exists) {
+            if (local && !local.startsWith(`${this.mediaStageDir()}/`)) {
+              if (!job.sourceMedia) job.sourceMedia = {};
+              if (!Array.isArray(job.sourceMedia.imagePaths)) job.sourceMedia.imagePaths = [...curImages];
+              nextImages.push((await this.stageOneFile(local)) || local);
+              changed = true;
+            } else {
+              nextImages.push(curImg);
+            }
+            continue;
+          }
+        }
+        if (srcImg) {
+          const restaged = await this.stageOneFile(srcImg);
+          if (restaged) nextImages.push(restaged);
+          changed = true;
+        } else if (curImg) {
+          throw new Error(`LOCAL_MEDIA_NOT_FOUND: ${curImg}`);
+        }
+      }
+      if (nextImages.length > 0) nextMedia.imagePaths = nextImages;
+    }
+
+    if (changed) {
+      job.media = nextMedia;
+    }
+    return changed;
+  }
+
+  private async cleanupUnusedMedia(): Promise<void> {
+    const dir = this.mediaStageDir();
+    const activeFiles = new Set<string>();
+    for (const job of this.state.jobs) {
+      // Only release staged files once a job is completed or cancelled.
+      // Failed jobs keep their staged files so 1-click retry works offline or across restarts.
+      if (job.status === "completed" || job.status === "cancelled") continue;
+      const m = job.media;
+      if (!m) continue;
+      for (const p of [m.videoPath, m.coverPath, m.verticalCoverPath, m.horizontalCoverPath, m.audioPath]) {
+        if (p) activeFiles.add(p);
+      }
+      if (Array.isArray(m.imagePaths)) {
+        for (const p of m.imagePaths) activeFiles.add(p);
+      }
+    }
+    const entries = await readdir(dir).catch(() => []);
+    for (const name of entries) {
+      const full = join(dir, name);
+      if (!activeFiles.has(full)) {
+        await unlink(full).catch(() => undefined);
+      }
+    }
+  }
+
+  private prunePlatformCounters(now: number): void {
+    const biliSlots = (this.state.platformActiveSlots.VIDEO_BILIBILI ?? []).filter((ts) => ts > now);
+    this.state.platformActiveSlots.VIDEO_BILIBILI = biliSlots;
+    const ksRecent = (this.state.platformRecentDispatches.VIDEO_KUAISHOU ?? []).filter((ts) => now - ts < ONE_DAY_MS);
+    this.state.platformRecentDispatches.VIDEO_KUAISHOU = ksRecent;
+  }
+
+  private countBilibiliActiveSlots(now: number): number {
+    this.prunePlatformCounters(now);
+    const known = new Set<number>(this.state.platformActiveSlots.VIDEO_BILIBILI ?? []);
+    for (const job of this.state.jobs) {
+      if (job.platform === "VIDEO_BILIBILI" && job.status === "completed" && job.scheduledAtMs > now) {
+        known.add(job.scheduledAtMs);
+      }
+    }
+    return known.size;
+  }
+
+  private earliestBilibiliReleaseMs(now: number): number | null {
+    this.prunePlatformCounters(now);
+    const slots: number[] = [...(this.state.platformActiveSlots.VIDEO_BILIBILI ?? [])];
+    for (const job of this.state.jobs) {
+      if (job.platform === "VIDEO_BILIBILI" && job.status === "completed" && job.scheduledAtMs > now) {
+        slots.push(job.scheduledAtMs);
+      }
+    }
+    if (!slots.length) return null;
+    slots.sort((a, b) => a - b);
+    return slots[0] ?? null;
+  }
+
+  private countKuaishouRecent24h(now: number): number {
+    this.prunePlatformCounters(now);
+    return (this.state.platformRecentDispatches.VIDEO_KUAISHOU ?? []).length;
+  }
+
+  private earliestKuaishouWindowOpenMs(now: number): number | null {
+    this.prunePlatformCounters(now);
+    const recent = [...(this.state.platformRecentDispatches.VIDEO_KUAISHOU ?? [])].sort((a, b) => a - b);
+    if (!recent.length) return null;
+    return (recent[0] ?? now) + ONE_DAY_MS + 60_000;
+  }
+
+  private async isWeChatApiConfigured(): Promise<boolean> {
+    if (this.deps.isWeChatMpConfigured) {
+      return this.deps.isWeChatMpConfigured();
+    }
+    return Boolean(await readLocalWeChatMpConfig());
+  }
+
+  async enqueue(request: EnqueueRequest): Promise<{
+    seriesId: string;
+    jobs: AutonomousQueueJob[];
+    summary: AutonomousQueueSummary;
+  }> {
+    await this.load();
+    const now = this.now();
+
+    if (Array.isArray(request.seedBilibiliActiveSlots)) {
+      const existing = new Set<number>(this.state.platformActiveSlots.VIDEO_BILIBILI ?? []);
+      for (const raw of request.seedBilibiliActiveSlots) {
+        const ts = parseTimestampMs(raw);
+        if (ts && ts > now) existing.add(ts);
+      }
+      this.state.platformActiveSlots.VIDEO_BILIBILI = [...existing].sort((a, b) => a - b);
+    }
+    if (Array.isArray(request.seedKuaishouRecentDispatches)) {
+      const existing = new Set<number>(this.state.platformRecentDispatches.VIDEO_KUAISHOU ?? []);
+      for (const raw of request.seedKuaishouRecentDispatches) {
+        const ts = parseTimestampMs(raw);
+        if (ts && now - ts < ONE_DAY_MS) existing.add(ts);
+      }
+      this.state.platformRecentDispatches.VIDEO_KUAISHOU = [...existing].sort((a, b) => a - b);
+    }
+
+    const seriesId = request.seriesId?.trim() || `ser_${randomBytes(6).toString("hex")}`;
+    const intervalMinutes =
+      typeof request.intervalMinutes === "number" &&
+      Number.isFinite(request.intervalMinutes) &&
+      request.intervalMinutes >= 1
+        ? Math.min(Math.floor(request.intervalMinutes), 10_080)
+        : DEFAULT_DRIP_INTERVAL_MINUTES;
+    const baseStartMs = parseTimestampMs(request.startAt) ?? parseTimestampMs(request.scheduledPublishTime) ?? now;
+    const defaultPlatforms = Array.isArray(request.platforms)
+      ? request.platforms.filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+      : [];
+    const sourceClient = request.sourceClient?.trim() || "PostPilot";
+    const wechatReady = await this.isWeChatApiConfigured();
+
+    const rawItems: EnqueueItemInput[] =
+      Array.isArray(request.items) && request.items.length > 0 ? request.items : [request];
+
+    const createdJobs: AutonomousQueueJob[] = [];
+    const stagedCache = new Map<string, string>();
+
+    for (let idx = 0; idx < rawItems.length; idx += 1) {
+      const item = rawItems[idx];
+      const platforms =
+        Array.isArray(item.platforms) && item.platforms.length > 0
+          ? item.platforms.filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+          : defaultPlatforms;
+      if (!platforms.length) {
+        throw new Error(`ENQUEUE_MISSING_PLATFORMS: item #${idx + 1}`);
+      }
+
+      const explicitItemMs = parseTimestampMs(item.scheduledPublishTime);
+      const itemScheduledMs = explicitItemMs ?? baseStartMs + idx * intervalMinutes * 60_000;
+      const baseMediaRaw: AutonomousMediaPayload = {
+        ...(item.mediaHints ?? {}),
+        ...(item.videoPath ? { videoPath: item.videoPath } : {}),
+        ...(item.coverPath ? { coverPath: item.coverPath } : {}),
+        ...(item.verticalCoverPath ? { verticalCoverPath: item.verticalCoverPath } : {}),
+        ...(item.horizontalCoverPath ? { horizontalCoverPath: item.horizontalCoverPath } : {}),
+        ...(item.audioPath ? { audioPath: item.audioPath } : {}),
+        ...(Array.isArray(item.imagePaths) ? { imagePaths: item.imagePaths } : {}),
+      };
+      const stageDir = this.mediaStageDir();
+      const baseSourceMedia = mergeMediaPayloads(
+        normalizeMediaObject(item.sourceMedia, stageDir),
+        normalizeMediaObject(baseMediaRaw, stageDir),
+      );
+      const stagedBaseMedia = await this.stageMediaPayload(baseMediaRaw, stagedCache);
+      const contentType =
+        item.contentType && ["dynamic", "article", "video", "podcast"].includes(item.contentType)
+          ? item.contentType
+          : stagedBaseMedia?.videoPath
+            ? "video"
+            : "dynamic";
+      const baseAutoPublish = item.autoPublish !== undefined ? item.autoPublish : request.autoPublish !== false;
+
+      for (const platform of platforms) {
+        const variant =
+          item.variants && typeof item.variants[platform] === "object" && item.variants[platform]
+            ? item.variants[platform]
+            : undefined;
+        const explicitVariantMs = parseTimestampMs(variant?.scheduledPublishTime);
+        let platScheduledMs = explicitVariantMs ?? itemScheduledMs;
+        let platMedia = stagedBaseMedia ? { ...stagedBaseMedia } : undefined;
+        let platSourceMedia = baseSourceMedia ? { ...baseSourceMedia } : undefined;
+        if (variant) {
+          const variantMediaOverrides: AutonomousMediaPayload = {
+            ...(typeof variant.videoPath === "string" ? { videoPath: variant.videoPath } : {}),
+            ...(typeof variant.coverPath === "string" ? { coverPath: variant.coverPath } : {}),
+            ...(typeof variant.verticalCoverPath === "string" ? { verticalCoverPath: variant.verticalCoverPath } : {}),
+            ...(typeof variant.horizontalCoverPath === "string"
+              ? { horizontalCoverPath: variant.horizontalCoverPath }
+              : {}),
+            ...(typeof variant.audioPath === "string" ? { audioPath: variant.audioPath } : {}),
+            ...(Array.isArray(variant.imagePaths)
+              ? { imagePaths: variant.imagePaths.filter((x): x is string => typeof x === "string") }
+              : {}),
+          };
+          const variantExplicitSource =
+            variant.sourceMedia && typeof variant.sourceMedia === "object" && !Array.isArray(variant.sourceMedia)
+              ? normalizeMediaObject(variant.sourceMedia as AutonomousMediaPayload, stageDir)
+              : undefined;
+          platSourceMedia = mergeMediaPayloads(
+            platSourceMedia,
+            mergeMediaPayloads(variantExplicitSource, normalizeMediaObject(variantMediaOverrides, stageDir)),
+          );
+          const stagedOverride = await this.stageMediaPayload(variantMediaOverrides, stagedCache);
+          if (stagedOverride) {
+            platMedia = { ...(platMedia ?? {}), ...stagedOverride };
+          }
+        }
+
+        const strategy: AutonomousJobStrategy =
+          platform === "ARTICLE_WEIXIN" && wechatReady
+            ? "cloud_wechat_mp_api"
+            : NATIVE_SCHEDULE_PLATFORMS.has(platform)
+              ? "native_schedule"
+              : "due_time_direct";
+
+        if (request.autoStagger === true && !explicitVariantMs && !explicitItemMs) {
+          const isNative = strategy === "native_schedule";
+          const minFloor = isNative ? ceilTo15Min(now + MIN_NATIVE_SCHEDULE_LEAD_MS) : now;
+          const occupied = this.collectOccupiedPlatformSlots(platform, now, new Set());
+          platScheduledMs = this.allocateFreeSlot(
+            Math.max(platScheduledMs, minFloor),
+            isNative,
+            occupied,
+            intervalMinutes * 60_000,
+          );
+        }
+
+        const nextAttemptAtMs = strategy === "due_time_direct" ? Math.max(now, platScheduledMs) : now;
+        const jobTitle =
+          typeof variant?.title === "string" && variant.title.trim() ? variant.title.trim() : (item.title ?? "").trim();
+        const jobContent =
+          typeof variant?.content === "string" && variant.content.trim()
+            ? variant.content.trim()
+            : (item.content ?? "").trim();
+        const jobDescription =
+          typeof variant?.description === "string"
+            ? variant.description
+            : typeof item.description === "string"
+              ? item.description
+              : undefined;
+        const variantTags = variant && Array.isArray(variant.tags) ? variant.tags : null;
+        const jobTags = variantTags
+          ? variantTags.filter((t): t is string => typeof t === "string")
+          : Array.isArray(item.tags)
+            ? item.tags.filter((t): t is string => typeof t === "string")
+            : [];
+        const jobCategory =
+          typeof variant?.category === "string" && variant.category.trim() ? variant.category.trim() : item.category;
+
+        const job: AutonomousQueueJob = {
+          id: `job_${randomUUID().slice(0, 12)}`,
+          seriesId,
+          ...(item.clipId ? { clipId: item.clipId } : {}),
+          platform,
+          contentType,
+          strategy,
+          status: "pending",
+          scheduledAt: new Date(platScheduledMs).toISOString(),
+          scheduledAtMs: platScheduledMs,
+          nextAttemptAtMs,
+          attempts: 0,
+          maxAttempts: 3,
+          title: jobTitle,
+          content: jobContent,
+          ...(jobDescription !== undefined ? { description: jobDescription } : {}),
+          ...(item.digest ? { digest: item.digest } : {}),
+          ...(item.htmlContent ? { htmlContent: item.htmlContent } : {}),
+          ...(item.markdownContent ? { markdownContent: item.markdownContent } : {}),
+          tags: jobTags,
+          ...(jobCategory ? { category: jobCategory } : {}),
+          ...(typeof item.original === "boolean" ? { original: item.original } : {}),
+          ...(platMedia ? { media: platMedia } : {}),
+          ...(platSourceMedia ? { sourceMedia: platSourceMedia } : {}),
+          autoPublish: baseAutoPublish,
+          sourceClient,
+          createdAt: new Date(now).toISOString(),
+          updatedAt: new Date(now).toISOString(),
+        };
+        this.state.jobs.push(job);
+        createdJobs.push(job);
+      }
+    }
+
+    await this.save();
+    return { seriesId, jobs: createdJobs, summary: this.getSummary() };
+  }
+
+  async listJobs(filter?: { status?: string; platform?: string }): Promise<AutonomousQueueJob[]> {
+    await this.load();
+    return this.state.jobs.filter((job) => {
+      if (filter?.status && job.status !== filter.status) return false;
+      if (filter?.platform && job.platform !== filter.platform) return false;
+      return true;
+    });
+  }
+
+  getSummary(): AutonomousQueueSummary {
+    const counts = {
+      pending: 0,
+      waitingQuota: 0,
+      pausedHuman: 0,
+      running: 0,
+      completed: 0,
+      failed: 0,
+      cancelled: 0,
+    };
+    let nextRunMs = Number.POSITIVE_INFINITY;
+    const pausedPlatforms = new Set<string>();
+    const byPlatformMap = new Map<string, AutonomousPlatformSummary>();
+
+    const ensurePlatform = (platform: string): AutonomousPlatformSummary => {
+      let row = byPlatformMap.get(platform);
+      if (!row) {
+        row = {
+          platform,
+          pending: 0,
+          running: 0,
+          waitingQuota: 0,
+          pausedHuman: 0,
+          completed: 0,
+          failed: 0,
+          cancelled: 0,
+        };
+        byPlatformMap.set(platform, row);
+      }
+      return row;
+    };
+
+    for (const job of this.state.jobs) {
+      const platRow = ensurePlatform(job.platform);
+      switch (job.status) {
+        case "pending":
+          counts.pending += 1;
+          platRow.pending += 1;
+          nextRunMs = Math.min(nextRunMs, job.nextAttemptAtMs);
+          break;
+        case "waiting_quota_window":
+          counts.waitingQuota += 1;
+          platRow.waitingQuota += 1;
+          nextRunMs = Math.min(nextRunMs, job.nextAttemptAtMs);
+          break;
+        case "paused_human_action":
+          counts.pausedHuman += 1;
+          platRow.pausedHuman += 1;
+          pausedPlatforms.add(job.platform);
+          break;
+        case "running":
+          counts.running += 1;
+          platRow.running += 1;
+          break;
+        case "completed":
+          counts.completed += 1;
+          platRow.completed += 1;
+          break;
+        case "failed":
+          counts.failed += 1;
+          platRow.failed += 1;
+          break;
+        case "cancelled":
+          counts.cancelled += 1;
+          platRow.cancelled += 1;
+          break;
+      }
+    }
+
+    const byPlatform = [...byPlatformMap.values()].sort((a, b) => {
+      const aActive = a.pending + a.running + a.waitingQuota + a.pausedHuman + a.failed;
+      const bActive = b.pending + b.running + b.waitingQuota + b.pausedHuman + b.failed;
+      return bActive - aActive || b.completed - a.completed || a.platform.localeCompare(b.platform);
+    });
+
+    return {
+      total: this.state.jobs.length,
+      ...counts,
+      nextRunAt: Number.isFinite(nextRunMs) ? new Date(nextRunMs).toISOString() : null,
+      updatedAt: this.state.updatedAt,
+      pausedPlatforms: [...pausedPlatforms],
+      byPlatform,
+    };
+  }
+
+  private collectOccupiedPlatformSlots(platform: string, now: number, excludeIds: Set<string>): number[] {
+    const occupied: number[] = [];
+    for (const job of this.state.jobs) {
+      if (job.platform !== platform || excludeIds.has(job.id)) continue;
+      if (
+        job.status === "pending" ||
+        job.status === "waiting_quota_window" ||
+        job.status === "running" ||
+        (job.status === "paused_human_action" && job.scheduledAtMs > now) ||
+        (job.status === "completed" && job.scheduledAtMs > now)
+      ) {
+        occupied.push(job.scheduledAtMs);
+      }
+    }
+    if (platform === "VIDEO_BILIBILI") {
+      for (const ts of this.state.platformActiveSlots.VIDEO_BILIBILI ?? []) {
+        if (ts > now) occupied.push(ts);
+      }
+    }
+    occupied.sort((a, b) => a - b);
+    return occupied;
+  }
+
+  private allocateFreeSlot(preferredMs: number, isNative: boolean, occupied: number[], intervalMs: number): number {
+    let candidate = isNative ? ceilTo15Min(preferredMs) : preferredMs;
+    const minGap = Math.max(60_000, intervalMs);
+    occupied.sort((a, b) => a - b);
+    while (true) {
+      const colliding = occupied.find((s) => Math.abs(s - candidate) < minGap);
+      if (colliding === undefined) break;
+      candidate = isNative ? ceilTo15Min(colliding + intervalMs) : colliding + intervalMs;
+    }
+    occupied.push(candidate);
+    occupied.sort((a, b) => a - b);
+    return candidate;
+  }
+
+  async resumeJobs(filter?: {
+    jobId?: string;
+    platform?: string;
+    status?: "paused_human_action" | "failed" | "waiting_quota_window" | "all";
+    intervalMinutes?: number;
+    restagedMedia?: Record<string, AutonomousMediaPayload>;
+  }): Promise<{
+    resumed: number;
+    restaged: number;
+    mediaErrors: number;
+    summary: AutonomousQueueSummary;
+  }> {
+    await this.load();
+    const now = this.now();
+    const intervalMinutes =
+      typeof filter?.intervalMinutes === "number" &&
+      Number.isFinite(filter.intervalMinutes) &&
+      filter.intervalMinutes >= 1
+        ? Math.min(Math.floor(filter.intervalMinutes), 10_080)
+        : DEFAULT_DRIP_INTERVAL_MINUTES;
+    const intervalMs = intervalMinutes * 60_000;
+    const targetStatus = filter?.status ?? "all";
+
+    const matched = this.state.jobs.filter((job) => {
+      if (targetStatus === "all") {
+        if (job.status !== "paused_human_action" && job.status !== "waiting_quota_window" && job.status !== "failed") {
+          return false;
+        }
+      } else if (job.status !== targetStatus) {
+        return false;
+      }
+      if (filter?.jobId && job.id !== filter.jobId) return false;
+      if (filter?.platform && job.platform !== filter.platform) return false;
+      return true;
+    });
+
+    if (matched.length === 0) {
+      return { resumed: 0, restaged: 0, mediaErrors: 0, summary: this.getSummary() };
+    }
+
+    const matchedIds = new Set(matched.map((j) => j.id));
+    const grouped = new Map<string, AutonomousQueueJob[]>();
+    for (const job of matched) {
+      const list = grouped.get(job.platform) ?? [];
+      list.push(job);
+      grouped.set(job.platform, list);
+    }
+
+    let resumed = 0;
+    let restaged = 0;
+    let mediaErrors = 0;
+
+    for (const [platform, group] of grouped) {
+      group.sort((a, b) => a.scheduledAtMs - b.scheduledAtMs || a.createdAt.localeCompare(b.createdAt));
+      const isNative = NATIVE_SCHEDULE_PLATFORMS.has(platform);
+      const occupied = this.collectOccupiedPlatformSlots(platform, now, matchedIds);
+      const minFirstMs = isNative ? ceilTo15Min(now + MIN_NATIVE_SCHEDULE_LEAD_MS) : now;
+      let cursorMs = minFirstMs;
+
+      for (const job of group) {
+        const override = filter?.restagedMedia?.[job.id];
+        if (override) {
+          job.media = { ...(job.media ?? {}), ...override };
+          restaged += 1;
+        }
+        try {
+          if (await this.ensureJobMediaStaged(job)) {
+            restaged += 1;
+          }
+        } catch (err) {
+          mediaErrors += 1;
+          job.status = "failed";
+          job.lastReason = "local_media_missing";
+          job.lastError = err instanceof Error ? err.message : String(err);
+          job.updatedAt = new Date(now).toISOString();
+          continue;
+        }
+
+        const prevStatus = job.status;
+        const minGap = Math.floor(intervalMs * 0.5);
+        const collides = occupied.some((s) => Math.abs(s - job.scheduledAtMs) < minGap);
+        const isExpiredOrBehindCursor =
+          (isNative ? job.scheduledAtMs < minFirstMs : job.scheduledAtMs < now) || job.scheduledAtMs < cursorMs;
+
+        if (isExpiredOrBehindCursor || collides) {
+          const nextSlot = this.allocateFreeSlot(Math.max(job.scheduledAtMs, cursorMs), isNative, occupied, intervalMs);
+          job.scheduledAtMs = nextSlot;
+          job.scheduledAt = new Date(nextSlot).toISOString();
+        } else {
+          occupied.push(job.scheduledAtMs);
+        }
+        cursorMs = job.scheduledAtMs + intervalMs;
+
+        job.status = "pending";
+        job.humanActionReason = undefined;
+        job.lastError = undefined;
+        job.nextAttemptAtMs = job.strategy === "due_time_direct" ? Math.max(now, job.scheduledAtMs) : now;
+        if (job.attempts >= job.maxAttempts || prevStatus === "failed") job.attempts = 0;
+        job.updatedAt = new Date(now).toISOString();
+        resumed += 1;
+      }
+    }
+
+    if (resumed > 0 || restaged > 0 || mediaErrors > 0) await this.save();
+    return { resumed, restaged, mediaErrors, summary: this.getSummary() };
+  }
+
+  async cancelJob(jobId: string): Promise<{ cancelled: boolean; summary: AutonomousQueueSummary }> {
+    await this.load();
+    const now = this.now();
+    const target = this.state.jobs.find((j) => j.id === jobId);
+    if (!target || target.status === "completed" || target.status === "cancelled") {
+      return { cancelled: false, summary: this.getSummary() };
+    }
+    target.status = "cancelled";
+    target.updatedAt = new Date(now).toISOString();
+    await this.save();
+    await this.cleanupUnusedMedia();
+    return { cancelled: true, summary: this.getSummary() };
+  }
+
+  private buildBrowserSyncData(job: AutonomousQueueJob, now: number): Record<string, unknown> {
+    const isFutureNativeSchedule = job.strategy === "native_schedule" && job.scheduledAtMs > now + 5 * 60_000;
+    const isDynamic = job.platform.startsWith("DYNAMIC_");
+    const hasVideo = Boolean(job.media?.videoPath);
+    const data: Record<string, unknown> = {
+      title: job.title,
+      content: job.content,
+      ...(job.description !== undefined ? { description: job.description } : {}),
+      ...(job.digest ? { digest: job.digest } : {}),
+      ...(job.htmlContent ? { htmlContent: job.htmlContent } : {}),
+      ...(job.markdownContent ? { markdownContent: job.markdownContent } : {}),
+      tags: job.tags,
+      ...(job.category ? { category: job.category } : {}),
+      ...(typeof job.original === "boolean" ? { original: job.original } : {}),
+      ...(isFutureNativeSchedule ? { scheduledPublishTime: job.scheduledAtMs } : {}),
+      ...(job.media?.videoPath ? { videoPath: job.media.videoPath } : {}),
+      ...(isDynamic && job.media?.videoPath ? { videoPaths: [job.media.videoPath], images: [] } : {}),
+      ...(job.media?.coverPath && !(isDynamic && hasVideo) ? { coverPath: job.media.coverPath } : {}),
+      ...(job.media?.verticalCoverPath ? { verticalCoverPath: job.media.verticalCoverPath } : {}),
+      ...(job.media?.horizontalCoverPath ? { horizontalCoverPath: job.media.horizontalCoverPath } : {}),
+      ...(job.media?.audioPath ? { audioPath: job.media.audioPath } : {}),
+      ...(job.media?.imagePaths?.length ? { imagePaths: job.media.imagePaths } : {}),
+      ...(isDynamic && !hasVideo && !job.media?.imagePaths?.length ? { images: [], videos: [] } : {}),
+    };
+    return {
+      platforms: [{ name: job.platform }],
+      isAutoPublish: job.autoPublish,
+      data,
+    };
+  }
+
+  async tick(): Promise<{
+    processed: number;
+    jobId?: string;
+    platform?: string;
+    status?: AutonomousJobStatus;
+    reason?: string;
+  }> {
+    if (this.tickInFlight) return { processed: 0 };
+    this.tickInFlight = true;
+    try {
+      await this.load();
+      const now = this.now();
+      this.prunePlatformCounters(now);
+      const quotaRetryMs = this.deps.quotaRetryDelayMs ?? DEFAULT_QUOTA_RETRY_MS;
+      const uploadRetryMs = this.deps.uploadTimeoutRetryMs ?? DEFAULT_UPLOAD_RETRY_MS;
+      const biliMax = this.deps.bilibiliMaxActive ?? DEFAULT_BILIBILI_MAX_ACTIVE;
+      const ksMax = this.deps.kuaishouMaxPer24h ?? DEFAULT_KUAISHOU_MAX_24H;
+      const pacingMs = this.deps.pacingMs ?? DEFAULT_PACING_MS;
+
+      const candidates = this.state.jobs
+        .filter(
+          (job) => (job.status === "pending" || job.status === "waiting_quota_window") && job.nextAttemptAtMs <= now,
+        )
+        .sort((a, b) => a.scheduledAtMs - b.scheduledAtMs || a.createdAt.localeCompare(b.createdAt));
+
+      let stateMutated = false;
+
+      for (const job of candidates) {
+        // 1) Official WeChat MP API jobs never need Chrome extension or browser pacing
+        if (job.strategy === "cloud_wechat_mp_api") {
+          job.status = "running";
+          job.attempts += 1;
+          job.updatedAt = new Date(now).toISOString();
+          await this.save();
+
+          const runWeChat = this.deps.executeWeChatMp ?? executeLocalWeChatMpPublish;
+          const receipt = await runWeChat({
+            title: job.title,
+            contentHtml: job.htmlContent || job.content,
+            digest: job.digest || job.description,
+            coverPath: job.media?.coverPath || job.media?.horizontalCoverPath,
+            publishMode: job.autoPublish ? "freepublish" : "draft_only",
+          });
+
+          const finishedNow = this.now();
+          if (receipt.ok) {
+            job.status = "completed";
+            job.wechatDraftMediaId = receipt.draftMediaId;
+            job.wechatPublishId = receipt.publishId;
+            job.lastReason = receipt.mode === "freepublish" ? "wechat_freepublish_submitted" : "wechat_draft_saved";
+            job.lastError = undefined;
+            job.completedAt = new Date(finishedNow).toISOString();
+            job.updatedAt = job.completedAt;
+            await this.save();
+            await this.cleanupUnusedMedia();
+            return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };
+          }
+
+          if (receipt.fallbackToBrowserDraft) {
+            job.strategy = "due_time_direct";
+            job.autoPublish = false;
+            job.status = "pending";
+            job.nextAttemptAtMs = finishedNow;
+            job.lastReason = "wechat_api_fallback_browser_draft";
+            job.lastError = receipt.errmsg;
+            job.updatedAt = new Date(finishedNow).toISOString();
+            await this.save();
+            return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };
+          }
+
+          if (receipt.code === "WECHAT_IP_NOT_WHITELISTED") {
+            job.status = "paused_human_action";
+            job.humanActionReason = receipt.egressIp
+              ? `wechat_ip_whitelist_required:${receipt.egressIp}`
+              : "wechat_ip_whitelist_required";
+            job.lastError = receipt.errmsg;
+            job.updatedAt = new Date(finishedNow).toISOString();
+            await this.save();
+            return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: receipt.code };
+          }
+
+          job.status = job.attempts < job.maxAttempts ? "pending" : "failed";
+          job.nextAttemptAtMs = finishedNow + 5 * 60_000 * job.attempts;
+          job.lastReason = receipt.code;
+          job.lastError = receipt.errmsg;
+          job.updatedAt = new Date(finishedNow).toISOString();
+          await this.save();
+          return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: receipt.code };
+        }
+
+        // 2) Browser-based jobs require extension connected + pacing window
+        if (!this.deps.isExtensionConnected()) {
+          continue;
+        }
+        if (this.lastBrowserDispatchAtMs > 0 && now - this.lastBrowserDispatchAtMs < pacingMs) {
+          return { processed: 0 };
+        }
+
+        // Due-time direct jobs must wait until scheduledAtMs
+        if (job.strategy === "due_time_direct" && job.scheduledAtMs > now) {
+          job.nextAttemptAtMs = job.scheduledAtMs;
+          stateMutated = true;
+          continue;
+        }
+
+        // B站 7-slot native scheduled cap check
+        if (job.platform === "VIDEO_BILIBILI" && job.scheduledAtMs > now + 5 * 60_000) {
+          if (this.countBilibiliActiveSlots(now) >= biliMax) {
+            const earliest = this.earliestBilibiliReleaseMs(now);
+            job.status = "waiting_quota_window";
+            job.lastReason = "bilibili_schedule_cap_7";
+            job.nextAttemptAtMs = earliest ? Math.min(earliest + 60_000, now + quotaRetryMs) : now + quotaRetryMs;
+            job.updatedAt = new Date(now).toISOString();
+            stateMutated = true;
+            continue;
+          }
+        }
+
+        // 快手 rolling 24h cap check
+        if (job.platform === "VIDEO_KUAISHOU") {
+          if (this.countKuaishouRecent24h(now) >= ksMax) {
+            const reopenAt = this.earliestKuaishouWindowOpenMs(now);
+            job.status = "waiting_quota_window";
+            job.lastReason = "kuaishou_rolling_24h_cap_4";
+            job.nextAttemptAtMs = reopenAt ? Math.min(reopenAt, now + quotaRetryMs) : now + quotaRetryMs;
+            job.updatedAt = new Date(now).toISOString();
+            stateMutated = true;
+            continue;
+          }
+        }
+
+        // Roll forward expired native_schedule slots before dispatching so delayed jobs never burst-fire live
+        if (job.strategy === "native_schedule" && job.scheduledAtMs < now + MIN_NATIVE_SCHEDULE_LEAD_MS) {
+          const occupied = this.collectOccupiedPlatformSlots(job.platform, now, new Set([job.id]));
+          const nextSlot = this.allocateFreeSlot(
+            now + MIN_NATIVE_SCHEDULE_LEAD_MS,
+            true,
+            occupied,
+            DEFAULT_DRIP_INTERVAL_MINUTES * 60_000,
+          );
+          job.scheduledAtMs = nextSlot;
+          job.scheduledAt = new Date(nextSlot).toISOString();
+          job.updatedAt = new Date(now).toISOString();
+          stateMutated = true;
+        }
+
+        // Ensure local media is staged (auto re-stage from sourceMedia if missing) before dispatching
+        try {
+          if (await this.ensureJobMediaStaged(job)) {
+            stateMutated = true;
+          }
+        } catch (err) {
+          job.status = "failed";
+          job.lastReason = "local_media_missing";
+          job.lastError = err instanceof Error ? err.message : String(err);
+          job.updatedAt = new Date(now).toISOString();
+          await this.save();
+          continue;
+        }
+
+        // Dispatch this browser job (single-flight!)
+        job.status = "running";
+        job.attempts += 1;
+        job.updatedAt = new Date(now).toISOString();
+        await this.save();
+
+        const syncData = this.buildBrowserSyncData(job, now);
+        let outcome: SchedulerDispatchOutcome;
+        try {
+          outcome = await this.deps.dispatchBrowserPublish({
+            platform: job.platform,
+            syncData,
+            autoPublish: job.autoPublish,
+          });
+        } catch (err) {
+          outcome = {
+            ok: false,
+            reason: "bridge_dispatch_error",
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+
+        const finishedNow = this.now();
+        this.lastBrowserDispatchAtMs = finishedNow;
+        job.lastTaskId = outcome.taskId ?? job.lastTaskId;
+        job.lastReason = outcome.reason ?? outcome.targetStatus;
+
+        if (outcome.ok) {
+          job.status = "completed";
+          job.lastError = undefined;
+          job.humanActionReason = undefined;
+          job.resultUrl = outcome.url;
+          job.completedAt = new Date(finishedNow).toISOString();
+          job.updatedAt = job.completedAt;
+          if (job.platform === "VIDEO_BILIBILI" && job.scheduledAtMs > finishedNow) {
+            const list = this.state.platformActiveSlots.VIDEO_BILIBILI ?? [];
+            list.push(job.scheduledAtMs);
+            this.state.platformActiveSlots.VIDEO_BILIBILI = list;
+          }
+          if (job.platform === "VIDEO_KUAISHOU") {
+            const list = this.state.platformRecentDispatches.VIDEO_KUAISHOU ?? [];
+            list.push(finishedNow);
+            this.state.platformRecentDispatches.VIDEO_KUAISHOU = list;
+          }
+          await this.save();
+          await this.cleanupUnusedMedia();
+          return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };
+        }
+
+        if (outcome.error === "wsPublicationInterrupted") {
+          job.attempts = Math.max(0, job.attempts - 1);
+          job.status = "pending";
+          job.lastError = "wsPublicationInterrupted";
+          const deferUntil = finishedNow + 10_000;
+          job.nextAttemptAtMs = deferUntil;
+          job.updatedAt = new Date(finishedNow).toISOString();
+          for (const sibling of this.state.jobs) {
+            if (
+              sibling.id !== job.id &&
+              sibling.platform === job.platform &&
+              (sibling.status === "pending" || sibling.status === "waiting_quota_window")
+            ) {
+              sibling.nextAttemptAtMs = Math.max(sibling.nextAttemptAtMs, deferUntil);
+              sibling.updatedAt = new Date(finishedNow).toISOString();
+            }
+          }
+          await this.save();
+          return {
+            processed: 1,
+            jobId: job.id,
+            platform: job.platform,
+            status: job.status,
+            reason: "interrupted_requeued",
+          };
+        }
+
+        const mappedHumanGate =
+          outcome.reason && HUMAN_GATE_REASONS.has(outcome.reason)
+            ? outcome.reason
+            : outcome.error === "wsAutoPublishLoginRequiredNote"
+              ? "login_required"
+              : outcome.error === "wsPublicationCaptchaRequired"
+                ? "captcha_required"
+                : null;
+
+        if (mappedHumanGate) {
+          job.status = "paused_human_action";
+          job.humanActionReason = mappedHumanGate;
+          job.lastError = outcome.error || mappedHumanGate;
+          job.updatedAt = new Date(finishedNow).toISOString();
+          // Also pause sibling pending/waiting jobs on the exact same platform until human clears login/captcha
+          for (const sibling of this.state.jobs) {
+            if (
+              sibling.id !== job.id &&
+              sibling.platform === job.platform &&
+              (sibling.status === "pending" || sibling.status === "waiting_quota_window")
+            ) {
+              sibling.status = "paused_human_action";
+              sibling.humanActionReason = mappedHumanGate;
+              sibling.updatedAt = new Date(finishedNow).toISOString();
+            }
+          }
+          await this.save();
+          return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: mappedHumanGate };
+        }
+
+        if (isQuotaLimitFailure(outcome)) {
+          const retryAt = finishedNow + quotaRetryMs;
+          job.status = "waiting_quota_window";
+          job.lastError = outcome.error || outcome.reason || "quota_window_full";
+          job.nextAttemptAtMs = retryAt;
+          job.updatedAt = new Date(finishedNow).toISOString();
+          for (const sibling of this.state.jobs) {
+            if (
+              sibling.id !== job.id &&
+              sibling.platform === job.platform &&
+              (sibling.status === "pending" || sibling.status === "waiting_quota_window")
+            ) {
+              sibling.status = "waiting_quota_window";
+              sibling.lastReason = job.lastReason || "quota_window_full";
+              sibling.nextAttemptAtMs = Math.max(sibling.nextAttemptAtMs, retryAt);
+              sibling.updatedAt = new Date(finishedNow).toISOString();
+            }
+          }
+          await this.save();
+          return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };
+        }
+
+        if (outcome.reason === "upload_timeout" && job.attempts < job.maxAttempts) {
+          const retryAt = finishedNow + uploadRetryMs;
+          job.status = "waiting_quota_window";
+          job.lastError = outcome.error || "upload_timeout";
+          job.nextAttemptAtMs = retryAt;
+          job.updatedAt = new Date(finishedNow).toISOString();
+          for (const sibling of this.state.jobs) {
+            if (
+              sibling.id !== job.id &&
+              sibling.platform === job.platform &&
+              (sibling.status === "pending" || sibling.status === "waiting_quota_window")
+            ) {
+              sibling.status = "waiting_quota_window";
+              sibling.lastReason = "upload_timeout";
+              sibling.nextAttemptAtMs = Math.max(sibling.nextAttemptAtMs, retryAt);
+              sibling.updatedAt = new Date(finishedNow).toISOString();
+            }
+          }
+          await this.save();
+          return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: "upload_timeout" };
+        }
+
+        job.lastError = outcome.error || outcome.reason || "dispatch_failed";
+        if (job.attempts < job.maxAttempts) {
+          job.status = "pending";
+          job.nextAttemptAtMs = finishedNow + 5 * 60_000 * job.attempts;
+        } else {
+          job.status = "failed";
+        }
+        job.updatedAt = new Date(finishedNow).toISOString();
+        const platformCooldownUntil = finishedNow + 3 * 60_000;
+        for (const sibling of this.state.jobs) {
+          if (
+            sibling.id !== job.id &&
+            sibling.platform === job.platform &&
+            (sibling.status === "pending" || sibling.status === "waiting_quota_window")
+          ) {
+            sibling.nextAttemptAtMs = Math.max(sibling.nextAttemptAtMs, platformCooldownUntil);
+            sibling.updatedAt = new Date(finishedNow).toISOString();
+          }
+        }
+        await this.save();
+        return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };
+      }
+
+      if (stateMutated) {
+        await this.save();
+      }
+      return { processed: 0 };
+    } finally {
+      this.tickInFlight = false;
+    }
+  }
+}

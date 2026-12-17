@@ -1,0 +1,42 @@
+# PostPilot 中文说明
+
+> **面向智能体的多平台发布浏览器扩展与 24/7 自主错峰排期引擎**
+> 基于 [MultiPost-Extension](https://github.com/leaper-one/MultiPost-Extension)（Apache-2.0 许可）
+
+[English](../README.md) | [完整使用手册](USER-GUIDE.md) | [日本語](README-jp.md) | [Français](README-fr.md) | [한국어](README-kr.md)
+
+---
+
+## 核心特性
+
+- **100+ 国内外渠道覆盖**：支持抖音、小红书、B 站、微信视频号、快手、知乎、微博、微信公众号、YouTube、X、LinkedIn、TikTok、Threads、Instagram、Facebook、百家号、CSDN 等动态、图文、视频与播客入口。
+- **Agent-First 四协议接入**：同时支持云端远程 HTTP MCP（30 秒 2 按钮免密接入）、本机 MCP (`stdio`)、CLI 与 A2A，本地运行时永久免费。
+- **24/7 自主错峰排期引擎**：
+  - 跨批次自动 1 小时错峰（`autoStagger: true`），原生定时首槽 `≥ now + 2h5m`，杜绝过期扎堆直发；
+  - 平台配额自动守卫（B 站 7 槽滚动等待、快手 24h 限额滚动、知乎/微博/LinkedIn/X 到点直发）；
+  - 失败任务暂存媒体永不误删，支持原始源路径自动重暂存与一键错峰重试；
+  - 静默后台工作窗（不抢焦点）+ 分块零拷贝流式传大视频（支持数百 MB 长片）。
+
+## 登录态持久机制与各平台有效期
+
+- **本机侧（100% 持久保存）**：复用你当前浏览器的真实持久用户配置，不开无痕、不清 Cookie；重启扩展/守护进程/电脑均保留会话；遇到掉线第 1 次即自动切入「需扫码暂停」，不盲试触发风控。
+- **平台服务端三档有效期**：
+  1. **数月～半年以上自动续期**：YouTube、X、LinkedIn、B 站、知乎、微博、Instagram、Threads、Facebook（出口 IP 稳定时自动续期）。
+  2. **约 7～30 天复验**：抖音、小红书、快手、TikTok Studio。
+  3. **约 1～3 天（微信服务端硬限制）**：微信视频号助手无法永久免扫；**最佳实践**是趁扫码在线时用 PostPilot **原生定时**一次性排好未来槽位，排入后台后即使网页掉线也会准点自动发出。**已认证微信公众号文章**配置官方 `AppID/AppSecret` + 固定出口 IP 白名单后可真正**永久免扫码**直发。
+
+详细安装、防掉线习惯与排障见 **[完整使用手册](USER-GUIDE.md)**。
+
+## 安装与构建
+
+```bash
+pnpm install --frozen-lockfile
+pnpm agent:build      # 构建本地 Agent 与 24/7 调度器
+pnpm build            # 产物：build/chrome-mv3-prod
+```
+
+在 Chrome / Edge / `ego lite` 打开 `chrome://extensions` → 开启「开发者模式」→「加载已解压的扩展程序」→ 选择 `build/chrome-mv3-prod`。
+
+## 上游与许可
+
+- 上游项目：[leaper-one/MultiPost-Extension](https://github.com/leaper-one/MultiPost-Extension)（Apache-2.0），保留上游版权与署名，详见 [LICENSE](../LICENSE)。

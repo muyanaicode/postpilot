@@ -1,0 +1,672 @@
+// PostPilot MCP Server
+// 将 Chrome 扩展的发布能力暴露为 MCP 工具，供 AI Agent 调用
+
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  bridgeAccounts,
+  bridgeCapabilities,
+  bridgeDraft,
+  bridgeDraftDelete,
+  bridgeDraftRestore,
+  bridgeDraftSave,
+  bridgeDraftVersions,
+  bridgeDrafts,
+  bridgeEngineExecute,
+  bridgePlatforms,
+  bridgePublish,
+  bridgeQueueCancel,
+  bridgeQueueEnqueue,
+  bridgeQueueResume,
+  bridgeQueueStatus,
+  bridgeRecipes,
+  bridgeSyncRecipes,
+  bridgeTask,
+  bridgeWeChatMpPublish,
+} from "../bridge/client.js";
+import { lint, ruleAdapt } from "../core/adapt.js";
+import { getProfile, listPlatforms } from "../core/profiles.js";
+
+const server = new Server({ name: "postpilot", version: "1.0.0" }, { capabilities: { tools: {} } });
+
+const TOOLS = [
+  {
+    name: "postpilot_list_platforms",
+    description: "列出当前已配置的内容画像，不代表已接通真实发布",
+    inputSchema: { type: "object" as const, properties: {} },
+  },
+  {
+    name: "postpilot_adapt_content",
+    description: "按当前画像进行规则适配；AI 连接尚未接通",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        title: { type: "string", description: "母稿标题" },
+        content: { type: "string", description: "母稿正文" },
+        tags: { type: "array", items: { type: "string" }, description: "标签" },
+        platforms: { type: "array", items: { type: "string" }, description: "目标平台 key 列表" },
+        useAI: { type: "boolean", default: false, description: "是否使用 AI 适配" },
+      },
+      required: ["title", "content", "platforms"],
+    },
+  },
+  {
+    name: "postpilot_publish",
+    description:
+      "通过本机 bridge 在扩展中创建一次投递。返回 taskId；用 postpilot_task_status 查询结果。autoPublish 只对已验收渠道生效，其余会自动降级为只填充。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        contentType: { type: "string", enum: ["dynamic", "article", "video", "podcast"], default: "dynamic" },
+        title: { type: "string" },
+        content: { type: "string" },
+        description: { type: "string", description: "可选：视频/图文简介" },
+        tags: { type: "array", items: { type: "string" } },
+        category: { type: "string", description: "可选：平台分区，如 知识 -> 商业财经" },
+        original: { type: "boolean", description: "可选：是否声明自制/原创" },
+        scheduledPublishTime: {
+          oneOf: [{ type: "number" }, { type: "string" }],
+          description: "可选：定时发布时间戳（毫秒）或 ISO 8601 字符串，如 2026-12-17T01:00:00+08:00",
+        },
+        videoPath: {
+          type: "string",
+          description: "可选：本地视频绝对路径或 file:// URL（PostPilot 自动安全流式投递）",
+        },
+        coverPath: { type: "string", description: "可选：本地封面绝对路径或 file:// URL" },
+        verticalCoverPath: { type: "string", description: "可选：本地竖版封面绝对路径" },
+        horizontalCoverPath: { type: "string", description: "可选：本地横版封面绝对路径" },
+        imagePaths: { type: "array", items: { type: "string" }, description: "可选：本地配图绝对路径列表" },
+        audioPath: { type: "string", description: "可选：本地音频绝对路径" },
+        variants: {
+          type: "object",
+          additionalProperties: true,
+          description: "可选：按平台 ID 定制标题/正文/标签/封面/视频/排期覆盖",
+        },
+        platforms: {
+          type: "array",
+          items: { type: "string" },
+          description: "平台 ID，例如 DYNAMIC_X / VIDEO_KUAISHOU / VIDEO_BILIBILI / ARTICLE_WEIXIN",
+        },
+        autoPublish: { type: "boolean", default: false },
+        sourceWindowId: { type: "integer", description: "可选：目标窗口 ID；省略时用最后聚焦窗口" },
+        data: {
+          type: "object",
+          additionalProperties: true,
+          description: "可选：完整 SyncData.data（支持本地路径 videoPath/coverPath、媒体、封面、排期等）",
+        },
+      },
+      required: ["platforms"],
+    },
+  },
+  {
+    name: "postpilot_lint",
+    description: "按已配置画像检查字数、标签、风险词与媒体数量；不检测完整图片尺寸/比例",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        platform: { type: "string", description: "平台 key" },
+        title: { type: "string" },
+        content: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        imageCount: { type: "integer", minimum: 0, default: 0 },
+        videoCount: { type: "integer", minimum: 0, default: 0 },
+        audioCount: { type: "integer", minimum: 0, default: 0 },
+        kind: { type: "string", enum: ["dynamic", "article", "video", "podcast"] },
+      },
+      required: ["platform", "title", "content"],
+    },
+  },
+  {
+    name: "postpilot_task_status",
+    description: "读取本机发布任务台账（目标状态、是否需要人工核对、错误信息）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        taskId: { type: "string", description: "postpilot_publish 返回的 taskId" },
+      },
+      required: ["taskId"],
+    },
+  },
+  {
+    name: "postpilot_auto_publish_matrix",
+    description: "读取自动发布/填充验收矩阵：哪些入口已自动发布验收、哪些只验证了填充、哪些需要登录。",
+    inputSchema: { type: "object" as const, properties: {} },
+  },
+  {
+    name: "postpilot_check_accounts",
+    description: "通过本机 bridge 读取扩展缓存的平台账号信息。",
+    inputSchema: { type: "object" as const, properties: {} },
+  },
+  {
+    name: "postpilot_get_profile",
+    description: "获取平台画像（字数限制、标签数、调性等）",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        platform: { type: "string", description: "平台 key" },
+      },
+      required: ["platform"],
+    },
+  },
+  {
+    name: "postpilot_save_draft",
+    description: "新建或更新扩展内的草稿；更新时传 id 与 version 防止覆盖并发修改。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        id: { type: "string", description: "草稿 ID（新建时留空）" },
+        version: { type: "number", description: "更新时的当前版本；不一致会返回 DRAFT_CONFLICT" },
+        title: { type: "string" },
+        content: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        contentType: { type: "string", enum: ["dynamic", "article", "video", "podcast"] },
+        platforms: { type: "array", items: { type: "string" } },
+        autoPublish: { type: "boolean" },
+        variants: { type: "object", additionalProperties: true },
+        draft: { type: "object", additionalProperties: true, description: "可选：完整 Draft 对象" },
+      },
+      required: ["title", "content"],
+    },
+  },
+  {
+    name: "postpilot_list_drafts",
+    description: "列出扩展内的草稿摘要（不含版本快照）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        status: { type: "string", description: "状态过滤: draft/adapted/linted/publishing/published/failed/archived" },
+      },
+    },
+  },
+  {
+    name: "postpilot_get_draft",
+    description: "读取扩展内的单个草稿。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        id: { type: "string", description: "草稿 ID" },
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: "postpilot_list_draft_versions",
+    description: "列出草稿版本元数据（不返回版本快照）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        id: { type: "string" },
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: "postpilot_restore_version",
+    description: "把草稿恢复到指定版本（会生成一个新版本）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        draftId: { type: "string" },
+        version: { type: "number" },
+      },
+      required: ["draftId", "version"],
+    },
+  },
+  {
+    name: "postpilot_delete_draft",
+    description: "删除草稿及其版本、媒体和投递记录；不可恢复。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        id: { type: "string" },
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: "postpilot_get_recipes",
+    description: "读取当前经 Ed25519 验签的云端声明式 DOM Recipe 配方包与支持引擎列表。",
+    inputSchema: { type: "object" as const, properties: {} },
+  },
+  {
+    name: "postpilot_sync_recipes",
+    description: "从云端拉取最新签名 JSON DOM Recipes，执行 Ed25519 签名与防回滚校验并热推至扩展。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        sourceUrl: { type: "string", description: "可选：自定义配方端点（默认云端 /v1/dom-recipes）" },
+        allowSameVersion: { type: "boolean", default: true },
+      },
+    },
+  },
+  {
+    name: "postpilot_dual_engine_publish",
+    description: "调用 PostPilot v1.0 双引擎（biliup 协议直传或无焦点 CDP 授信注入）执行投递。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        engine: { type: "string", enum: ["biliup", "cdp"], description: "执行引擎类型" },
+        params: { type: "object", additionalProperties: true, description: "引擎执行参数" },
+      },
+      required: ["engine", "params"],
+    },
+  },
+  {
+    name: "postpilot_schedule_queue",
+    description:
+      "将单条或多条视频/图文系列加入本机 24/7 自主排期队列（自动错峰、B站 7 槽位/快手日限额自动排队重试、知乎/微博到点直发、登录过期自动暂停等待恢复）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        seriesId: { type: "string" },
+        startAt: { oneOf: [{ type: "string" }, { type: "number" }] },
+        intervalMinutes: { type: "number", default: 120 },
+        platforms: { type: "array", items: { type: "string" } },
+        autoPublish: { type: "boolean", default: true },
+        items: { type: "array", items: { type: "object", additionalProperties: true } },
+        title: { type: "string" },
+        content: { type: "string" },
+        videoPath: { type: "string" },
+        coverPath: { type: "string" },
+        variants: { type: "object", additionalProperties: true },
+      },
+    },
+  },
+  {
+    name: "postpilot_queue_status",
+    description: "查看本机 24/7 自主排期队列状态、待发布数、限额等待中、需人工登录恢复项及详细任务清单。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        status: { type: "string" },
+        platform: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "postpilot_queue_resume",
+    description: "在用户完成平台登录或验证码校验后，一键恢复已暂停或等待重试的自主排期任务。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        jobId: { type: "string" },
+        platform: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "postpilot_queue_cancel",
+    description: "取消指定 jobId 的自主排期任务并清理不再被引用的暂存媒体。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        jobId: { type: "string" },
+      },
+      required: ["jobId"],
+    },
+  },
+  {
+    name: "postpilot_wechat_mp_publish",
+    description: "通过微信公众号官方 API（直连或云端固定 IP 代理）自动投递草稿或免扫码发表（freepublish/submit）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        title: { type: "string" },
+        contentHtml: { type: "string" },
+        author: { type: "string" },
+        digest: { type: "string" },
+        coverPath: { type: "string" },
+        coverImageUrl: { type: "string" },
+        coverThumbMediaId: { type: "string" },
+        publishMode: { type: "string", enum: ["freepublish", "draft_only"] },
+      },
+      required: ["title", "contentHtml"],
+    },
+  },
+];
+
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+
+const unavailable = (operation: string) => ({
+  isError: true,
+  content: [
+    {
+      type: "text" as const,
+      text: JSON.stringify({
+        error: { code: "CAPABILITY_NOT_CONNECTED", message: `${operation}尚未接通，本次未执行。` },
+      }),
+    },
+  ],
+});
+
+const jsonResult = (value: unknown) => ({
+  content: [{ type: "text" as const, text: JSON.stringify(value) }],
+});
+
+const bridgeFailure = (error: unknown) => {
+  const code = error instanceof Error ? error.message : "BRIDGE_ERROR";
+  const messages: Record<string, string> = {
+    EXTENSION_NOT_CONNECTED: "扩展尚未连接本机 bridge；确认扩展已加载并打开过一次 PostPilot。",
+    BRIDGE_UNAVAILABLE: "本机 bridge 未启动；检查 127.0.0.1:8797。",
+    TASK_NOT_FOUND: "没有找到该发布任务。",
+    EXTENSION_TIMEOUT: "扩展在超时前没有返回结果；任务可能仍在执行。",
+    DRAFT_NOT_FOUND: "没有找到该草稿。",
+    VERSION_NOT_FOUND: "没有找到该草稿版本。",
+    DRAFT_CONFLICT: "草稿已被修改；先重新读取再保存。",
+  };
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text" as const,
+        text: JSON.stringify({
+          error: {
+            code,
+            message: messages[code] ?? (error instanceof Error ? error.message : String(error)),
+          },
+        }),
+      },
+    ],
+  };
+};
+
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const { name, arguments: args } = request.params;
+  const a = (args || {}) as Record<string, any>;
+
+  switch (name) {
+    case "postpilot_list_platforms": {
+      const profiles = listPlatforms().map((key) => {
+        const p = getProfile(key)!;
+        return { key, titleMax: p.titleMax, bodyMax: p.bodyMax, tagMax: p.tagMax, tone: p.tone, lang: p.lang };
+      });
+      try {
+        const platforms = await bridgePlatforms();
+        return jsonResult({ source: "extension", platforms, count: platforms.length, profiles });
+      } catch (error) {
+        return jsonResult({
+          source: "local-profiles",
+          platforms: profiles,
+          count: profiles.length,
+          bridgeError: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    case "postpilot_adapt_content": {
+      const { title, content, tags, platforms: platformKeys, useAI } = a;
+      if (useAI) return unavailable("AI 适配");
+      const master = { title, content, tags };
+      const variants: Record<string, any> = {};
+
+      // Rule-based adaptation
+      for (const key of platformKeys) {
+        const profile = getProfile(key);
+        if (profile) {
+          variants[key] = ruleAdapt(master, profile);
+        }
+      }
+
+      return { content: [{ type: "text", text: JSON.stringify({ variants, count: Object.keys(variants).length }) }] };
+    }
+
+    case "postpilot_publish": {
+      const platformIds = Array.isArray(a.platforms)
+        ? a.platforms.filter((value: unknown): value is string => typeof value === "string" && value.length > 0)
+        : [];
+      if (!platformIds.length) return bridgeFailure(new Error("INVALID_INPUT"));
+      const contentType = ["dynamic", "article", "video", "podcast"].includes(a.contentType)
+        ? a.contentType
+        : "dynamic";
+      const data =
+        a.data && typeof a.data === "object" && !Array.isArray(a.data)
+          ? a.data
+          : {
+              title: typeof a.title === "string" ? a.title : "",
+              content: typeof a.content === "string" ? a.content : "",
+              ...(typeof a.description === "string" ? { description: a.description } : {}),
+              tags: Array.isArray(a.tags) ? a.tags.filter((tag: unknown) => typeof tag === "string") : [],
+              ...(typeof a.category === "string" ? { category: a.category } : {}),
+              ...(typeof a.original === "boolean" ? { original: a.original } : {}),
+              ...(a.scheduledPublishTime !== undefined ? { scheduledPublishTime: a.scheduledPublishTime } : {}),
+              ...(typeof a.videoPath === "string" ? { videoPath: a.videoPath } : {}),
+              ...(typeof a.coverPath === "string" ? { coverPath: a.coverPath } : {}),
+              ...(typeof a.verticalCoverPath === "string" ? { verticalCoverPath: a.verticalCoverPath } : {}),
+              ...(typeof a.horizontalCoverPath === "string" ? { horizontalCoverPath: a.horizontalCoverPath } : {}),
+              ...(Array.isArray(a.imagePaths) ? { imagePaths: a.imagePaths } : {}),
+              ...(typeof a.audioPath === "string" ? { audioPath: a.audioPath } : {}),
+              ...(contentType === "dynamic" && !Array.isArray(a.imagePaths) ? { images: [], videos: [] } : {}),
+            };
+      if (!a.data && !(typeof data.title === "string" && (data.title || data.content || a.videoPath))) {
+        return bridgeFailure(new Error("INVALID_INPUT"));
+      }
+      const variants =
+        a.variants && typeof a.variants === "object" && !Array.isArray(a.variants) ? a.variants : undefined;
+      try {
+        const result = await bridgePublish(
+          {
+            platforms: platformIds.map((name) => ({ name })),
+            isAutoPublish: a.autoPublish === true,
+            data,
+            ...(variants ? { variants } : {}),
+          },
+          Number.isInteger(a.sourceWindowId) ? a.sourceWindowId : undefined,
+        );
+        return jsonResult({
+          ...result,
+          note: "Delivery started in the extension. Poll postpilot_task_status; auto-publish only runs on verified channels.",
+        });
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_task_status": {
+      if (typeof a.taskId !== "string" || !a.taskId) return bridgeFailure(new Error("INVALID_INPUT"));
+      try {
+        return jsonResult(await bridgeTask(a.taskId));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_lint": {
+      const { platform, title, content, tags, imageCount, videoCount, audioCount, kind } = a;
+      const profile = getProfile(platform);
+      if (!profile) return { content: [{ type: "text", text: JSON.stringify({ error: "Unknown platform" }) }] };
+      const variant = { title, content, tags };
+      const issues = lint(variant, profile, imageCount || 0, { kind, videoCount, audioCount });
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ issues, pass: issues.filter((i) => i.level === "error").length === 0 }),
+          },
+        ],
+      };
+    }
+
+    case "postpilot_auto_publish_matrix": {
+      try {
+        return jsonResult(await bridgeCapabilities());
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_check_accounts": {
+      try {
+        return jsonResult({ accounts: await bridgeAccounts() });
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_get_profile": {
+      const profile = getProfile(a.platform);
+      if (!profile) return { content: [{ type: "text", text: JSON.stringify({ error: "Unknown platform" }) }] };
+      return { content: [{ type: "text", text: JSON.stringify({ platform: a.platform, ...profile }) }] };
+    }
+
+    case "postpilot_save_draft": {
+      const draft =
+        a.draft && typeof a.draft === "object" && !Array.isArray(a.draft)
+          ? { ...a.draft }
+          : {
+              title: a.title ?? "",
+              content: a.content ?? "",
+              tags: Array.isArray(a.tags) ? a.tags : [],
+              contentType: a.contentType ?? "dynamic",
+              platforms: Array.isArray(a.platforms) ? a.platforms : [],
+              autoPublish: a.autoPublish === true,
+              variants: a.variants && typeof a.variants === "object" ? a.variants : {},
+            };
+      if (Number.isInteger(a.version)) draft.version = a.version;
+      try {
+        return jsonResult(await bridgeDraftSave(draft, typeof a.id === "string" ? a.id : undefined));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_list_drafts": {
+      try {
+        return jsonResult(await bridgeDrafts(typeof a.status === "string" ? a.status : undefined));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_get_draft": {
+      if (typeof a.id !== "string" || !a.id) return bridgeFailure(new Error("INVALID_INPUT"));
+      try {
+        return jsonResult(await bridgeDraft(a.id));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_list_draft_versions": {
+      if (typeof a.id !== "string" || !a.id) return bridgeFailure(new Error("INVALID_INPUT"));
+      try {
+        return jsonResult(await bridgeDraftVersions(a.id));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_restore_version": {
+      if (typeof a.draftId !== "string" || !Number.isInteger(a.version))
+        return bridgeFailure(new Error("INVALID_INPUT"));
+      try {
+        return jsonResult(await bridgeDraftRestore(a.draftId, a.version));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_delete_draft": {
+      if (typeof a.id !== "string" || !a.id) return bridgeFailure(new Error("INVALID_INPUT"));
+      try {
+        return jsonResult(await bridgeDraftDelete(a.id));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_get_recipes": {
+      try {
+        return jsonResult(await bridgeRecipes());
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_sync_recipes": {
+      try {
+        return jsonResult(
+          await bridgeSyncRecipes({
+            ...(typeof a.sourceUrl === "string" && a.sourceUrl ? { sourceUrl: a.sourceUrl } : {}),
+            ...(typeof a.allowSameVersion === "boolean" ? { allowSameVersion: a.allowSameVersion } : {}),
+          }),
+        );
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_dual_engine_publish": {
+      if ((a.engine !== "biliup" && a.engine !== "cdp") || !a.params || typeof a.params !== "object") {
+        return bridgeFailure(new Error("INVALID_INPUT"));
+      }
+      try {
+        return jsonResult(await bridgeEngineExecute({ engine: a.engine, params: a.params }));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_schedule_queue": {
+      try {
+        return jsonResult(await bridgeQueueEnqueue(a));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_queue_status": {
+      try {
+        return jsonResult(
+          await bridgeQueueStatus({
+            status: typeof a.status === "string" ? a.status : undefined,
+            platform: typeof a.platform === "string" ? a.platform : undefined,
+          }),
+        );
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_queue_resume": {
+      try {
+        return jsonResult(
+          await bridgeQueueResume({
+            jobId: typeof a.jobId === "string" ? a.jobId : undefined,
+            platform: typeof a.platform === "string" ? a.platform : undefined,
+          }),
+        );
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_queue_cancel": {
+      if (typeof a.jobId !== "string" || !a.jobId) return bridgeFailure(new Error("INVALID_INPUT"));
+      try {
+        return jsonResult(await bridgeQueueCancel(a.jobId));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_wechat_mp_publish": {
+      if (typeof a.title !== "string" || typeof a.contentHtml !== "string") {
+        return bridgeFailure(new Error("INVALID_INPUT"));
+      }
+      try {
+        return jsonResult(await bridgeWeChatMpPublish(a));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    default:
+      throw new Error(`Unknown tool: ${name}`);
+  }
+});
+
+const transport = new StdioServerTransport();
+server.connect(transport).then(() => {
+  console.error("PostPilot MCP Server started");
+});

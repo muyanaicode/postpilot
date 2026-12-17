@@ -1,0 +1,546 @@
+#!/usr/bin/env node
+/**
+ * Isolated verification suite for PostPilot 24/7 Autonomous Drip Scheduler & Official WeChat MP Engine.
+ * Uses a temporary POSTPILOT_HOME in /tmp — never touches the user's real ~/.postpilot directory.
+ */
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AutonomousDripScheduler } from "../agent/dist/bridge/scheduler.js";
+import {
+  clearLocalWeChatTokenCache,
+  executeLocalWeChatMpPublish,
+  getLocalWeChatMpConfigSummary,
+  saveLocalWeChatMpConfig,
+} from "../agent/dist/engines/wechat-mp.js";
+
+const tempHome = await mkdtemp(join(tmpdir(), "postpilot-auto-sched-"));
+process.env.POSTPILOT_HOME = tempHome;
+
+const sampleVideo = join(tempHome, "clip_source.mp4");
+const sampleCover = join(tempHome, "cover_source.png");
+const tinyPng = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+await writeFile(sampleVideo, Buffer.from("00000018ftypmp42mockvideo"));
+await writeFile(sampleCover, tinyPng);
+
+let mockWeChatMode = "ok";
+let stableTokenHits = 0;
+let lastDraftContent = "";
+let mockServer;
+
+try {
+  // ---- Scenario 1: 2-hour series fan-out + durable media staging + persistence reload ----
+  let clockMs = Date.parse("2026-12-16T23:30:00+08:00");
+  const dispatched = [];
+  const sched1 = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => false,
+    nowMs: () => clockMs,
+    pacingMs: 0,
+    dispatchBrowserPublish: async (input) => {
+      dispatched.push(input);
+      return { ok: true, taskId: `task_${dispatched.length}`, targetStatus: "confirmed_published", reason: "scheduled_confirmed" };
+    },
+  });
+
+  const enqueued = await sched1.enqueue({
+    startAt: "2026-12-17T01:00:00+08:00",
+    intervalMinutes: 120,
+    platforms: ["VIDEO_DOUYIN", "VIDEO_BILIBILI"],
+    items: [
+      { clipId: "S03", title: "Clip S03", content: "Body S03", contentType: "video", videoPath: sampleVideo, coverPath: sampleCover },
+      { clipId: "S05", title: "Clip S05", content: "Body S05", contentType: "video", videoPath: sampleVideo, coverPath: sampleCover },
+      { clipId: "S06", title: "Clip S06", content: "Body S06", contentType: "video", videoPath: sampleVideo, coverPath: sampleCover },
+    ],
+  });
+  assert.equal(enqueued.jobs.length, 6, "3 clips x 2 platforms = 6 fanned-out jobs");
+  const douyinJobs = enqueued.jobs.filter((j) => j.platform === "VIDEO_DOUYIN");
+  assert.equal(douyinJobs[1].scheduledAtMs - douyinJobs[0].scheduledAtMs, 120 * 60_000);
+  assert.equal(douyinJobs[2].scheduledAtMs - douyinJobs[1].scheduledAtMs, 120 * 60_000);
+  const stagedDir = join(tempHome, "autonomous-media");
+  const stagedFilesBefore = await readdir(stagedDir);
+  assert.ok(stagedFilesBefore.length >= 2, "media must be durably cloned into autonomous-media/");
+  assert.ok(existsSync(douyinJobs[0].media.videoPath));
+
+  // Verify persistence reload from disk
+  const reloaded = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => false,
+    nowMs: () => clockMs,
+    pacingMs: 0,
+    dispatchBrowserPublish: async () => ({ ok: true, taskId: "t_reload", targetStatus: "confirmed_published" }),
+  });
+  const reloadedJobs = await reloaded.listJobs();
+  assert.equal(reloadedJobs.length, 6, "persisted queue must survive restart");
+
+  // Clean queue file for isolated scenarios 2..4
+  await rm(join(tempHome, "autonomous-queue.json"), { force: true });
+
+  // ---- Scenario 2: B站 7-slot native schedule cap -> waiting_quota_window -> auto-resume when slot releases ----
+  clockMs = Date.parse("2026-12-17T00:00:00+08:00");
+  const slotRelease = Date.parse("2026-12-17T02:00:00+08:00");
+  const biliSeeds = [0, 1, 2, 3, 4, 5, 6].map((idx) => slotRelease + idx * 120 * 60_000);
+  const s2Dispatches = [];
+  const sched2 = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => false,
+    nowMs: () => clockMs,
+    pacingMs: 0,
+    dispatchBrowserPublish: async (input) => {
+      s2Dispatches.push(input.platform);
+      return { ok: true, taskId: `t_s2_${s2Dispatches.length}`, targetStatus: "confirmed_published" };
+    },
+  });
+  await sched2.enqueue({
+    startAt: "2026-12-17T18:00:00+08:00",
+    platforms: ["VIDEO_BILIBILI", "VIDEO_DOUYIN"],
+    title: "Bilibili 8th Slot Test",
+    content: "Body",
+    contentType: "video",
+    videoPath: sampleVideo,
+    seedBilibiliActiveSlots: biliSeeds,
+  });
+  const t2a = await sched2.tick();
+  assert.equal(t2a.processed, 1);
+  assert.equal(t2a.platform, "VIDEO_DOUYIN", "Douyin must still dispatch while Bilibili waits on 7-slot cap");
+  const biliAfterFirstTick = (await sched2.listJobs({ platform: "VIDEO_BILIBILI" }))[0];
+  assert.equal(biliAfterFirstTick.status, "waiting_quota_window");
+  assert.equal(biliAfterFirstTick.lastReason, "bilibili_schedule_cap_7");
+
+  // Advance clock past earliest B站 scheduled slot (02:00 + 2m) -> 7 slots drop to 6 -> auto-dispatch!
+  clockMs = slotRelease + 2 * 60_000;
+  const t2b = await sched2.tick();
+  assert.equal(t2b.processed, 1);
+  assert.equal(t2b.platform, "VIDEO_BILIBILI");
+  assert.equal(t2b.status, "completed");
+
+  await rm(join(tempHome, "autonomous-queue.json"), { force: true });
+
+  // ---- Scenario 3: 视频号 human-gate auto-pause on login_required + 1-click resume ----
+  clockMs = Date.parse("2026-12-17T00:00:00+08:00");
+  let failWeixinLogin = true;
+  const sched3 = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => false,
+    nowMs: () => clockMs,
+    pacingMs: 0,
+    dispatchBrowserPublish: async () => {
+      if (failWeixinLogin) {
+        return { ok: false, reason: "login_required", error: "Session expired" };
+      }
+      return { ok: true, taskId: "t_wx_ok", targetStatus: "confirmed_published" };
+    },
+  });
+  await sched3.enqueue({
+    startAt: "2026-12-17T03:00:00+08:00",
+    intervalMinutes: 120,
+    platforms: ["VIDEO_WEIXINCHANNEL"],
+    items: [
+      { title: "WX Clip 1", content: "Body 1", contentType: "video", videoPath: sampleVideo },
+      { title: "WX Clip 2", content: "Body 2", contentType: "video", videoPath: sampleVideo },
+    ],
+  });
+  const t3a = await sched3.tick();
+  assert.equal(t3a.status, "paused_human_action");
+  const wxSummaryPaused = sched3.getSummary();
+  assert.equal(wxSummaryPaused.pausedHuman, 2, "Both sibling WeChat Channels jobs must pause together on login_required");
+  assert.deepEqual(wxSummaryPaused.pausedPlatforms, ["VIDEO_WEIXINCHANNEL"]);
+
+  // Human scans QR -> resumes queue -> both jobs complete cleanly
+  failWeixinLogin = false;
+  const resumed = await sched3.resumeJobs({ platform: "VIDEO_WEIXINCHANNEL" });
+  assert.equal(resumed.resumed, 2);
+  assert.equal((await sched3.tick()).status, "completed");
+  assert.equal((await sched3.tick()).status, "completed");
+  assert.equal(sched3.getSummary().completed, 2);
+
+  await rm(join(tempHome, "autonomous-queue.json"), { force: true });
+
+  // ---- Scenario 4: 知乎 due_time_direct waits until scheduledAtMs then dispatches live WITHOUT scheduledPublishTime ----
+  clockMs = Date.parse("2026-12-17T00:00:00+08:00");
+  const dueMs = Date.parse("2026-12-17T02:00:00+08:00");
+  let zhihuPayload = null;
+  const sched4 = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => false,
+    nowMs: () => clockMs,
+    pacingMs: 0,
+    dispatchBrowserPublish: async (input) => {
+      zhihuPayload = input.syncData;
+      return { ok: true, taskId: "t_zhihu_live", targetStatus: "confirmed_published" };
+    },
+  });
+  await sched4.enqueue({
+    scheduledPublishTime: dueMs,
+    platforms: ["VIDEO_ZHIHU"],
+    title: "Zhihu Due-Time Live Test",
+    content: "Body",
+    contentType: "video",
+    videoPath: sampleVideo,
+  });
+  const beforeDue = await sched4.tick();
+  assert.equal(beforeDue.processed, 0, "due_time_direct must NOT fire before scheduledAtMs");
+
+  clockMs = dueMs + 1000;
+  const atDue = await sched4.tick();
+  assert.equal(atDue.processed, 1);
+  assert.equal(atDue.status, "completed");
+  assert.equal(zhihuPayload?.data?.scheduledPublishTime, undefined, "due_time_direct omits scheduledPublishTime for live publish");
+
+  await rm(join(tempHome, "autonomous-queue.json"), { force: true });
+
+  // ---- Scenario 5: Official WeChat MP API mock server (freepublish + 40164 + 48001 scheduler fallback) ----
+  mockServer = createServer(async (req, res) => {
+    const reqUrl = req.url || "";
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const bodyText = Buffer.concat(chunks).toString("utf8");
+
+    if (reqUrl.startsWith("/inline.png")) {
+      res.writeHead(200, { "content-type": "image/png" });
+      res.end(tinyPng);
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    if (reqUrl.startsWith("/cgi-bin/stable_token")) {
+      stableTokenHits += 1;
+      if (mockWeChatMode === "40164") {
+        res.end(JSON.stringify({ errcode: 40164, errmsg: "invalid ip 43.135.88.19 ipv6 ::ffff:43.135.88.19, not in whitelist" }));
+        return;
+      }
+      res.end(JSON.stringify({ access_token: "mock-token-aaaa", expires_in: 7200 }));
+      return;
+    }
+    if (reqUrl.startsWith("/cgi-bin/material/add_material")) {
+      res.end(JSON.stringify({ media_id: "wx_thumb_001", url: "https://mmbiz.qpic.cn/cover.png" }));
+      return;
+    }
+    if (reqUrl.startsWith("/cgi-bin/media/uploadimg")) {
+      res.end(JSON.stringify({ url: "https://mmbiz.qpic.cn/rewritten_inline.png" }));
+      return;
+    }
+    if (reqUrl.startsWith("/cgi-bin/draft/add")) {
+      const parsed = JSON.parse(bodyText);
+      lastDraftContent = parsed.articles?.[0]?.content || "";
+      res.end(JSON.stringify({ media_id: "wx_draft_001" }));
+      return;
+    }
+    if (reqUrl.startsWith("/cgi-bin/freepublish/submit")) {
+      if (mockWeChatMode === "48001") {
+        res.end(JSON.stringify({ errcode: 48001, errmsg: "api unauthorized rid: 999" }));
+        return;
+      }
+      res.end(JSON.stringify({ errcode: 0, errmsg: "ok", publish_id: "70001", msg_data_id: "80001" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end("{}");
+  });
+  await new Promise((resolve) => mockServer.listen(0, "127.0.0.1", resolve));
+  const addr = mockServer.address();
+  const mockBase = `http://127.0.0.1:${addr.port}`;
+
+  clearLocalWeChatTokenCache();
+  const savedCfg = await saveLocalWeChatMpConfig({
+    mode: "direct",
+    appId: "wx1234567890abcdef",
+    appSecret: "test_secret_00000000",
+    accountType: "subscription_verified",
+    defaultPublishMode: "freepublish",
+    apiBaseUrl: mockBase,
+  });
+  assert.equal(savedCfg.ok, true);
+  const summaryJson = JSON.stringify(await getLocalWeChatMpConfigSummary());
+  assert.equal(summaryJson.includes("test_secret_00000000"), false, "summary must never echo appSecret");
+
+  const wxPub = await executeLocalWeChatMpPublish({
+    title: "公众号全自动发表测试",
+    contentHtml: `<p>段落</p><img src="${mockBase}/inline.png" />`,
+    coverPath: sampleCover,
+    apiBaseUrl: mockBase,
+  });
+  assert.equal(wxPub.ok, true);
+  assert.equal(wxPub.mode, "freepublish");
+  assert.equal(wxPub.publishId, "70001");
+  assert.equal(wxPub.rewrittenImageCount, 1);
+  assert.match(lastDraftContent, /mmbiz\.qpic\.cn\/rewritten_inline\.png/);
+  assert.equal(stableTokenHits, 1, "token from save verification should be reused from cache");
+
+  // 40164 IP whitelist error extraction
+  clearLocalWeChatTokenCache();
+  mockWeChatMode = "40164";
+  const wxIpErr = await executeLocalWeChatMpPublish({
+    title: "IP Check",
+    contentHtml: "<p>Body</p>",
+    coverPath: sampleCover,
+    apiBaseUrl: mockBase,
+  });
+  assert.equal(wxIpErr.ok, false);
+  assert.equal(wxIpErr.code, "WECHAT_IP_NOT_WHITELISTED");
+  assert.equal(wxIpErr.egressIp, "43.135.88.19");
+
+  // 48001 personal account fallback inside AutonomousDripScheduler
+  clearLocalWeChatTokenCache();
+  mockWeChatMode = "48001";
+  const sched5 = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => true,
+    nowMs: () => clockMs,
+    pacingMs: 0,
+    executeWeChatMp: (p) => executeLocalWeChatMpPublish({ ...p, apiBaseUrl: mockBase }),
+    dispatchBrowserPublish: async () => ({ ok: true, taskId: "t_wx_browser_draft", targetStatus: "confirmed_draft" }),
+  });
+  await sched5.enqueue({
+    platforms: ["ARTICLE_WEIXIN"],
+    title: "Personal Account Fallback Article",
+    content: "<p>Body</p>",
+    contentType: "article",
+    coverPath: sampleCover,
+  });
+  const t5a = await sched5.tick();
+  assert.equal(t5a.reason, "wechat_api_fallback_browser_draft");
+  const wxJobAfterFallback = (await sched5.listJobs())[0];
+  assert.equal(wxJobAfterFallback.strategy, "due_time_direct");
+  assert.equal(wxJobAfterFallback.autoPublish, false);
+  const t5b = await sched5.tick();
+  assert.equal(t5b.status, "completed");
+
+  await rm(join(tempHome, "autonomous-queue.json"), { force: true });
+
+  // ---- Scenario 6: Cross-platform head-of-line fairness + wsPublicationInterrupted zero-penalty retry ----
+  clockMs = Date.parse("2026-12-17T00:00:00+08:00");
+  let wxAttempt = 0;
+  const s6Order = [];
+  const sched6 = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => false,
+    nowMs: () => clockMs,
+    pacingMs: 0,
+    dispatchBrowserPublish: async (input) => {
+      s6Order.push(input.platform);
+      if (input.platform === "VIDEO_KUAISHOU") {
+        return { ok: false, reason: "upload_timeout", error: "wsPublicationMediaFailed" };
+      }
+      if (input.platform === "VIDEO_WEIXINCHANNEL") {
+        wxAttempt += 1;
+        if (wxAttempt === 1) {
+          return { ok: false, reason: "needs_review", error: "wsPublicationInterrupted" };
+        }
+        return { ok: false, reason: "publish_unconfirmed", error: "wsAutoPublishUnconfirmed" };
+      }
+      return { ok: true, taskId: `t_s6_${s6Order.length}`, targetStatus: "confirmed_published" };
+    },
+  });
+  await sched6.enqueue({
+    startAt: "2026-12-17T03:00:00+08:00",
+    intervalMinutes: 120,
+    items: [
+      { clipId: "K1", title: "KS 1", content: "Body", contentType: "video", platforms: ["VIDEO_KUAISHOU"], videoPath: sampleVideo },
+      { clipId: "K2", title: "KS 2", content: "Body", contentType: "video", platforms: ["VIDEO_KUAISHOU"], videoPath: sampleVideo },
+      { clipId: "W1", title: "WX 1", content: "Body", contentType: "video", platforms: ["VIDEO_WEIXINCHANNEL"], videoPath: sampleVideo },
+      { clipId: "W2", title: "WX 2", content: "Body", contentType: "video", platforms: ["VIDEO_WEIXINCHANNEL"], videoPath: sampleVideo },
+      { clipId: "B1", title: "BILI 1", content: "Body", contentType: "video", platforms: ["VIDEO_BILIBILI"], videoPath: sampleVideo },
+    ],
+  });
+  // Tick 1: K1 times out -> K1 & sibling K2 both enter waiting_quota_window
+  const t6a = await sched6.tick();
+  assert.equal(t6a.platform, "VIDEO_KUAISHOU");
+  assert.equal(t6a.status, "waiting_quota_window");
+  const ksJobs = await sched6.listJobs({ platform: "VIDEO_KUAISHOU" });
+  assert.equal(ksJobs.every((j) => j.status === "waiting_quota_window"), true, "sibling Kuaishou job must back off too");
+
+  // Tick 2: W1 hits wsPublicationInterrupted -> attempts stays 0 (not burned), W1 & W2 defer 10s
+  const t6b = await sched6.tick();
+  assert.equal(t6b.platform, "VIDEO_WEIXINCHANNEL");
+  assert.equal(t6b.reason, "interrupted_requeued");
+  const wxJobsAfterInterrupt = await sched6.listJobs({ platform: "VIDEO_WEIXINCHANNEL" });
+  assert.equal(wxJobsAfterInterrupt[0].attempts, 0, "wsPublicationInterrupted must not burn retry attempts");
+
+  // Tick 3: B1 (healthy platform!) runs immediately without waiting on K2 or W2
+  const t6c = await sched6.tick();
+  assert.equal(t6c.platform, "VIDEO_BILIBILI");
+  assert.equal(t6c.status, "completed");
+
+  // Advance clock 15s -> W1 retries and hits publish_unconfirmed -> sibling W2 defers by 3m
+  clockMs += 15_000;
+  const t6d = await sched6.tick();
+  assert.equal(t6d.platform, "VIDEO_WEIXINCHANNEL");
+  assert.equal(t6d.reason, "publish_unconfirmed");
+  const wxJobsAfterUnconf = await sched6.listJobs({ platform: "VIDEO_WEIXINCHANNEL" });
+  assert.equal(wxJobsAfterUnconf[1].nextAttemptAtMs >= clockMs + 180_000, true, "sibling WX job defers 3m on transient error");
+
+  await rm(join(tempHome, "autonomous-queue.json"), { force: true });
+
+  // ---- Scenario 7: Preserve failed media, auto-restage from sourceMedia, 1h staggered resume & waiting_quota_window cooldown ----
+  clockMs = Date.parse("2026-12-17T06:00:00+08:00");
+  let s7Mode = "fail";
+  const sched7 = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => false,
+    nowMs: () => clockMs,
+    pacingMs: 0,
+    uploadTimeoutRetryMs: 10 * 60_000,
+    dispatchBrowserPublish: async (input) => {
+      if (input.platform === "VIDEO_YOUTUBE" && s7Mode === "upload_timeout") {
+        return { ok: false, reason: "upload_timeout", error: "wsPublicationMediaFailed" };
+      }
+      if (input.platform === "VIDEO_YOUTUBE" && s7Mode === "fail") {
+        return { ok: false, reason: "publish_unconfirmed", error: "wsAutoPublishUnconfirmed" };
+      }
+      return { ok: true, taskId: `t_s7_${Date.now()}`, targetStatus: "confirmed_published" };
+    },
+  });
+
+  await sched7.enqueue({
+    startAt: "2026-12-17T02:00:00+08:00", // Intentionally in the past relative to 06:00
+    intervalMinutes: 60,
+    items: [
+      {
+        clipId: "Y1",
+        title: "YT Expired 1",
+        content: "Body 1",
+        contentType: "video",
+        platforms: ["VIDEO_YOUTUBE"],
+        videoPath: sampleVideo,
+        coverPath: sampleCover,
+      },
+      {
+        clipId: "Y2",
+        title: "YT Expired 2",
+        content: "Body 2",
+        contentType: "video",
+        platforms: ["VIDEO_YOUTUBE"],
+        videoPath: sampleVideo,
+        coverPath: sampleCover,
+      },
+      {
+        clipId: "DOU1",
+        title: "Douyin Cancel Target",
+        content: "Body D",
+        contentType: "video",
+        platforms: ["VIDEO_DOUYIN"],
+        videoPath: sampleVideo,
+      },
+    ],
+  });
+
+  // Force Y1 & Y2 to exhaust all 3 attempts (DOU1 takes 1 tick; Y1+Y2 take 6 ticks),
+  // then cancel DOU1 -> triggers cleanupUnusedMedia()
+  const dyCancelJob = (await sched7.listJobs({ platform: "VIDEO_DOUYIN" }))[0];
+  assert.ok(dyCancelJob);
+  for (let round = 0; round < 8; round++) {
+    clockMs += 20 * 60_000;
+    await sched7.tick();
+  }
+  await sched7.cancelJob(dyCancelJob.id);
+
+  const ytFailed = await sched7.listJobs({ platform: "VIDEO_YOUTUBE" });
+  assert.equal(
+    ytFailed.every((j) => j.status === "failed"),
+    true,
+    "Both YT jobs must reach failed after 3 attempts",
+  );
+  assert.equal(
+    ytFailed.every((j) => Boolean(j.sourceMedia?.videoPath) && existsSync(j.media.videoPath)),
+    true,
+    "cleanupUnusedMedia() must preserve staged media of failed jobs and keep sourceMedia",
+  );
+
+  // Delete one staged video on disk to simulate legacy bug, then resume with 1h stagger
+  await unlink(ytFailed[0].media.videoPath);
+  assert.equal(existsSync(ytFailed[0].media.videoPath), false);
+
+  const resumedFailed = await sched7.resumeJobs({ status: "failed", intervalMinutes: 60 });
+  assert.equal(resumedFailed.resumed, 2, "resumeJobs({ status: 'failed' }) must re-queue both failed jobs");
+  assert.ok(resumedFailed.restaged >= 1, "Missing staged media must auto-restage from sourceMedia");
+  assert.equal(resumedFailed.mediaErrors, 0);
+
+  const ytResumed = await sched7.listJobs({ platform: "VIDEO_YOUTUBE" });
+  assert.equal(existsSync(ytResumed[0].media.videoPath), true, "Re-staged video file must exist on disk");
+  assert.equal(
+    ytResumed[0].scheduledAtMs >= clockMs + 125 * 60_000,
+    true,
+    "Expired native_schedule slot must roll forward >= now + 2h5m",
+  );
+  assert.equal(
+    ytResumed[1].scheduledAtMs - ytResumed[0].scheduledAtMs >= 60 * 60_000,
+    true,
+    "Resumed failed jobs must stay staggered >= 60m apart",
+  );
+
+  // Verify waiting_quota_window siblings also receive 3m cooldown when upstream sibling fails transiently
+  s7Mode = "upload_timeout";
+  const t7a = await sched7.tick();
+  assert.equal(t7a.status, "waiting_quota_window");
+  clockMs += 10 * 60_000 + 1000;
+  s7Mode = "fail";
+  const t7b = await sched7.tick();
+  assert.equal(t7b.jobId, ytResumed[0].id);
+  const ytAfterCooldown = await sched7.listJobs({ platform: "VIDEO_YOUTUBE" });
+  assert.equal(ytAfterCooldown[1].status, "waiting_quota_window");
+  assert.equal(
+    ytAfterCooldown[1].nextAttemptAtMs >= clockMs + 180_000,
+    true,
+    "waiting_quota_window sibling must also defer 3m on upstream transient failure",
+  );
+
+  await rm(join(tempHome, "autonomous-queue.json"), { force: true });
+
+  // ---- Scenario 8: autoStagger across multiple batches enforces strict >= 60m per-platform slots ----
+  clockMs = Date.parse("2026-12-17T10:00:00+08:00");
+  const sched8 = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => false,
+    nowMs: () => clockMs,
+    pacingMs: 0,
+    dispatchBrowserPublish: async () => ({ ok: true, taskId: "t_s8", targetStatus: "confirmed_published" }),
+  });
+  await sched8.enqueue({
+    intervalMinutes: 60,
+    autoStagger: true,
+    platforms: ["VIDEO_WEIXINCHANNEL", "VIDEO_ZHIHU"],
+    items: [
+      { clipId: "B1_1", title: "Batch 1 Item 1", content: "Body", contentType: "video", videoPath: sampleVideo },
+      { clipId: "B1_2", title: "Batch 1 Item 2", content: "Body", contentType: "video", videoPath: sampleVideo },
+    ],
+  });
+  await sched8.enqueue({
+    intervalMinutes: 60,
+    autoStagger: true,
+    platforms: ["VIDEO_WEIXINCHANNEL", "VIDEO_ZHIHU"],
+    items: [
+      { clipId: "B2_1", title: "Batch 2 Item 1", content: "Body", contentType: "video", videoPath: sampleVideo },
+      { clipId: "B2_2", title: "Batch 2 Item 2", content: "Body", contentType: "video", videoPath: sampleVideo },
+    ],
+  });
+  const s8Wx = (await sched8.listJobs({ platform: "VIDEO_WEIXINCHANNEL" })).sort(
+    (a, b) => a.scheduledAtMs - b.scheduledAtMs,
+  );
+  const s8Zh = (await sched8.listJobs({ platform: "VIDEO_ZHIHU" })).sort((a, b) => a.scheduledAtMs - b.scheduledAtMs);
+  assert.equal(s8Wx.length, 4);
+  assert.equal(s8Zh.length, 4);
+  assert.equal(s8Wx[0].scheduledAtMs >= clockMs + 125 * 60_000, true, "autoStagger native first slot >= now+2h5m");
+  for (let i = 1; i < 4; i++) {
+    assert.equal(
+      s8Wx[i].scheduledAtMs - s8Wx[i - 1].scheduledAtMs >= 60 * 60_000,
+      true,
+      "autoStagger native batches must keep >= 60m gap across batches",
+    );
+    assert.equal(
+      s8Zh[i].scheduledAtMs - s8Zh[i - 1].scheduledAtMs >= 60 * 60_000,
+      true,
+      "autoStagger due_time_direct batches must keep >= 60m gap across batches",
+    );
+  }
+
+  console.log("PASS verify-autonomous-scheduler (8/8 scenarios verified in isolated POSTPILOT_HOME)");
+} finally {
+  if (mockServer) await new Promise((resolve) => mockServer.close(resolve));
+  await rm(tempHome, { recursive: true, force: true });
+}

@@ -1,0 +1,113 @@
+{
+  "name": "postpilot-publish",
+  "version": "1.0.0",
+  "description": "PostPilot v1.0 能力定义（全链路接通）：支持母稿规则适配、Ed25519 云端签名 DOM Recipes 热更新、WXT 无焦点后台工作窗排期投递、以及 CDP/biliup 双引擎直传。",
+  "capabilities": [
+    {
+      "name": "adapt",
+      "description": "将母稿适配为各平台的原生版本（标题/正文/标签/封面规格）",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string" },
+          "content": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "platforms": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["title", "content", "platforms"]
+      }
+    },
+    {
+      "name": "publish",
+      "description": "通过本机 bridge 与 WXT v1.0 无焦点后台工作窗执行多平台静默定时/草稿投递",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "contentType": { "type": "string", "enum": ["dynamic", "article", "video", "podcast"] },
+          "variants": { "type": "object" },
+          "platforms": { "type": "array", "items": { "type": "string" } },
+          "autoPublish": { "type": "boolean", "default": false }
+        },
+        "required": ["contentType", "variants", "platforms"]
+      }
+    },
+    {
+      "name": "syncRecipes",
+      "description": "从云端拉取最新 Ed25519 签名 JSON DOM Recipes，验签防回滚后热推至扩展",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceUrl": { "type": "string" },
+          "allowSameVersion": { "type": "boolean", "default": true }
+        }
+      }
+    },
+    {
+      "name": "dualEnginePublish",
+      "description": "调用 biliup 协议引擎或无焦点 CDP 授信引擎执行高稳定发布",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "engine": { "type": "string", "enum": ["biliup", "cdp"] },
+          "params": { "type": "object" }
+        },
+        "required": ["engine", "params"]
+      }
+    },
+    {
+      "name": "lint",
+      "description": "发布前体检：字数、标签数、敏感词、媒体规格",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "platform": { "type": "string" },
+          "title": { "type": "string" },
+          "content": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["platform", "title", "content"]
+      }
+    },
+    {
+      "name": "checkAccounts",
+      "description": "通过本机 bridge 读取扩展缓存的平台登录态",
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "saveDraft",
+      "description": "保存或更新扩展内草稿（带乐观版本冲突保护）",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string" },
+          "content": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "contentType": { "type": "string", "enum": ["dynamic", "article", "video", "podcast"] },
+          "platforms": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["title", "content"]
+      }
+    },
+    {
+      "name": "listDrafts",
+      "description": "列出扩展内的草稿列表",
+      "inputSchema": { "type": "object", "properties": {} }
+    }
+  ],
+  "triggers": [
+    "publish",
+    "adapt",
+    "post",
+    "sync",
+    "recipes",
+    "biliup",
+    "cdp",
+    "发布",
+    "适配",
+    "同步",
+    "配方",
+    "双引擎",
+    "draft",
+    "草稿"
+  ]
+}

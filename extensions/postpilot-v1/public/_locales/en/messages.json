@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "PostPilot",
+    "description": "Extension name"
+  },
+  "extDescription": {
+    "message": "Local-first multi-channel publishing workbench by MuYan AI: adapt one master draft across creator platforms with silent background scheduling and signed DOM recipes.",
+    "description": "Extension description"
+  }
+}

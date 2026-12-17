@@ -1,0 +1,67 @@
+---
+name: postpilot
+description: Agent-first multi-platform publishing engine for 100+ domestic & global channels via Cloud Remote HTTP MCP, Local MCP, CLI, A2A, and a 24/7 autonomous drip scheduler with explicit L3/L2/L1 automation boundaries.
+---
+
+# PostPilot Agent Skill (Open-Core Local + Cloud Managed)
+
+PostPilot lets AI assistants (Claude Code, Cursor, Codex, OpenClaw, Antigravity) publish and drip-schedule articles, short videos, dynamics, and podcasts across **100+ channels** with zero screen focus stealing, native per-platform copy/cover adaptation, and honest automation boundaries.
+
+## 1. Two Ways to Connect (Zero-Friction Cloud MCP or Open-Core Local)
+
+1. **Cloud Remote HTTP MCP (Recommended, 30 seconds)**:
+   - Open PostPilot → **「智能体中心 / Agent Hub」** → click **「复制接入指令 / Copy Setup Prompt」** → paste to your AI assistant → click **「检测连接 / Check Connection」**.
+   - Exposed tools (`6`): `postpilot_status`, `postpilot_list_channels`, `postpilot_stage_draft`, `postpilot_schedule_series`, `postpilot_wechat_mp_publish`, `postpilot_workspace_info`.
+2. **Open-Core Local Daemon (100% Free Forever for Developers & Geeks)**:
+   ```bash
+   pnpm agent:daemon install-launchd   # 24/7 macOS Bridge (:8797) + A2A (:8796)
+   pnpm agent:daemon status
+   ```
+   - Local Bridge Health: `http://127.0.0.1:8797/v1/health`
+   - A2A Agent Card: `http://127.0.0.1:8796/.well-known/agent.json`
+
+## 2. Explicit L3 / L2 / L1 Automation Boundary Contract
+
+| Tier | Scope | Channels & Behavior | Human Action Required |
+|---|---|---|---|
+| **L3 Autonomous** | Unattended 24/7 publishing & drip scheduling | **Douyin, Xiaohongshu, Bilibili** (7-slot queue auto-drip), **WeChat Channels** (2h+ schedule + Wujie shadow confirmation), **Kuaishou** (rolling 24h cap), **YouTube Studio** (native `SCHEDULE`), **X**, **Zhihu / Weibo** (due-time direct), **Verified WeChat Official Account** (`draft/add` + `freepublish/submit` via official API) | Only when platform session expires (`login_required`) or risk-control triggers (`captcha_required` / `qr_required`) — scheduler auto-pauses that channel without blocking others; click **Resume** once cleared. |
+| **L2 Assisted Draft** | High-fidelity pre-fill into platform editor | **Personal unverified WeChat Official Account** (`48001` API limit), **LinkedIn / Reddit / TikTok** | Human reviews & clicks final Publish/QR confirmation inside the opened creator tab. |
+| **L1 Universal Fallback** | Any emerging or DOM-shifted channel | 1-Click Adapted Copy + Lossless Dual-Ratio Cover + Direct Open Creator Studio | Paste & publish manually — guaranteed 100% completion rate. |
+
+## 3. CLI & 24/7 Autonomous Queue Commands
+
+```bash
+# Inspect channels, logged-in sessions, and automation capabilities
+node agent/dist/cli.js platforms
+node agent/dist/cli.js accounts
+node agent/dist/cli.js matrix
+
+# Enqueue a multi-clip 2-hour drip series (survives restarts; APFS durable media clone)
+node agent/dist/cli.js queue-enqueue --input series.json
+node agent/dist/cli.js queue
+node agent/dist/cli.js queue-resume
+node agent/dist/cli.js queue-tick
+
+# Certified WeChat Official Account API (direct or fixed-IP Cloud proxy)
+node agent/dist/cli.js wechat-mp-config
+node agent/dist/cli.js wechat-mp-publish --input article.json
+
+# Reload unpacked extension after local build
+node agent/dist/cli.js extension-reload
+```
+
+## 4. Why PostPilot Outperforms Legacy Browser Sync Extensions
+
+1. **Agent-First 4-Entry Runtime**: Cloud Remote HTTP MCP + Local MCP + CLI + A2A sharing one 24/7 persistent drip scheduler (`AutonomousDripScheduler`) with cross-platform head-of-line fairness.
+2. **Zero Screen Hijacking & Zero Occlusion Freeze**: Dedicated `focused: false` silent worker window paired with MV3 service-worker unthrottled timers (`POSTPILOT_UNTHROTTLED_SLEEP`) and `crbug.com/1271527` cross-document redirect self-healing.
+3. **True Per-Platform Adaptation**: Platform-native copy/tag/title rewriting + lossless 3:4 & 16:9 canvas cover generation (no cropped faces/titles).
+4. **Open-Core + Cloud Managed Commercial Bridge**: Local MCP/CLI/A2A/BYOK stays free forever; optional Cloud Managed Pro (`$19/mo` / `¥68/mo`), Founders Lifetime Seat Pass (`$79` / `¥299`), and Team Suite (`$79/mo` / `¥399/mo`) add hosted AI copy rewriting credits, unlimited lossless dual-ratio cover studio, fixed-IP WeChat MP API proxy, and Cloud Social Workbench.
+
+## 5. Browser Session Persistence & 3-Tier Platform Cookie Lifecycles
+
+- **Local Profile Persistence (100% Persistent Locally)**: PostPilot runs inside your real persistent Chromium profile (never incognito, never clears cookies/storage) and pauses a channel immediately on the first `login_required` / `qr_required` signal without burning retries or triggering anti-bot lockouts.
+- **Platform Server TTL Tiers**:
+  1. **Long-Lived Rolling (Months to 6+ Months)**: YouTube, X, LinkedIn, Bilibili, Zhihu, Weibo, Instagram, Threads, Facebook (keep a stable egress IP).
+  2. **Medium-Cycle Creator Portals (~7–30 Days)**: Douyin, Xiaohongshu, Kuaishou, TikTok Studio.
+  3. **Short-Lived Strict Security (~1–3 Days)**: WeChat Channels (`channels.weixin.qq.com`) enforces short server-side web sessions with no official passwordless video API — **best practice**: batch-schedule upcoming videos into WeChat Channels' native scheduler while signed in so Tencent servers publish on time even after the web tab expires. **Verified WeChat Official Account Articles** configured with Official `AppID/AppSecret` + IP whitelist achieve **permanent QR-free API publishing**.
+- See full bilingual guide: [docs/USER-GUIDE.md](../../docs/USER-GUIDE.md).

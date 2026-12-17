@@ -1,0 +1,146 @@
+# PostPilot 使用手册 / User Guide
+
+> 面向 AI 智能体与多平台创作者的本地优先发布扩展与 24/7 自主错峰排期引擎（Chrome / Edge / ego lite, Manifest V3）
+> Local-first, agent-ready multi-platform publishing browser extension & 24/7 autonomous drip scheduler.
+
+---
+
+## 目录 / Contents
+
+- [一、快速安装与接入（中文）](#一快速安装与接入)
+- [二、24/7 自主错峰排期与三层自动化边界](#二247-自主错峰排期与三层自动化边界)
+- [三、浏览器登录态持久机制与各平台会话有效期（核心必读）](#三浏览器登录态持久机制与各平台会话有效期核心必读)
+- [四、保持登录态最久不掉线的最佳实践](#四保持登录态最久不掉线的最佳实践)
+- [五、常见问题与自助排查](#五常见问题与自助排查)
+- [English User Guide — Quick Start & Session Persistence](#english-user-guide)
+
+---
+
+## 一、快速安装与接入
+
+### 1. 构建并加载浏览器扩展
+
+```bash
+pnpm install --frozen-lockfile
+pnpm agent:build      # 构建本地 Agent / MCP / A2A / CLI / 24/7 调度器
+pnpm build            # 构建 Chrome MV3 扩展 -> build/chrome-mv3-prod
+```
+
+在 Chrome / Edge / `ego lite` 地址栏打开 `chrome://extensions` → 开启右上角 **「开发者模式」** → 点击 **「加载已解压的扩展程序」** → 选择 `build/chrome-mv3-prod`。
+
+### 2. 两种接入 AI 智能体的方式
+
+1. **云端远程 MCP（30 秒零配置，推荐）**：
+   - 打开 PostPilot 扩展 → 进入 **「智能体中心」** → 点击 **「复制接入指令」** → 粘贴发给 Claude Code / Cursor / Codex / Antigravity / 豆包工作等 AI 助手 → 点击 **「检测连接」**。
+2. **开源本机 24/7 常驻守护（永久免费）**：
+   ```bash
+   pnpm agent:daemon install-launchd   # macOS 后台常驻，重启自动拉起
+   pnpm agent:daemon status
+   ```
+   同时开放 **Local MCP (stdio)**、**CLI (`node agent/dist/cli.js`)**、**A2A HTTP** 与 **Skill (`skills/postpilot/SKILL.md`)** 四种标准协议入口。
+
+---
+
+## 二、24/7 自主错峰排期与三层自动化边界
+
+PostPilot 内置持久化自主排期队列，遵循「单飞防抢焦点 + 跨平台公平调度 + 平台原生限额守卫」原则：
+
+| 自动化层级 | 适用平台与行为 | 人工介入时机 |
+| --- | --- | --- |
+| **L3 自主排期与直发** | **抖音、小红书、B 站**（7 槽位自动滚动）、**微信视频号**（原生定时 `≥ now+2h5m` + 弹窗自动确认）、**快手**（24 小时滚动限额）、**YouTube Studio**（原生 `SCHEDULE`）、**知乎 / 微博 / X / LinkedIn**（到点 1 小时 1 条直发）、**已认证微信公众号**（官方接口免扫码直发） | 仅在平台登录过期或触发安全验证时自动暂停该单平台（不阻塞其他平台），扫码后点 **「一键恢复暂停任务」** 即可按 1 小时 1 条自动错峰续跑。 |
+| **L2 辅助草稿预填** | **个人未认证微信公众号**（受平台接口限制自动安全降级至浏览器草稿）、部分需人工二次确认的海外平台 | 扩展自动填好正文、封面与标签并停在编辑页，由创作者核对后点击发布。 |
+| **L1 通用兜底** | 新兴渠道或页面临时大幅改版时的兜底路径 | 一键复制已适配文案 + 无损双比例封面 + 直达发布后台，保障 100% 交付。 |
+
+### 队列安全护栏
+- **失败任务媒体永不误删**：仅 `completed`（已完成）与 `cancelled`（已取消）任务才会回收暂存视频/封面；失败任务永久保留暂存媒体与原始源路径（`sourceMedia`），支持一键自动重暂存重试。
+- **跨批次严格错峰**：启用 `autoStagger: true`（默认 `intervalMinutes: 60`）或点击「一键恢复 / 重试失败任务」时，所有已过期槽位会自动顺延至未来空闲槽位（原生定时平台首槽 `≥ now + 2h5m`，同平台相邻槽位间隔 `≥ 60 分钟`），彻底杜绝过期扎堆直发。
+- **平台时长硬上限提醒**：抖音单条视频硬上限 **60 分钟**、快手硬上限 **15 分钟**；超长视频（如 95 分钟原版）请投放支持长片的 B 站、视频号、小红书、知乎、微博、YouTube。
+
+---
+
+## 三、浏览器登录态持久机制与各平台会话有效期（核心必读）
+
+很多用户会问：**「配置好 PostPilot 后，各平台能永久保持登录态吗？」**
+
+答案分为两层——**本机浏览器侧 100% 持久保存，但各平台服务器端有强制会话有效期（硬物理边界）**：
+
+### 1. 本机侧（PostPilot + 浏览器 Profile）：永久持久化，绝不主动掉线
+- **直接复用真实持久 Profile**：PostPilot 在您当前浏览器的真实用户配置目录中以静默后台标签页运行，**不开无痕窗口、不建临时隔离配置、绝不主动清理 Cookie / LocalStorage / IndexedDB**。无论是刷新扩展、重启守护进程还是重启电脑，本机保存的登录态都会原样保留。
+- **首次掉线即暂停，保护账号不触发风控**：适配器一旦检测到登录页、扫码弹窗或安全验证码，第 1 次就立刻将该平台切入 **「需扫码暂停」**，不会反复盲试消耗重试次数或把正常会话试成账号风控。
+
+### 2. 平台服务器侧：会话有效期三档对照
+
+没有任何合规浏览器扩展能绕过平台服务端的 Token 过期策略。按实测规律分为三档：
+
+| 档位 | 典型平台 | 服务端有效期 | 实操建议与应对方式 |
+| --- | --- | --- | --- |
+| **第一档 · 长效自动续期** | **YouTube、X、LinkedIn、B 站、知乎、微博、Instagram、Threads、Facebook** | **数月～半年以上** | 只要出口 IP 相对固定、不手动退出，每次定时访问都会顺带续期 Cookie，通常数月无需重新登录。 |
+| **第二档 · 中周期复验** | **抖音创作者中心、小红书创作服务平台、快手创作者服务平台、TikTok Studio** | **约 7～30 天** | 平台服务端定期触发 1～4 周的会话复验，或异地 IP 大幅跳动时弹一次扫码/短信验证。 |
+| **第三档 · 短周期强管控（微信生态硬限制）** | **微信视频号助手**（`channels.weixin.qq.com`） | **约 1～3 天** | 视频号官方未开放创作者免扫码直发 API，网页 Session 存在腾讯服务端硬超时，**无法永久免扫**。 |
+
+### 3. 微信生态专属破局方案
+- **微信视频号（原生定时批量排期法）**：趁扫码在线时，用 PostPilot 把未来数小时乃至数天的视频一次性批量写入视频号后台的 **原生定时槽位**。只要队列显示 **「已完成（已定时）」**，**即使几小时后视频号网页端会话过期，腾讯服务器到点仍会自动准时发表**。
+- **微信公众号文章（真正永久免扫码）**：如拥有**已认证服务号或已认证订阅号**，在 PostPilot **「智能体中心 → 微信公众号官方 API」** 填入官方 `AppID` 与 `AppSecret` 并配置固定出口 IP 白名单，即可走微信官方接口自动传图、建草稿并直发，**真正实现永久免扫码**。（个人未认证号受微信 `48001` 权限限制，自动安全降级为浏览器草稿。）
+
+---
+
+## 四、保持登录态最久不掉线的最佳实践
+
+1. **固定代理出口节点**：运行海外平台（尤其是 Meta 系 Facebook / Instagram / Threads、X 与 TikTok）时，尽量固定同一国家/地区的静态住宅出口 IP，避免短时间内跨国频繁切节点触发异地风控踢下线。
+2. **不要清理浏览器站点 Cookie**：切勿对已登录创作者后台执行「清除浏览数据 / Cookie」或退出账号。
+3. **利用「一键恢复」集中续跑**：当某个平台进入「需扫码暂停」时，其他已登录平台会继续正常发布；您只需在方便时打开对应平台扫码登录，回到 PostPilot **「智能体中心」** 点一次 **「一键恢复暂停任务」**，队列会自动把积压任务按 **1 小时 1 条** 错峰排到未来时段，绝不会扎堆突发。
+
+---
+
+## 五、常见问题与自助排查
+
+- **Q：队列里显示「需扫码暂停」会影响其他平台吗？**
+  - **不会**。调度器按平台独立隔离状态，仅暂停需要人工扫码的平台，其他已登录平台照常 24/7 自动流转。
+- **Q：重新构建扩展代码后，如何让浏览器加载最新构建？**
+  - 打开 `chrome://extensions`，点击 PostPilot 卡片上的刷新图标（↻）；已加载新版扩展后，也支持通过 `node agent/dist/cli.js extension-reload` 一键热重载。
+- **Q：发完一个系列后磁盘空间会被暂存视频占满吗？**
+  - **不会**。macOS APFS 上采用零空间占用的 `COPYFILE_FICLONE` 克隆，且任务进入「已完成」或「已取消」后会自动回收不再被引用的暂存文件。
+
+---
+
+<a id="english-user-guide"></a>
+
+# English User Guide
+
+## 1. Install & Connect
+
+```bash
+pnpm install --frozen-lockfile
+pnpm agent:build      # Build local Agent runtime (MCP / CLI / A2A / 24/7 Scheduler)
+pnpm build            # Build Chrome MV3 extension -> build/chrome-mv3-prod
+```
+
+1. Open `chrome://extensions` in Chrome, Edge, or `ego lite`, enable **Developer mode**, click **Load unpacked**, and select `build/chrome-mv3-prod`.
+2. **Connect AI Assistants**:
+   - **Cloud Remote HTTP MCP (30s)**: Open PostPilot → **Agent Hub** → click **Copy Setup Prompt** → paste into Claude Code, Cursor, Codex, or Antigravity → click **Check Connection**.
+   - **Open-Core Local 24/7 Daemon (Free Forever)**: Run `pnpm agent:daemon install-launchd` (macOS) to expose Local MCP, CLI (`node agent/dist/cli.js`), and A2A with persistent drip scheduling.
+
+## 2. Browser Session Persistence & 3-Tier Platform Cookie Lifecycles
+
+**Can platform sign-in sessions stay logged in forever?**
+
+The answer has two layers: **100% persistent locally in your browser profile**, while **each platform's server enforces its own session expiration policy**:
+
+### Layer 1 — Local Side (PostPilot + Browser Profile): 100% Persistent
+- PostPilot executes inside your real, persistent browser profile in silent background tabs—it **never uses incognito windows, never creates disposable profiles, and never clears cookies or site storage**. Extension reloads, daemon restarts, and machine reboots all preserve your sessions.
+- **Anti-Lockout Pause Guard**: On the very first `login_required`, `qr_required`, or `captcha_required` signal, PostPilot pauses only that channel without burning retries or triggering security lockouts, while all other signed-in channels keep publishing normally.
+
+### Layer 2 — Platform Server-Side Session Lifecycles (3 Tiers)
+
+| Tier | Platforms | Typical Server TTL | Best Practice |
+| --- | --- | --- | --- |
+| **Tier A · Long-Lived Rolling** | **YouTube, X, LinkedIn, Bilibili, Zhihu, Weibo, Instagram, Threads, Facebook** | **Months to 6+ months** | Periodic scheduled visits automatically refresh rolling cookies as long as your egress IP stays stable and you do not sign out. |
+| **Tier B · Medium-Cycle Creator Portals** | **Douyin, Xiaohongshu (Rednote), Kuaishou, TikTok Studio** | **~7–30 days** | Creator portals periodically require SMS/QR re-verification every 1–4 weeks or after major IP location changes. |
+| **Tier C · Short-Lived Strict Security** | **WeChat Channels** (`channels.weixin.qq.com`) | **~1–3 days** | Tencent enforces short web session TTLs and offers no official passwordless creator video API. **Workaround**: Batch-schedule upcoming videos via PostPilot's **Native Scheduling** while signed in—once scheduled, Tencent servers publish on time even after the web tab expires. |
+
+- **Exception — Certified WeChat Official Account Articles**: Configure Official `AppID` + `AppSecret` + fixed egress IP whitelist in **Agent Hub** for **truly permanent, QR-free official API publishing**.
+
+### Layer 3 — Habits to Maximize Session Longevity
+1. **Keep a stable egress IP** (especially for Meta platforms, X, and TikTok; avoid frequent cross-country proxy hopping).
+2. **Never clear cookies/site data** for your creator browser profile.
+3. After signing back into any paused channel, click **Resume Paused Tasks** in **Agent Hub**—PostPilot automatically re-staggers expired slots 1 hour apart (`≥ now + 2h5m` for native-scheduled platforms) so nothing ever burst-fires.

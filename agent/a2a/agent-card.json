@@ -1,0 +1,71 @@
+{
+  "name": "PostPilot Agent",
+  "description": "PostPilot v1.0 多渠道适配、Ed25519 云端签名 DOM Recipes 热更新、静默排期发布与 CDP/biliup 双引擎调度",
+  "version": "1.0.0",
+  "url": "http://127.0.0.1:8796",
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false
+  },
+  "defaultInputModes": ["text/plain", "application/json"],
+  "defaultOutputModes": ["text/plain", "application/json"],
+  "skills": [
+    {
+      "id": "adapt-content",
+      "name": "内容适配",
+      "description": "将母稿适配为各平台的原生版本",
+      "tags": ["content", "adapt", "platform"],
+      "examples": ["把这篇文案适配成小红书和 X 的版本", "适配公众号长文"]
+    },
+    {
+      "id": "publish-content",
+      "name": "静默内容发布",
+      "description": "通过本机 bridge 与 WXT v1.0 无焦点后台工作窗执行多平台排期发布",
+      "tags": ["publish", "schedule", "social"],
+      "examples": ["把这篇静默排期发到抖音和小红书"]
+    },
+    {
+      "id": "dual-engine-publish",
+      "name": "双引擎直传（CDP / biliup）",
+      "description": "通过 biliup 协议直传或无焦点 CDP 授信输入执行高稳定发布",
+      "tags": ["biliup", "cdp", "engine"],
+      "examples": ["用 biliup 协议引擎定时投稿到 B 站"]
+    },
+    {
+      "id": "get-recipes",
+      "name": "查询签名 DOM 配方",
+      "description": "读取当前经 Ed25519 验签的声明式 JSON DOM Recipes",
+      "tags": ["recipes", "ed25519", "dom"]
+    },
+    {
+      "id": "sync-recipes",
+      "name": "云端配方热更新",
+      "description": "从云端拉取最新签名 JSON DOM Recipes 并执行防回滚验签后热推至扩展",
+      "tags": ["recipes", "hot-update", "ed25519"]
+    },
+    {
+      "id": "lint-content",
+      "name": "发布前体检",
+      "description": "检查内容是否符合平台规范",
+      "tags": ["lint", "check", "validate"],
+      "examples": ["检查这篇内容是否适合发布到小红书"]
+    },
+    {
+      "id": "check-accounts",
+      "name": "账号检查",
+      "description": "通过本机 bridge 读取扩展缓存的平台账号登录态",
+      "tags": ["account", "login", "status"],
+      "examples": ["检查哪些平台已登录"]
+    },
+    {
+      "id": "draft-management",
+      "name": "草稿管理",
+      "description": "通过本机 bridge 列出/读取/保存/恢复/删除草稿"
+    },
+    {
+      "id": "list-platforms",
+      "name": "平台列表",
+      "description": "列出扩展已支持平台与本地内容画像"
+    }
+  ]
+}

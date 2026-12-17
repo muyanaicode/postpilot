@@ -1,0 +1,894 @@
+{
+  "schema": "postpilot.dom-recipes/v1",
+  "version": 2026121602,
+  "issuedAt": "2026-12-16T09:56:53.814Z",
+  "keyId": "pp-recipe-ed25519-9a0f02a706d6",
+  "payload": {
+    "bundleVersion": 2026121602,
+    "platforms": [
+      {
+        "platformId": "VIDEO_DOUYIN",
+        "displayName": "抖音",
+        "kind": "video",
+        "studioUrl": "https://creator.douyin.com/creator-micro/content/upload",
+        "manageUrl": "https://creator.douyin.com/creator-micro/content/manage",
+        "preferredEngine": "dom-recipe",
+        "fallbackEngine": "cdp",
+        "supportsNativeSchedule": true,
+        "verifiedPublish": true,
+        "limits": {
+          "maxTitleChars": 30,
+          "maxContentChars": 1000,
+          "maxTags": 5,
+          "cooldownSeconds": 75
+        },
+        "coverSlots": [
+          {
+            "id": "vertical",
+            "ratio": "3:4",
+            "width": 1080,
+            "height": 1440,
+            "padColor": "#061836"
+          },
+          {
+            "id": "horizontal",
+            "ratio": "4:3",
+            "width": 1440,
+            "height": 1080,
+            "padColor": "#061836"
+          }
+        ],
+        "loginWallSelectors": ["input[placeholder*=\"手机号\"]", ".semi-modal-content .login-container"],
+        "steps": [
+          {
+            "id": "wait_upload_input",
+            "op": "wait_for_selector",
+            "selectors": ["input[type=\"file\"][accept*=\"video\"]", "input[type=\"file\"]"],
+            "timeoutMs": 25000
+          },
+          {
+            "id": "upload_video",
+            "op": "upload_file",
+            "slot": "video",
+            "selectors": ["input[type=\"file\"][accept*=\"video\"]", "input[type=\"file\"]"],
+            "timeoutMs": 120000
+          },
+          {
+            "id": "fill_title",
+            "op": "fill_text",
+            "field": "title",
+            "selectors": ["input[placeholder*=\"填写作品标题\"]", "input[placeholder*=\"标题\"]"],
+            "mode": "native_setter",
+            "timeoutMs": 30000
+          },
+          {
+            "id": "fill_content",
+            "op": "fill_text",
+            "field": "content",
+            "selectors": [".zone-container[contenteditable=\"true\"]", "[data-placeholder*=\"添加作品简介\"]"],
+            "mode": "contenteditable",
+            "timeoutMs": 15000
+          },
+          {
+            "id": "schedule_time",
+            "op": "set_schedule",
+            "strategy": "radio_datetime",
+            "toggleSelectors": ["label:has-text(\"定时发布\") input[type=\"radio\"]", "input[value=\"2\"]"],
+            "inputSelectors": ["input[placeholder*=\"日期和时间\"]", ".semi-datepicker-input input"],
+            "timeoutMs": 15000
+          },
+          {
+            "id": "submit_video",
+            "op": "click_submit",
+            "action": "publish",
+            "selectors": ["button[class*=\"primary\"]:has-text(\"发布\")", "button:has-text(\"发布\")"],
+            "waitEnabledMs": 120000
+          },
+          {
+            "id": "verify_manage",
+            "op": "verify_receipt",
+            "urlIncludes": ["/content/manage", "/content/post"],
+            "textIncludes": ["发布成功", "定时发布"],
+            "manageUrl": "https://creator.douyin.com/creator-micro/content/manage"
+          }
+        ]
+      },
+      {
+        "platformId": "VIDEO_REDNOTE",
+        "displayName": "小红书",
+        "kind": "video",
+        "studioUrl": "https://creator.xiaohongshu.com/publish/publish?from=tab_switch&target=video",
+        "manageUrl": "https://creator.xiaohongshu.com/new/note-manager",
+        "preferredEngine": "dom-recipe",
+        "fallbackEngine": "cdp",
+        "supportsNativeSchedule": true,
+        "verifiedPublish": true,
+        "limits": {
+          "maxTitleChars": 20,
+          "maxContentChars": 1000,
+          "maxTags": 10,
+          "cooldownSeconds": 65
+        },
+        "coverSlots": [
+          {
+            "id": "vertical",
+            "ratio": "3:4",
+            "width": 1080,
+            "height": 1440,
+            "padColor": "#061836"
+          }
+        ],
+        "loginWallSelectors": [".login-box-container", "input[placeholder*=\"手机号\"]"],
+        "steps": [
+          {
+            "id": "wait_upload_input",
+            "op": "wait_for_selector",
+            "selectors": [
+              "input.upload-input[type=\"file\"]",
+              "input[type=\"file\"][accept*=\"video\"]",
+              "input[type=\"file\"]"
+            ],
+            "timeoutMs": 25000
+          },
+          {
+            "id": "upload_video",
+            "op": "upload_file",
+            "slot": "video",
+            "selectors": ["input.upload-input[type=\"file\"]", "input[type=\"file\"]"],
+            "timeoutMs": 120000
+          },
+          {
+            "id": "fill_title",
+            "op": "fill_text",
+            "field": "title",
+            "selectors": ["input.d-text[placeholder*=\"填写标题\"]", "input[placeholder*=\"标题\"]"],
+            "mode": "native_setter",
+            "timeoutMs": 30000
+          },
+          {
+            "id": "fill_content",
+            "op": "fill_text",
+            "field": "content",
+            "selectors": [".tiptap.ProseMirror[contenteditable=\"true\"]", "#post-textarea[contenteditable=\"true\"]"],
+            "mode": "contenteditable",
+            "timeoutMs": 15000
+          },
+          {
+            "id": "schedule_time",
+            "op": "set_schedule",
+            "strategy": "radio_datetime",
+            "toggleSelectors": ["input[type=\"radio\"][value=\"schedule\"]", ".d-radio-input"],
+            "inputSelectors": ["input[placeholder*=\"选择日期和时间\"]", ".d-datepicker input"],
+            "timeoutMs": 15000
+          },
+          {
+            "id": "submit_shadow_btn",
+            "op": "click_submit",
+            "action": "publish",
+            "selectors": [
+              "xhs-publish-btn >>> button",
+              "button.publishBtn",
+              "button:has-text(\"定时发布\")",
+              "button:has-text(\"发布\")"
+            ],
+            "pierceShadow": true,
+            "waitEnabledMs": 120000
+          },
+          {
+            "id": "verify_note",
+            "op": "verify_receipt",
+            "urlIncludes": ["/note-manager", "/publish/success"],
+            "textIncludes": ["发布成功", "定时发布成功"],
+            "manageUrl": "https://creator.xiaohongshu.com/new/note-manager"
+          }
+        ]
+      },
+      {
+        "platformId": "VIDEO_WEIXINCHANNEL",
+        "displayName": "微信视频号",
+        "kind": "video",
+        "studioUrl": "https://channels.weixin.qq.com/platform/post/create",
+        "manageUrl": "https://channels.weixin.qq.com/platform/post/list",
+        "preferredEngine": "dom-recipe",
+        "fallbackEngine": "cdp",
+        "supportsNativeSchedule": true,
+        "verifiedPublish": true,
+        "limits": {
+          "maxTitleChars": 16,
+          "maxContentChars": 1000,
+          "maxTags": 6,
+          "cooldownSeconds": 90
+        },
+        "coverSlots": [
+          {
+            "id": "vertical",
+            "ratio": "3:4",
+            "width": 1080,
+            "height": 1440,
+            "padColor": "#061836"
+          },
+          {
+            "id": "horizontal",
+            "ratio": "16:9",
+            "width": 1280,
+            "height": 720,
+            "padColor": "#061836"
+          }
+        ],
+        "loginWallSelectors": [".qrcode-area", ".login-qrcode"],
+        "steps": [
+          {
+            "id": "wait_upload_input",
+            "op": "wait_for_selector",
+            "selectors": ["input[type=\"file\"][accept*=\"video\"]", "input[type=\"file\"]"],
+            "pierceShadow": true,
+            "timeoutMs": 25000
+          },
+          {
+            "id": "upload_video",
+            "op": "upload_file",
+            "slot": "video",
+            "selectors": ["input[type=\"file\"][accept*=\"video\"]", "input[type=\"file\"]"],
+            "pierceShadow": true,
+            "timeoutMs": 120000
+          },
+          {
+            "id": "fill_title",
+            "op": "fill_text",
+            "field": "title",
+            "selectors": ["input[placeholder*=\"概括视频主要内容\"]", "input[placeholder*=\"短标题\"]"],
+            "mode": "native_setter",
+            "pierceShadow": true,
+            "timeoutMs": 30000
+          },
+          {
+            "id": "fill_content",
+            "op": "fill_text",
+            "field": "content",
+            "selectors": [".input-editor[contenteditable=\"true\"]", "[data-placeholder*=\"添加描述\"]"],
+            "mode": "contenteditable",
+            "pierceShadow": true,
+            "timeoutMs": 15000
+          },
+          {
+            "id": "schedule_weui",
+            "op": "set_schedule",
+            "strategy": "weui_picker",
+            "toggleSelectors": [
+              "label.ant-radio-wrapper input[type=\"radio\"]",
+              "input[type=\"radio\"][value=\"timing\"]"
+            ],
+            "inputSelectors": ["input[placeholder*=\"请选择发表时间\"]", ".weui-desktop-picker__input"],
+            "timeoutMs": 15000
+          },
+          {
+            "id": "submit_video",
+            "op": "click_submit",
+            "action": "publish",
+            "selectors": ["button.weui-desktop-btn_primary:has-text(\"发表\")", "button:has-text(\"定时发表\")"],
+            "pierceShadow": true,
+            "waitEnabledMs": 120000
+          },
+          {
+            "id": "verify_list",
+            "op": "verify_receipt",
+            "urlIncludes": ["/platform/post/list"],
+            "textIncludes": ["定时发表", "发表成功"],
+            "manageUrl": "https://channels.weixin.qq.com/platform/post/list"
+          }
+        ]
+      },
+      {
+        "platformId": "VIDEO_BILIBILI",
+        "displayName": "B 站",
+        "kind": "video",
+        "studioUrl": "https://member.bilibili.com/platform/upload/video/frame",
+        "manageUrl": "https://member.bilibili.com/platform/upload-manager/article",
+        "preferredEngine": "biliup",
+        "fallbackEngine": "dom-recipe",
+        "supportsNativeSchedule": true,
+        "verifiedPublish": true,
+        "limits": {
+          "maxTitleChars": 80,
+          "maxContentChars": 2000,
+          "maxTags": 10,
+          "cooldownSeconds": 80
+        },
+        "coverSlots": [
+          {
+            "id": "horizontal",
+            "ratio": "16:9",
+            "width": 1280,
+            "height": 720,
+            "padColor": "#061836"
+          },
+          {
+            "id": "classic",
+            "ratio": "4:3",
+            "width": 1440,
+            "height": 1080,
+            "padColor": "#061836"
+          }
+        ],
+        "loginWallSelectors": [".bili-mini-mask", ".login-scan-box"],
+        "steps": [
+          {
+            "id": "wait_upload_input",
+            "op": "wait_for_selector",
+            "selectors": [".bcc-upload-wrapper input[type=\"file\"]", "input[type=\"file\"][accept*=\"mp4\"]"],
+            "timeoutMs": 25000
+          },
+          {
+            "id": "upload_video",
+            "op": "upload_file",
+            "slot": "video",
+            "selectors": [".bcc-upload-wrapper input[type=\"file\"]", "input[type=\"file\"]"],
+            "timeoutMs": 180000
+          },
+          {
+            "id": "fill_title",
+            "op": "fill_text",
+            "field": "title",
+            "selectors": ["input.input-val[placeholder*=\"请输入稿件标题\"]", "input[maxlength=\"80\"]"],
+            "mode": "native_setter",
+            "timeoutMs": 30000
+          },
+          {
+            "id": "fill_content",
+            "op": "fill_text",
+            "field": "content",
+            "selectors": [".ql-editor[contenteditable=\"true\"]", "textarea[placeholder*=\"填写更全面的相关信息\"]"],
+            "mode": "contenteditable",
+            "timeoutMs": 15000
+          },
+          {
+            "id": "schedule_wheel",
+            "op": "set_schedule",
+            "strategy": "wheel_picker",
+            "toggleSelectors": [".switch-container .bcc-switch", "input[type=\"checkbox\"]"],
+            "inputSelectors": [".date-picker-timer input", ".time-picker-input"],
+            "timeoutMs": 15000
+          },
+          {
+            "id": "submit_video",
+            "op": "click_submit",
+            "action": "publish",
+            "selectors": [".submit-add", "span:has-text(\"立即投稿\")"],
+            "waitEnabledMs": 120000
+          },
+          {
+            "id": "verify_article",
+            "op": "verify_receipt",
+            "urlIncludes": ["/upload-manager/article", "/video/frame"],
+            "textIncludes": ["稿件投递成功", "定时发布"],
+            "manageUrl": "https://member.bilibili.com/platform/upload-manager/article"
+          }
+        ]
+      },
+      {
+        "platformId": "VIDEO_KUAISHOU",
+        "displayName": "快手",
+        "kind": "video",
+        "studioUrl": "https://cp.kuaishou.com/article/publish/video",
+        "manageUrl": "https://cp.kuaishou.com/article/manage/video",
+        "preferredEngine": "cdp",
+        "fallbackEngine": "dom-recipe",
+        "supportsNativeSchedule": true,
+        "verifiedPublish": true,
+        "limits": {
+          "maxTitleChars": 30,
+          "maxContentChars": 500,
+          "maxTags": 4,
+          "cooldownSeconds": 95
+        },
+        "coverSlots": [
+          {
+            "id": "vertical",
+            "ratio": "3:4",
+            "width": 1080,
+            "height": 1440,
+            "padColor": "#061836"
+          }
+        ],
+        "loginWallSelectors": [".login-container", ".qrcode-box"],
+        "steps": [
+          {
+            "id": "wait_upload_input",
+            "op": "wait_for_selector",
+            "selectors": ["input[type=\"file\"][accept*=\"video\"]", "input[type=\"file\"]"],
+            "timeoutMs": 25000
+          },
+          {
+            "id": "upload_video",
+            "op": "upload_file",
+            "slot": "video",
+            "selectors": ["input[type=\"file\"][accept*=\"video\"]", "input[type=\"file\"]"],
+            "timeoutMs": 120000
+          },
+          {
+            "id": "fill_content",
+            "op": "fill_text",
+            "field": "content",
+            "selectors": ["#work-description-edit[contenteditable=\"true\"]", "[contenteditable=\"true\"]"],
+            "mode": "contenteditable",
+            "timeoutMs": 20000
+          },
+          {
+            "id": "schedule_time",
+            "op": "set_schedule",
+            "strategy": "radio_datetime",
+            "toggleSelectors": ["input[type=\"radio\"][value=\"2\"]", "label:has-text(\"定时发布\")"],
+            "inputSelectors": ["input[placeholder*=\"选择日期时间\"]", ".ant-picker-input input"],
+            "timeoutMs": 15000
+          },
+          {
+            "id": "submit_video",
+            "op": "click_submit",
+            "action": "publish",
+            "selectors": ["button:has-text(\"发布\")", ".button-publish"],
+            "waitEnabledMs": 120000
+          },
+          {
+            "id": "verify_manage",
+            "op": "verify_receipt",
+            "urlIncludes": ["/article/manage/video"],
+            "textIncludes": ["发布成功", "定时发布"],
+            "manageUrl": "https://cp.kuaishou.com/article/manage/video"
+          }
+        ]
+      },
+      {
+        "platformId": "VIDEO_ZHIHU",
+        "displayName": "知乎",
+        "kind": "video",
+        "studioUrl": "https://www.zhihu.com/zvideo/upload-video",
+        "manageUrl": "https://www.zhihu.com/creator/manage/creation/zvideo",
+        "preferredEngine": "dom-recipe",
+        "fallbackEngine": "cdp",
+        "supportsNativeSchedule": false,
+        "verifiedPublish": false,
+        "limits": {
+          "maxTitleChars": 50,
+          "maxContentChars": 1000,
+          "maxTags": 5,
+          "cooldownSeconds": 60
+        },
+        "coverSlots": [
+          {
+            "id": "horizontal",
+            "ratio": "16:9",
+            "width": 1280,
+            "height": 720,
+            "padColor": "#061836"
+          }
+        ],
+        "loginWallSelectors": [".SignContainer-content", ".SignFlow"],
+        "steps": [
+          {
+            "id": "dismiss_draft_banner",
+            "op": "dismiss_if_present",
+            "selectors": ["button:has-text(\"忽略\")", ".DraftBanner button"],
+            "textIncludes": "忽略",
+            "timeoutMs": 4000
+          },
+          {
+            "id": "upload_video",
+            "op": "upload_file",
+            "slot": "video",
+            "selectors": ["input[type=\"file\"][accept*=\"video\"]", "input[type=\"file\"]"],
+            "timeoutMs": 120000
+          },
+          {
+            "id": "fill_title",
+            "op": "fill_text",
+            "field": "title",
+            "selectors": ["input[placeholder*=\"输入视频标题\"]", "textarea[placeholder*=\"标题\"]"],
+            "mode": "native_setter",
+            "timeoutMs": 25000
+          },
+          {
+            "id": "fill_content",
+            "op": "fill_text",
+            "field": "content",
+            "selectors": ["textarea[placeholder*=\"视频简介\"]", "[contenteditable=\"true\"]"],
+            "mode": "native_setter",
+            "timeoutMs": 15000
+          },
+          {
+            "id": "schedule_draft_only",
+            "op": "set_schedule",
+            "strategy": "draft_only"
+          },
+          {
+            "id": "save_draft",
+            "op": "click_submit",
+            "action": "save_draft",
+            "selectors": ["button:has-text(\"保存草稿\")", "button:has-text(\"存草稿\")"],
+            "waitEnabledMs": 90000
+          },
+          {
+            "id": "verify_draft",
+            "op": "verify_receipt",
+            "urlIncludes": ["/zvideo", "/creator/manage"],
+            "textIncludes": ["已保存", "草稿"],
+            "manageUrl": "https://www.zhihu.com/creator/manage/creation/zvideo"
+          }
+        ]
+      },
+      {
+        "platformId": "VIDEO_WEIBO",
+        "displayName": "微博",
+        "kind": "video",
+        "studioUrl": "https://weibo.com/upload/channel",
+        "manageUrl": "https://weibo.com/u/home",
+        "preferredEngine": "dom-recipe",
+        "fallbackEngine": "cdp",
+        "supportsNativeSchedule": false,
+        "verifiedPublish": false,
+        "limits": {
+          "maxTitleChars": 30,
+          "maxContentChars": 2000,
+          "maxTags": 4,
+          "cooldownSeconds": 60
+        },
+        "coverSlots": [
+          {
+            "id": "horizontal",
+            "ratio": "16:9",
+            "width": 1280,
+            "height": 720,
+            "padColor": "#061836"
+          }
+        ],
+        "loginWallSelectors": [".LoginCard", ".login_box"],
+        "steps": [
+          {
+            "id": "upload_video",
+            "op": "upload_file",
+            "slot": "video",
+            "selectors": ["input[type=\"file\"][accept*=\"video\"]", "input[type=\"file\"]"],
+            "timeoutMs": 120000
+          },
+          {
+            "id": "fill_title",
+            "op": "fill_text",
+            "field": "title",
+            "selectors": ["input[placeholder*=\"填写标题\"]", "input[placeholder*=\"标题\"]"],
+            "mode": "native_setter",
+            "timeoutMs": 25000
+          },
+          {
+            "id": "fill_content",
+            "op": "fill_text",
+            "field": "content",
+            "selectors": ["textarea[placeholder*=\"有什么新鲜事\"]", "textarea"],
+            "mode": "native_setter",
+            "timeoutMs": 15000
+          },
+          {
+            "id": "schedule_draft_only",
+            "op": "set_schedule",
+            "strategy": "draft_only"
+          },
+          {
+            "id": "save_draft",
+            "op": "click_submit",
+            "action": "save_draft",
+            "selectors": ["button:has-text(\"保存草稿\")", "button:has-text(\"存为草稿\")"],
+            "waitEnabledMs": 90000
+          },
+          {
+            "id": "verify_draft",
+            "op": "verify_receipt",
+            "urlIncludes": ["/upload/channel"],
+            "textIncludes": ["草稿", "已保存"],
+            "manageUrl": "https://weibo.com/upload/channel"
+          }
+        ]
+      },
+      {
+        "platformId": "DYNAMIC_X",
+        "displayName": "X (Twitter)",
+        "kind": "dynamic",
+        "studioUrl": "https://x.com/compose/post",
+        "manageUrl": "https://x.com/home",
+        "preferredEngine": "dom-recipe",
+        "fallbackEngine": "cdp",
+        "supportsNativeSchedule": false,
+        "verifiedPublish": true,
+        "limits": {
+          "maxTitleChars": 0,
+          "maxContentChars": 280,
+          "maxTags": 2,
+          "cooldownSeconds": 45
+        },
+        "coverSlots": [
+          {
+            "id": "horizontal",
+            "ratio": "16:9",
+            "width": 1280,
+            "height": 720,
+            "padColor": "#061836"
+          }
+        ],
+        "loginWallSelectors": ["a[href=\"/login\"]", "input[autocomplete=\"username\"]"],
+        "steps": [
+          {
+            "id": "fill_content",
+            "op": "fill_text",
+            "field": "content",
+            "selectors": ["[data-testid=\"tweetTextarea_0\"]", "[role=\"textbox\"][contenteditable=\"true\"]"],
+            "mode": "contenteditable",
+            "timeoutMs": 20000
+          },
+          {
+            "id": "upload_media",
+            "op": "upload_file",
+            "slot": "video",
+            "selectors": ["input[data-testid=\"fileInput\"]", "input[type=\"file\"]"],
+            "timeoutMs": 90000
+          },
+          {
+            "id": "submit_post",
+            "op": "click_submit",
+            "action": "publish",
+            "selectors": ["[data-testid=\"tweetButton\"]", "[data-testid=\"tweetButtonInline\"]"],
+            "waitEnabledMs": 90000
+          },
+          {
+            "id": "verify_post",
+            "op": "verify_receipt",
+            "urlIncludes": ["/home", "/status/"],
+            "textIncludes": ["Your post was sent", "你的帖子已发送"],
+            "manageUrl": "https://x.com/home"
+          }
+        ]
+      },
+      {
+        "platformId": "VIDEO_YOUTUBE",
+        "displayName": "YouTube Studio",
+        "kind": "video",
+        "studioUrl": "https://studio.youtube.com",
+        "manageUrl": "https://studio.youtube.com",
+        "preferredEngine": "dom-recipe",
+        "fallbackEngine": "cdp",
+        "supportsNativeSchedule": false,
+        "verifiedPublish": false,
+        "limits": {
+          "maxTitleChars": 100,
+          "maxContentChars": 5000,
+          "maxTags": 15,
+          "cooldownSeconds": 90
+        },
+        "coverSlots": [
+          {
+            "id": "horizontal",
+            "ratio": "16:9",
+            "width": 1280,
+            "height": 720,
+            "padColor": "#061836"
+          }
+        ],
+        "loginWallSelectors": ["input[type=\"email\"]", "a[href*=\"accounts.google.com\"]"],
+        "steps": [
+          {
+            "id": "upload_video",
+            "op": "upload_file",
+            "slot": "video",
+            "selectors": ["input[type=\"file\"][name=\"Filedata\"]", "input[type=\"file\"]"],
+            "timeoutMs": 30000
+          },
+          {
+            "id": "fill_title",
+            "op": "fill_text",
+            "field": "title",
+            "selectors": [
+              "#title-textarea #textbox[contenteditable=\"true\"]",
+              "[aria-label*=\"title\"][contenteditable=\"true\"]"
+            ],
+            "mode": "contenteditable",
+            "timeoutMs": 25000
+          },
+          {
+            "id": "fill_content",
+            "op": "fill_text",
+            "field": "content",
+            "selectors": [
+              "#description-textarea #textbox[contenteditable=\"true\"]",
+              "[aria-label*=\"description\"][contenteditable=\"true\"]"
+            ],
+            "mode": "contenteditable",
+            "timeoutMs": 15000
+          },
+          {
+            "id": "schedule_draft_only",
+            "op": "set_schedule",
+            "strategy": "draft_only"
+          },
+          {
+            "id": "verify_draft",
+            "op": "verify_receipt",
+            "urlIncludes": ["studio.youtube.com"],
+            "textIncludes": ["Saved as private", "Draft", "草稿"],
+            "manageUrl": "https://studio.youtube.com"
+          }
+        ]
+      },
+      {
+        "platformId": "DYNAMIC_LINKEDIN",
+        "displayName": "LinkedIn",
+        "kind": "dynamic",
+        "studioUrl": "https://www.linkedin.com/feed/",
+        "manageUrl": "https://www.linkedin.com/feed/",
+        "preferredEngine": "dom-recipe",
+        "fallbackEngine": "cdp",
+        "supportsNativeSchedule": false,
+        "verifiedPublish": false,
+        "limits": {
+          "maxTitleChars": 0,
+          "maxContentChars": 3000,
+          "maxTags": 5,
+          "cooldownSeconds": 60
+        },
+        "coverSlots": [
+          {
+            "id": "horizontal",
+            "ratio": "16:9",
+            "width": 1200,
+            "height": 627,
+            "padColor": "#061836"
+          }
+        ],
+        "loginWallSelectors": ["input[name=\"session_key\"]", "a[href*=\"/login\"]"],
+        "steps": [
+          {
+            "id": "wait_composer",
+            "op": "wait_for_selector",
+            "selectors": [
+              "button[aria-label*=\"Start a post\"]",
+              ".share-box-feed-entry__trigger",
+              ".ql-editor[contenteditable=\"true\"]"
+            ],
+            "timeoutMs": 20000
+          },
+          {
+            "id": "fill_content",
+            "op": "fill_text",
+            "field": "content",
+            "selectors": [".ql-editor[contenteditable=\"true\"]", "[role=\"textbox\"][contenteditable=\"true\"]"],
+            "mode": "contenteditable",
+            "timeoutMs": 20000
+          },
+          {
+            "id": "schedule_draft_only",
+            "op": "set_schedule",
+            "strategy": "draft_only"
+          },
+          {
+            "id": "verify_draft",
+            "op": "verify_receipt",
+            "urlIncludes": ["linkedin.com/feed"],
+            "textIncludes": ["Draft", "Post", "发布"],
+            "manageUrl": "https://www.linkedin.com/feed/"
+          }
+        ]
+      },
+      {
+        "platformId": "DYNAMIC_REDDIT",
+        "displayName": "Reddit",
+        "kind": "article",
+        "studioUrl": "https://www.reddit.com/submit",
+        "manageUrl": "https://www.reddit.com/submit",
+        "preferredEngine": "dom-recipe",
+        "fallbackEngine": "cdp",
+        "supportsNativeSchedule": false,
+        "verifiedPublish": false,
+        "limits": {
+          "maxTitleChars": 300,
+          "maxContentChars": 4000,
+          "maxTags": 3,
+          "cooldownSeconds": 60
+        },
+        "coverSlots": [
+          {
+            "id": "horizontal",
+            "ratio": "16:9",
+            "width": 1280,
+            "height": 720,
+            "padColor": "#061836"
+          }
+        ],
+        "loginWallSelectors": ["input[name=\"username\"]", "a[href*=\"/login\"]"],
+        "steps": [
+          {
+            "id": "fill_title",
+            "op": "fill_text",
+            "field": "title",
+            "selectors": ["textarea[name=\"title\"]", "input[name=\"title\"]", "[placeholder*=\"Title\"]"],
+            "mode": "native_setter",
+            "pierceShadow": true,
+            "timeoutMs": 20000
+          },
+          {
+            "id": "fill_content",
+            "op": "fill_text",
+            "field": "content",
+            "selectors": ["div[role=\"textbox\"][contenteditable=\"true\"]", "textarea[name=\"body\"]"],
+            "mode": "contenteditable",
+            "pierceShadow": true,
+            "timeoutMs": 15000
+          },
+          {
+            "id": "schedule_draft_only",
+            "op": "set_schedule",
+            "strategy": "draft_only"
+          },
+          {
+            "id": "verify_draft",
+            "op": "verify_receipt",
+            "urlIncludes": ["reddit.com/submit"],
+            "textIncludes": ["Save Draft", "Post", "草稿"],
+            "manageUrl": "https://www.reddit.com/submit"
+          }
+        ]
+      },
+      {
+        "platformId": "VIDEO_TIKTOK",
+        "displayName": "TikTok Studio",
+        "kind": "video",
+        "studioUrl": "https://www.tiktok.com/tiktokstudio/upload",
+        "manageUrl": "https://www.tiktok.com/tiktokstudio/content",
+        "preferredEngine": "dom-recipe",
+        "fallbackEngine": "cdp",
+        "supportsNativeSchedule": false,
+        "verifiedPublish": false,
+        "limits": {
+          "maxTitleChars": 80,
+          "maxContentChars": 2200,
+          "maxTags": 8,
+          "cooldownSeconds": 90
+        },
+        "coverSlots": [
+          {
+            "id": "vertical",
+            "ratio": "3:4",
+            "width": 1080,
+            "height": 1440,
+            "padColor": "#061836"
+          }
+        ],
+        "loginWallSelectors": ["a[href*=\"/login\"]", "[data-e2e=\"login-button\"]"],
+        "steps": [
+          {
+            "id": "upload_video",
+            "op": "upload_file",
+            "slot": "video",
+            "selectors": ["input[type=\"file\"][accept*=\"video\"]", "input[type=\"file\"]"],
+            "timeoutMs": 30000
+          },
+          {
+            "id": "fill_content",
+            "op": "fill_text",
+            "field": "content",
+            "selectors": [".public-DraftEditor-content[contenteditable=\"true\"]", "[contenteditable=\"true\"]"],
+            "mode": "contenteditable",
+            "timeoutMs": 25000
+          },
+          {
+            "id": "schedule_draft_only",
+            "op": "set_schedule",
+            "strategy": "draft_only"
+          },
+          {
+            "id": "verify_draft",
+            "op": "verify_receipt",
+            "urlIncludes": ["tiktokstudio"],
+            "textIncludes": ["Save draft", "Post", "草稿"],
+            "manageUrl": "https://www.tiktok.com/tiktokstudio/content"
+          }
+        ]
+      }
+    ]
+  },
+  "signatureBase64": "Hvp5QMCCNKEaaAKsS8LLfOLIErNmGjzI4/d4dxQWfMv6GvtrKlrO8QdWUsl6A+dMtHjfKK2xXE+sJH9e0wQTDw=="
+}

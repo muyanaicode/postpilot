@@ -1,0 +1,112 @@
+{
+  "name": "__MSG_extensionName__",
+  "displayName": "__MSG_extensionDisplayName__",
+  "version": "1.0.1",
+  "description": "__MSG_extensionDescription__",
+  "author": "leaperone",
+  "scripts": {
+    "dev": "plasmo dev",
+    "dev:v1": "pnpm --dir extensions/postpilot-v1 dev",
+    "build:v1": "pnpm --dir extensions/postpilot-v1 build",
+    "zip:v1": "pnpm --dir extensions/postpilot-v1 zip",
+    "icons:build": "node scripts/build-brand-icons.mjs",
+    "verify:v1": "node scripts/verify-v1-cleanroom.mjs && node scripts/e2e/v1-acceptance.mjs",
+    "build": "plasmo build && plasmo package",
+    "package": "plasmo package",
+    "agent:build": "tsc -p agent/tsconfig.json",
+    "agent:bridge": "node agent/dist/bridge/server.js",
+    "agent:mcp": "node agent/dist/mcp/server.js",
+    "agent:a2a": "node agent/dist/a2a/server.js",
+    "agent:cli": "node agent/dist/cli.js",
+    "agent:daemon": "node scripts/agent-daemon.mjs",
+    "lint": "biome check",
+    "lint:fix": "biome check --fix",
+    "format": "biome format --write",
+    "lint:staged": "lint-staged",
+    "e2e:options": "node scripts/e2e/options-parity.mjs",
+    "prepare": "husky"
+  },
+  "dependencies": {
+    "@heroui/react": "2.7.8",
+    "@heroui/theme": "2.4.6",
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@mozilla/readability": "^0.6.0",
+    "@plasmohq/storage": "^1.11.0",
+    "dompurify": "^3.4.17",
+    "lucide-react": "^0.447.0",
+    "mammoth": "^1.13.0",
+    "marked": "^18.1.1",
+    "plasmo": "0.90.5",
+    "react": "18.2.0",
+    "react-dom": "18.2.0",
+    "react-viewer": "^3.2.2",
+    "tailwindcss": "3.3.5",
+    "turndown": "^7.2.0",
+    "uuid": "^10.0.0",
+    "video-react": "^0.16.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "@commitlint/cli": "^19.5.0",
+    "@commitlint/config-conventional": "^19.5.0",
+    "@iconify/react": "^5.2.0",
+    "@types/chrome": "0.0.251",
+    "@types/node": "20.9.0",
+    "@types/react": "18.2.37",
+    "@types/react-dom": "18.2.15",
+    "husky": "^9.1.6",
+    "lint-staged": "^15.2.10",
+    "postcss": "8.4.31",
+    "typescript": "5.2.2"
+  },
+  "pnpm": {
+    "overrides": {
+      "msgpackr": ">=1.10.1",
+      "rollup": ">=4.59.0",
+      "base-x": ">=3.0.11",
+      "cross-spawn": ">=7.0.5",
+      "content-security-policy-parser": ">=0.5.3",
+      "brace-expansion": ">=2.0.2",
+      "tmp": ">=0.2.4",
+      "ws": ">=8.17.1",
+      "micromatch": ">=4.0.8",
+      "webpack": ">=5.94.0",
+      "path-to-regexp": ">=8.0.0",
+      "glob": ">=11.0.0",
+      "svelte": "^4.2.19",
+      "nanoid": ">=3.3.8",
+      "js-yaml": ">=4.1.1",
+      "esbuild": ">=0.25.0",
+      "minimatch": ">=10.2.3",
+      "ajv": ">=8.18.0",
+      "devalue": ">=5.6.3",
+      "@babel/runtime": ">=7.26.10",
+      "@babel/helpers": ">=7.26.10"
+    }
+  },
+  "manifest": {
+    "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxHluNM4pWH63V4Gf3nQjscald1KfsCn2i15TgX28jWNqOa5vdgInzWYxsm1EenglKgOF0HR3h0zI/5TlTz4OG9z8w8i2gpOydq3r7q+t0ZtDfAEeq11tigWlJXWRcK9K5zJmIB1i9YruvNnHn2eIp6MQ/0anqUkcIrrBJ1R93F9qkS4Ko8QULU7s/DrUGY4K9cWdYDE9P65wpVjKJwwMYvDFSBBjxlyzI/omL+7PK2/zQ9TyVMvMpCc1yzA7l1HCOyN7mdJ6jsVgArUY41tmBZIPI6yF87713Cbaqkw9rcsBWbIhS7R/mYy3R5Soh/nmxA0mYEU1q9juSZzMbfHCFwIDAQAB",
+    "default_locale": "zh_CN",
+    "host_permissions": [
+      "https://*/*",
+      "http://127.0.0.1/*",
+      "http://localhost/*"
+    ],
+    "permissions": [
+      "activeTab",
+      "alarms",
+      "tabs",
+      "scripting",
+      "tabGroups",
+      "sidePanel",
+      "clipboardWrite",
+      "clipboardRead",
+      "downloads"
+    ]
+  },
+  "lint-staged": {
+    "*.{js,ts,cjs,mjs,d.cts,d.mts,jsx,tsx,json,jsonc}": [
+      "biome check --write --unsafe --no-errors-on-unmatched"
+    ]
+  }
+}

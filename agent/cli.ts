@@ -1,0 +1,464 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { parseArgs } from "node:util";
+import {
+  bridgeAccounts,
+  bridgeCapabilities,
+  bridgeDraft,
+  bridgeDraftDelete,
+  bridgeDraftRestore,
+  bridgeDraftSave,
+  bridgeDrafts,
+  bridgeEngineExecute,
+  bridgePlatforms,
+  bridgePublish,
+  bridgeQueueCancel,
+  bridgeQueueEnqueue,
+  bridgeQueueResume,
+  bridgeQueueStatus,
+  bridgeQueueTick,
+  bridgeRecipes,
+  bridgeReloadExtension,
+  bridgeSyncRecipes,
+  bridgeTask,
+  bridgeWeChatMpDeleteConfig,
+  bridgeWeChatMpGetConfig,
+  bridgeWeChatMpPublish,
+  bridgeWeChatMpSaveConfig,
+} from "./bridge/client.js";
+import { type ContentMedia, lint, ruleAdapt } from "./core/adapt.js";
+import { getProfile, listPlatforms } from "./core/profiles.js";
+
+function fail(code: string): never {
+  throw new Error(code);
+}
+const number = (value: unknown) =>
+  value === undefined
+    ? 0
+    : typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+      ? value
+      : fail("INVALID_INPUT");
+
+async function readInput(values: { input?: string }): Promise<Record<string, unknown>> {
+  if (!values.input && process.stdin.isTTY) fail("INVALID_INPUT");
+  const raw = values.input
+    ? await readFile(values.input, "utf8")
+    : await new Promise<string>((resolve, reject) => {
+        let text = "";
+        process.stdin.setEncoding("utf8");
+        process.stdin.on("data", (chunk: string) => {
+          text += chunk;
+        });
+        process.stdin.on("end", () => resolve(text));
+        process.stdin.on("error", reject);
+      });
+  if (!raw.trim()) fail("INVALID_INPUT");
+  const data = JSON.parse(raw);
+  if (!data || typeof data !== "object" || Array.isArray(data)) fail("INVALID_INPUT");
+  return data as Record<string, unknown>;
+}
+
+async function readOptionalInput(values: { input?: string }): Promise<Record<string, unknown>> {
+  if (!values.input && process.stdin.isTTY) return {};
+  const raw = values.input
+    ? await readFile(values.input, "utf8")
+    : await new Promise<string>((resolve, reject) => {
+        let text = "";
+        process.stdin.setEncoding("utf8");
+        process.stdin.on("data", (chunk: string) => {
+          text += chunk;
+        });
+        process.stdin.on("end", () => resolve(text));
+        process.stdin.on("error", reject);
+      });
+  if (!raw.trim()) return {};
+  const data = JSON.parse(raw);
+  if (!data || typeof data !== "object" || Array.isArray(data)) fail("INVALID_INPUT");
+  return data as Record<string, unknown>;
+}
+
+async function main() {
+  const { positionals, values } = parseArgs({
+    allowPositionals: true,
+    options: {
+      input: { type: "string" },
+      brand: { type: "string" },
+      help: { type: "boolean" },
+    },
+  });
+  const [command] = positionals;
+  if (values.help || !command)
+    return {
+      commands: [
+        "login",
+        "whoami",
+        "platforms",
+        "accounts",
+        "matrix",
+        "drafts",
+        "draft",
+        "draft-save",
+        "draft-restore",
+        "draft-delete",
+        "publish",
+        "status",
+        "queue",
+        "queue-enqueue",
+        "queue-resume",
+        "queue-cancel",
+        "queue-tick",
+        "extension-reload",
+        "wechat-mp-config",
+        "wechat-mp-publish",
+        "recipes",
+        "recipes-sync",
+        "engine-publish",
+        "adapt",
+        "lint",
+      ],
+      input: "JSON via stdin or --input <file>",
+      capabilities: {
+        rules: true,
+        ai: "cloud-console",
+        iam: "rfc8628-device-flow",
+        recipes: "ed25519-cloud",
+        engines: ["dom-recipe", "biliup", "cdp"],
+        drafts: "bridge",
+        publish: "bridge",
+        accounts: "bridge",
+        status: "bridge",
+      },
+    };
+  const sessionPath = join(homedir(), ".postpilot", "cloud-session.json");
+  if (command === "login") {
+    const brand = values.brand === "pulseagent" ? "pulseagent" : "paibaowork";
+    const origin = brand === "pulseagent" ? "https://console.pulseagent.io" : "https://console.paibaowork.com";
+    const startRes = await fetch(`${origin}/api/agent/device/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_name: "PostPilot CLI", requested_scopes: ["*"] }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const started = (await startRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      device_code?: string;
+      user_code?: string;
+      verification_uri_complete?: string;
+      interval?: number;
+      expires_in?: number;
+      error?: string;
+    };
+    if (!startRes.ok || !started.ok || !started.device_code || !started.verification_uri_complete) {
+      throw new Error(started.error || `DEVICE_AUTH_START_FAILED_${startRes.status}`);
+    }
+    console.error(
+      `Open ${started.verification_uri_complete} and approve code ${started.user_code} (expires in ${started.expires_in ?? 600}s)...`,
+    );
+    const pollMs = Math.max(3000, (started.interval ?? 5) * 1000);
+    const deadline = Date.now() + Math.min(started.expires_in ?? 600, 600) * 1000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, pollMs));
+      const pollRes = await fetch(`${origin}/api/agent/device/poll`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ device_code: started.device_code }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const polled = (await pollRes.json().catch(() => ({}))) as {
+        status?: string;
+        access_token?: string;
+        expires_at?: string;
+        tenant_name?: string | null;
+        error?: string;
+      };
+      if (polled.status === "approved" && polled.access_token) {
+        await mkdir(dirname(sessionPath), { recursive: true, mode: 0o700 });
+        await writeFile(
+          sessionPath,
+          JSON.stringify(
+            {
+              brand,
+              origin,
+              accessToken: polled.access_token,
+              tenantName: polled.tenant_name ?? null,
+              expiresAt: polled.expires_at ?? null,
+              savedAt: new Date().toISOString(),
+            },
+            null,
+            2,
+          ),
+          { mode: 0o600 },
+        );
+        return {
+          loggedIn: true,
+          brand,
+          origin,
+          tenantName: polled.tenant_name ?? null,
+          expiresAt: polled.expires_at ?? null,
+          sessionFile: sessionPath,
+        };
+      }
+      if (polled.status === "access_denied" || polled.status === "expired_token") {
+        throw new Error(polled.status.toUpperCase());
+      }
+    }
+    throw new Error("DEVICE_AUTH_TIMEOUT");
+  }
+  if (command === "whoami") {
+    let stored: { brand?: string; origin?: string; accessToken?: string; tenantName?: string | null } | null = null;
+    try {
+      stored = JSON.parse(await readFile(sessionPath, "utf8")) as {
+        brand?: string;
+        origin?: string;
+        accessToken?: string;
+        tenantName?: string | null;
+      };
+    } catch {
+      return { loggedIn: false, mode: "community_local", hint: "Run `postpilot login` to connect Cloud Managed AI." };
+    }
+    if (!stored?.origin || !stored?.accessToken) {
+      return { loggedIn: false, mode: "community_local" };
+    }
+    const meRes = await fetch(`${stored.origin.replace(/\/+$/, "")}/api/postpilot/v1/me`, {
+      headers: { authorization: `Bearer ${stored.accessToken}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!meRes.ok) {
+      return { loggedIn: false, origin: stored.origin, status: meRes.status };
+    }
+    return { loggedIn: true, profile: await meRes.json() };
+  }
+  if (command === "platforms") {
+    const profiles = listPlatforms().map((key) => ({ key, ...getProfile(key), publishingVerified: false }));
+    try {
+      const platforms = await bridgePlatforms();
+      return { source: "extension", platforms, profiles };
+    } catch (error) {
+      return {
+        source: "local-profiles",
+        platforms: profiles,
+        bridgeError: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+  if (command === "accounts") return { accounts: await bridgeAccounts() };
+  if (command === "matrix") return { capabilities: await bridgeCapabilities() };
+  if (command === "queue") {
+    const filter = await readOptionalInput(values);
+    return await bridgeQueueStatus({
+      status: typeof filter.status === "string" ? filter.status : undefined,
+      platform: typeof filter.platform === "string" ? filter.platform : undefined,
+    });
+  }
+  if (command === "queue-enqueue") {
+    const data = await readInput(values);
+    return await bridgeQueueEnqueue(data);
+  }
+  if (command === "queue-resume") {
+    const data = await readOptionalInput(values);
+    return await bridgeQueueResume({
+      jobId: typeof data.jobId === "string" ? data.jobId : undefined,
+      platform: typeof data.platform === "string" ? data.platform : undefined,
+      status:
+        data.status === "paused_human_action" ||
+        data.status === "failed" ||
+        data.status === "waiting_quota_window" ||
+        data.status === "all"
+          ? data.status
+          : undefined,
+      intervalMinutes: typeof data.intervalMinutes === "number" ? data.intervalMinutes : undefined,
+    });
+  }
+  if (command === "queue-cancel") {
+    const data = await readInput(values);
+    if (typeof data.jobId !== "string" || !data.jobId) fail("INVALID_INPUT");
+    return await bridgeQueueCancel(data.jobId);
+  }
+  if (command === "queue-tick") {
+    return await bridgeQueueTick();
+  }
+  if (command === "extension-reload") {
+    return await bridgeReloadExtension();
+  }
+  if (command === "wechat-mp-config") {
+    const data = await readOptionalInput(values);
+    if (Object.keys(data).length === 0) {
+      return await bridgeWeChatMpGetConfig();
+    }
+    if (data.delete === true) {
+      return await bridgeWeChatMpDeleteConfig();
+    }
+    return await bridgeWeChatMpSaveConfig(data);
+  }
+  if (command === "wechat-mp-publish") {
+    const data = await readInput(values);
+    return await bridgeWeChatMpPublish(data);
+  }
+  if (command === "recipes") return await bridgeRecipes();
+  if (command === "recipes-sync") {
+    const data = await readOptionalInput(values);
+    return await bridgeSyncRecipes({
+      ...(typeof data.sourceUrl === "string" && data.sourceUrl ? { sourceUrl: data.sourceUrl } : {}),
+      ...(typeof data.allowSameVersion === "boolean" ? { allowSameVersion: data.allowSameVersion } : {}),
+    });
+  }
+  if (command === "engine-publish") {
+    const data = await readInput(values);
+    if ((data.engine !== "biliup" && data.engine !== "cdp") || !data.params || typeof data.params !== "object") {
+      fail("INVALID_INPUT");
+    }
+    return await bridgeEngineExecute({
+      engine: data.engine,
+      params: data.params as Record<string, unknown>,
+    });
+  }
+  if (command === "drafts") {
+    const data = await readOptionalInput(values);
+    const status = typeof data.status === "string" ? data.status : undefined;
+    return { drafts: await bridgeDrafts(status) };
+  }
+  if (command === "draft") {
+    const data = await readInput(values);
+    if (typeof data.id !== "string" || !data.id) fail("INVALID_INPUT");
+    return { draft: await bridgeDraft(data.id) };
+  }
+  if (command === "draft-save") {
+    const data = await readInput(values);
+    const draft =
+      data.draft && typeof data.draft === "object" && !Array.isArray(data.draft)
+        ? (data.draft as Record<string, unknown>)
+        : data;
+    return {
+      draft: await bridgeDraftSave(draft, typeof data.id === "string" ? data.id : undefined),
+    };
+  }
+  if (command === "draft-restore") {
+    const data = await readInput(values);
+    if (typeof data.draftId !== "string" || typeof data.version !== "number" || !Number.isInteger(data.version))
+      fail("INVALID_INPUT");
+    return { draft: await bridgeDraftRestore(data.draftId, data.version) };
+  }
+  if (command === "draft-delete") {
+    const data = await readInput(values);
+    if (typeof data.id !== "string" || !data.id) fail("INVALID_INPUT");
+    return await bridgeDraftDelete(data.id);
+  }
+  if (command === "publish" || command === "status") {
+    const data = await readInput(values);
+    if (command === "status") {
+      if (typeof data.taskId !== "string" || !data.taskId) fail("INVALID_INPUT");
+      return { task: await bridgeTask(data.taskId) };
+    }
+    const platforms = Array.isArray(data.platforms)
+      ? data.platforms.filter((name): name is string => typeof name === "string" && name.length > 0)
+      : [];
+    if (!platforms.length) fail("INVALID_INPUT");
+    const contentType =
+      typeof data.contentType === "string" && ["dynamic", "article", "video", "podcast"].includes(data.contentType)
+        ? data.contentType
+        : "dynamic";
+    const payload =
+      data.data && typeof data.data === "object" && !Array.isArray(data.data)
+        ? data.data
+        : {
+            title: typeof data.title === "string" ? data.title : "",
+            content: typeof data.content === "string" ? data.content : "",
+            ...(typeof data.description === "string" ? { description: data.description } : {}),
+            ...(typeof data.digest === "string" ? { digest: data.digest } : {}),
+            ...(typeof data.htmlContent === "string" ? { htmlContent: data.htmlContent } : {}),
+            ...(typeof data.markdownContent === "string" ? { markdownContent: data.markdownContent } : {}),
+            tags: Array.isArray(data.tags) ? data.tags : [],
+            ...(typeof data.category === "string" ? { category: data.category } : {}),
+            ...(typeof data.original === "boolean" ? { original: data.original } : {}),
+            ...(data.scheduledPublishTime !== undefined ? { scheduledPublishTime: data.scheduledPublishTime } : {}),
+            ...(typeof data.videoPath === "string" ? { videoPath: data.videoPath } : {}),
+            ...(typeof data.coverPath === "string" ? { coverPath: data.coverPath } : {}),
+            ...(typeof data.verticalCoverPath === "string" ? { verticalCoverPath: data.verticalCoverPath } : {}),
+            ...(typeof data.horizontalCoverPath === "string" ? { horizontalCoverPath: data.horizontalCoverPath } : {}),
+            ...(Array.isArray(data.imagePaths) ? { imagePaths: data.imagePaths } : {}),
+            ...(typeof data.audioPath === "string" ? { audioPath: data.audioPath } : {}),
+            ...(contentType === "dynamic" && !Array.isArray(data.imagePaths) ? { images: [], videos: [] } : {}),
+          };
+    const variants =
+      data.variants && typeof data.variants === "object" && !Array.isArray(data.variants) ? data.variants : undefined;
+    const syncData =
+      data.syncData && typeof data.syncData === "object"
+        ? data.syncData
+        : {
+            platforms: platforms.map((name) => ({ name })),
+            isAutoPublish: data.autoPublish === true,
+            data: payload,
+            ...(variants ? { variants } : {}),
+          };
+    return {
+      delivery: await bridgePublish(
+        syncData,
+        typeof data.sourceWindowId === "number" && Number.isInteger(data.sourceWindowId)
+          ? data.sourceWindowId
+          : undefined,
+      ),
+    };
+  }
+  if (command !== "adapt" && command !== "lint") fail("CAPABILITY_NOT_CONNECTED");
+  const data = await readInput(values);
+  if (
+    (data.title !== undefined && typeof data.title !== "string") ||
+    (data.content !== undefined && typeof data.content !== "string") ||
+    (data.tags !== undefined &&
+      (!Array.isArray(data.tags) || !data.tags.every((tag: unknown) => typeof tag === "string")))
+  )
+    fail("INVALID_INPUT");
+  const master = {
+    title: typeof data.title === "string" ? data.title : "",
+    content: typeof data.content === "string" ? data.content : "",
+    tags: data.tags as string[] | undefined,
+  };
+  if (command === "adapt") {
+    const platformKeys = Array.isArray(data.platforms)
+      ? data.platforms.filter((key): key is string => typeof key === "string")
+      : [];
+    if (!platformKeys.length || !platformKeys.every((key) => getProfile(key))) fail("UNKNOWN_PLATFORM");
+    return {
+      variants: Object.fromEntries(platformKeys.map((key) => [key, ruleAdapt(master, getProfile(key)!)])),
+      mode: "rules",
+    };
+  }
+  const profile = typeof data.platform === "string" ? getProfile(data.platform) : undefined;
+  if (!profile) fail("UNKNOWN_PLATFORM");
+  const kind =
+    typeof data.kind === "string" && ["dynamic", "article", "video", "podcast"].includes(data.kind)
+      ? (data.kind as ContentMedia["kind"])
+      : undefined;
+  if (data.kind !== undefined && !kind) fail("INVALID_INPUT");
+  const media: ContentMedia = {
+    kind,
+    videoCount: number(data.videoCount),
+    audioCount: number(data.audioCount),
+  };
+  const issues = lint(master, profile, number(data.imageCount), media);
+  return { issues, pass: !issues.some((issue) => issue.level === "error") };
+}
+
+main()
+  .then((result) => console.log(JSON.stringify({ ok: true, result })))
+  .catch((error: unknown) => {
+    const messages: Record<string, string> = {
+      INVALID_INPUT: "Provide valid JSON and supported options.",
+      UNKNOWN_PLATFORM: "A requested platform has no configured profile.",
+      CAPABILITY_NOT_CONNECTED: "This command is not connected. No operation was performed.",
+      EXTENSION_NOT_CONNECTED: "The extension is not connected to the local bridge yet.",
+      BRIDGE_UNAVAILABLE: "The local bridge could not start on 127.0.0.1:8797.",
+      TASK_NOT_FOUND: "No publication task with that id.",
+      EXTENSION_TIMEOUT: "The extension did not answer in time; the task may still be running.",
+      DRAFT_NOT_FOUND: "No draft with that id.",
+      VERSION_NOT_FOUND: "No draft version with that number.",
+      DRAFT_CONFLICT: "The draft changed; read it again before saving.",
+    };
+    const raw = error instanceof Error ? error.message : String(error);
+    const code = raw in messages ? raw : "BRIDGE_ERROR";
+    console.log(
+      JSON.stringify({ ok: false, error: { code, message: code === "BRIDGE_ERROR" ? raw : messages[code] } }),
+    );
+    process.exitCode = 1;
+  });

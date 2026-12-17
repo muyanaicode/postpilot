@@ -1,0 +1,1545 @@
+import {
+  Bot,
+  Check,
+  Cloud,
+  Copy,
+  FileCheck2,
+  Globe,
+  LogOut,
+  MessageSquarePlus,
+  RefreshCw,
+  Sparkles,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { listDrafts } from "~drafts/storage";
+import type { Draft } from "~drafts/types";
+import {
+  CLOUD_SESSION_STORAGE_KEY,
+  type CloudAccountProfile,
+  type CloudSessionState,
+  type CommercialCatalog,
+  buildCloudAgentOnboardingPrompt,
+  clearCloudSession,
+  fallbackCommercialCatalog,
+  fetchCommercialCatalog,
+  fetchConsoleCloudProfile,
+  persistCloudSession,
+  pollConsoleDeviceLogin,
+  startConsoleDeviceLogin,
+} from "~postpilot/commercial-catalog";
+import {
+  CONSOLE_BRAND_STORAGE_KEY,
+  CONSOLE_TOKEN_STORAGE_KEY,
+  type ConsoleBrandPreference,
+  resolveConsoleBrand,
+  resolveConsoleOrigin,
+  resolveConsoleSuiteUrl,
+} from "~postpilot/gtm";
+import { getLocale } from "~postpilot/i18n";
+import { getImageConfig } from "~postpilot/image";
+
+const DEFAULT_STUDIO_ENDPOINT = "https://studio.pulseagent.io";
+
+interface AgentAuditEntry {
+  id: string;
+  action: string;
+  at: number;
+  ok: boolean;
+  summary: string;
+}
+
+interface ExtensionAgentStatus {
+  ok: boolean;
+  extensionId?: string;
+  version?: string;
+  paired?: boolean;
+  audit?: AgentAuditEntry[];
+  cachedRecipeVersion?: number | null;
+}
+
+interface CloudRelayStatus {
+  connected: boolean;
+  agentClientName: string | null;
+  agentLastSeenAt: string | null;
+  checkedAt: number;
+  origin: string;
+}
+
+interface CloudRelayResponse {
+  ok: boolean;
+  pairKey?: string;
+  relayState?: CloudRelayStatus | null;
+  deliveredCount?: number;
+  autonomousForwardedCount?: number;
+  error?: string;
+}
+
+interface AutonomousPlatformSummary {
+  platform: string;
+  pending: number;
+  running: number;
+  waitingQuota: number;
+  pausedHuman: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+}
+
+interface AutonomousQueueSummary {
+  total: number;
+  pending: number;
+  waitingQuota: number;
+  pausedHuman: number;
+  running: number;
+  completed: number;
+  failed: number;
+  nextRunAt: string | null;
+  updatedAt: string | null;
+  pausedPlatforms?: string[];
+  byPlatform?: AutonomousPlatformSummary[];
+}
+
+const PLAIN_PLATFORM_NAMES: Record<string, { zh: string; en: string }> = {
+  VIDEO_DOUYIN: { zh: "抖音", en: "Douyin" },
+  VIDEO_REDNOTE: { zh: "小红书", en: "RedNote" },
+  VIDEO_BILIBILI: { zh: "B站", en: "Bilibili" },
+  VIDEO_WEIXINCHANNEL: { zh: "视频号", en: "WeChat Channels" },
+  VIDEO_KUAISHOU: { zh: "快手", en: "Kuaishou" },
+  VIDEO_ZHIHU: { zh: "知乎", en: "Zhihu" },
+  VIDEO_WEIBO: { zh: "微博", en: "Weibo" },
+  VIDEO_YOUTUBE: { zh: "YouTube", en: "YouTube" },
+  VIDEO_TIKTOK: { zh: "TikTok", en: "TikTok" },
+  VIDEO_X: { zh: "X", en: "X" },
+  VIDEO_WEIXIN: { zh: "微信公众号", en: "WeChat MP" },
+  ARTICLE_WEIXIN: { zh: "微信公众号", en: "WeChat MP" },
+  DYNAMIC_WEIXIN: { zh: "微信公众号", en: "WeChat MP" },
+  DYNAMIC_X: { zh: "X", en: "X" },
+  DYNAMIC_LINKEDIN: { zh: "LinkedIn", en: "LinkedIn" },
+  DYNAMIC_THREADS: { zh: "Threads", en: "Threads" },
+  DYNAMIC_FACEBOOK: { zh: "Facebook", en: "Facebook" },
+  DYNAMIC_INSTAGRAM: { zh: "Instagram", en: "Instagram" },
+  DYNAMIC_WEIBO: { zh: "微博", en: "Weibo" },
+  DYNAMIC_ZHIHU: { zh: "知乎", en: "Zhihu" },
+  DYNAMIC_REDNOTE: { zh: "小红书", en: "RedNote" },
+  DYNAMIC_DOUYIN: { zh: "抖音", en: "Douyin" },
+  DYNAMIC_BILIBILI: { zh: "B站", en: "Bilibili" },
+  DYNAMIC_WEIXINCHANNEL: { zh: "视频号", en: "WeChat Channels" },
+  DYNAMIC_KUAISHOU: { zh: "快手", en: "Kuaishou" },
+};
+
+function getPlainPlatformName(platform: string, isZh: boolean): string {
+  const mapped = PLAIN_PLATFORM_NAMES[platform];
+  if (mapped) return isZh ? mapped.zh : mapped.en;
+  return isZh ? "发布渠道" : "Channel";
+}
+
+interface AutonomousStatusResponse {
+  ok: boolean;
+  autonomousEnabled?: boolean;
+  bridgePaired?: boolean;
+  summary?: AutonomousQueueSummary | null;
+  jobs?: Array<{
+    id: string;
+    platform: string;
+    title: string;
+    status: string;
+    scheduledAt: string;
+    humanActionReason?: string;
+    lastReason?: string;
+  }>;
+}
+
+interface WeChatMpConfigResponse {
+  ok: boolean;
+  configured?: boolean;
+  saved?: boolean;
+  verified?: boolean;
+  appIdMasked?: string;
+  accountType?: "service" | "subscription_verified" | "subscription_personal";
+  defaultPublishMode?: "freepublish" | "draft_only";
+  verifiedAt?: string | null;
+  lastError?: string | null;
+  code?: string;
+  egressIp?: string;
+  errmsg?: string;
+  message?: string;
+}
+
+function sendRuntimeMessage<T>(payload: Record<string, unknown>): Promise<T | null> {
+  return new Promise((resolve) => {
+    if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
+      resolve(null);
+      return;
+    }
+    chrome.runtime.sendMessage(payload, (resp) => {
+      if (chrome.runtime.lastError) {
+        resolve(null);
+        return;
+      }
+      resolve((resp as T) ?? null);
+    });
+  });
+}
+
+export default function WorkspaceAgents({
+  onOpenWorkbench,
+  onOpenDraft,
+}: {
+  onOpenWorkbench?: () => void;
+  onOpenDraft?: (draft: Draft) => void;
+}) {
+  const locale = getLocale();
+  const isZh = locale.toLowerCase().startsWith("zh");
+  const lang: "zh" | "en" = isZh ? "zh" : "en";
+
+  const [consoleBrand, setConsoleBrand] = useState<ConsoleBrandPreference>("auto");
+  const activeBrand = resolveConsoleBrand(consoleBrand, locale);
+  const activeOrigin = resolveConsoleOrigin(activeBrand);
+
+  const [cloudSession, setCloudSession] = useState<CloudSessionState | null>(null);
+  const [cloudProfile, setCloudProfile] = useState<CloudAccountProfile | null>(null);
+  const [deviceAuthPending, setDeviceAuthPending] = useState<{
+    userCode: string;
+    verifyUrl: string;
+  } | null>(null);
+  const [cloudNotice, setCloudNotice] = useState<{ ok: boolean; text: string; drafted?: boolean } | null>(null);
+  const [kbQuery, setKbQuery] = useState("");
+  const [pullingKb, setPullingKb] = useState(false);
+
+  const [cloudRelayKey, setCloudRelayKey] = useState<string>("");
+  const [cloudRelay, setCloudRelay] = useState<CloudRelayStatus | null>(null);
+  const [extStatus, setExtStatus] = useState<ExtensionAgentStatus | null>(null);
+  const [studioUrl, setStudioUrl] = useState<string>(DEFAULT_STUDIO_ENDPOINT);
+  const [catalog, setCatalog] = useState<CommercialCatalog>(() => fallbackCommercialCatalog(activeBrand, lang));
+  const [pendingDrafts, setPendingDrafts] = useState<Draft[]>([]);
+
+  const [checking, setChecking] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+
+  const [vocCategory, setVocCategory] = useState("bug");
+  const [vocPlatform, setVocPlatform] = useState("VIDEO_WEIXINCHANNEL");
+  const [vocMessage, setVocMessage] = useState("");
+  const [sendingVoc, setSendingVoc] = useState(false);
+  const [vocMsg, setVocMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [autonomousEnabled, setAutonomousEnabled] = useState<boolean>(true);
+  const [autonomousSummary, setAutonomousSummary] = useState<AutonomousQueueSummary | null>(null);
+  const [autonomousNotice, setAutonomousNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [resumingQueue, setResumingQueue] = useState(false);
+  const [retryingFailed, setRetryingFailed] = useState(false);
+
+  const [wechatConfig, setWechatConfig] = useState<WeChatMpConfigResponse | null>(null);
+  const [wechatAppId, setWechatAppId] = useState("");
+  const [wechatAppSecret, setWechatAppSecret] = useState("");
+  const [wechatAccountType, setWechatAccountType] = useState<
+    "service" | "subscription_verified" | "subscription_personal"
+  >("subscription_verified");
+  const [wechatPublishMode, setWechatPublishMode] = useState<"freepublish" | "draft_only">("freepublish");
+  const [savingWechat, setSavingWechat] = useState(false);
+  const [wechatNotice, setWechatNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const pollTimerRef = useRef<number | null>(null);
+
+  function stopDevicePolling() {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }
+
+  async function loadDraftQueue() {
+    try {
+      const items = await listDrafts();
+      setPendingDrafts(
+        items
+          .filter(
+            (d) => d.status !== "archived" && d.status !== "published" && Boolean(d.title.trim() || d.content.trim()),
+          )
+          .slice(0, 30),
+      );
+    } catch {
+      setPendingDrafts([]);
+    }
+  }
+
+  async function refreshAll() {
+    try {
+      const imgCfg = await getImageConfig().catch(() => ({ url: "", token: "" }));
+      const base = imgCfg.url?.trim() ? imgCfg.url.trim().replace(/\/+$/, "") : DEFAULT_STUDIO_ENDPOINT;
+      setStudioUrl(base);
+
+      const [extRes, relayInfo, nextCatalog, autoStatus, wxCfg] = await Promise.all([
+        sendRuntimeMessage<ExtensionAgentStatus>({ action: "POSTPILOT_AGENT_STATUS" }),
+        sendRuntimeMessage<CloudRelayResponse>({ action: "POSTPILOT_CLOUD_AGENT_INFO" }),
+        fetchCommercialCatalog(activeBrand, lang),
+        sendRuntimeMessage<AutonomousStatusResponse>({ action: "POSTPILOT_AUTONOMOUS_STATUS" }),
+        sendRuntimeMessage<WeChatMpConfigResponse>({
+          action: "POSTPILOT_WECHAT_MP_GET_CONFIG",
+          preferredOrigin: activeOrigin,
+        }),
+      ]);
+
+      setExtStatus(extRes);
+      if (relayInfo?.pairKey) setCloudRelayKey(relayInfo.pairKey);
+      if (relayInfo?.relayState) setCloudRelay(relayInfo.relayState);
+      if (autoStatus?.ok) {
+        if (typeof autoStatus.autonomousEnabled === "boolean") setAutonomousEnabled(autoStatus.autonomousEnabled);
+        setAutonomousSummary(autoStatus.summary ?? null);
+      }
+      if (wxCfg?.ok) {
+        setWechatConfig(wxCfg);
+        if (wxCfg.accountType) setWechatAccountType(wxCfg.accountType);
+        if (wxCfg.defaultPublishMode) setWechatPublishMode(wxCfg.defaultPublishMode);
+      }
+      setCatalog(nextCatalog);
+      await loadDraftQueue();
+    } catch {
+      // Non-fatal initial load failure
+    }
+  }
+
+  useEffect(() => {
+    void refreshAll();
+    return () => stopDevicePolling();
+  }, [activeBrand, lang]);
+
+  useEffect(() => {
+    if (typeof chrome === "undefined" || !chrome.storage?.local) return;
+    let active = true;
+    void chrome.storage.local
+      .get([CONSOLE_BRAND_STORAGE_KEY, CLOUD_SESSION_STORAGE_KEY, CONSOLE_TOKEN_STORAGE_KEY])
+      .then(async (bag) => {
+        if (!active) return;
+        const savedBrand = bag?.[CONSOLE_BRAND_STORAGE_KEY];
+        if (savedBrand === "auto" || savedBrand === "paibaowork" || savedBrand === "pulseagent") {
+          setConsoleBrand(savedBrand);
+        }
+        const savedSession = bag?.[CLOUD_SESSION_STORAGE_KEY] as CloudSessionState | undefined;
+        const fallbackToken =
+          typeof bag?.[CONSOLE_TOKEN_STORAGE_KEY] === "string" ? bag[CONSOLE_TOKEN_STORAGE_KEY] : "";
+        if (savedSession?.accessToken) {
+          setCloudSession(savedSession);
+          const profile = await fetchConsoleCloudProfile(savedSession.origin, savedSession.accessToken, lang);
+          if (active) setCloudProfile(profile);
+        } else if (fallbackToken) {
+          const origin = resolveConsoleOrigin(resolveConsoleBrand(savedBrand, locale));
+          const profile = await fetchConsoleCloudProfile(origin, fallbackToken, lang);
+          if (active && profile?.authenticated) {
+            setCloudSession({
+              brand: resolveConsoleBrand(savedBrand, locale),
+              origin,
+              accessToken: fallbackToken,
+              tenantName: profile.tenantName ?? null,
+              expiresAt: null,
+              connectedAt: Date.now(),
+            });
+            setCloudProfile(profile);
+          }
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [lang, locale]);
+
+  async function handleCopyCloudPrompt() {
+    const targetOrigin = cloudSession?.origin || activeOrigin;
+    let pairKey = cloudRelayKey;
+    if (!pairKey) {
+      const info = await sendRuntimeMessage<CloudRelayResponse>({ action: "POSTPILOT_CLOUD_AGENT_INFO" });
+      pairKey = info?.pairKey ?? "";
+      if (pairKey) setCloudRelayKey(pairKey);
+    }
+    if (!pairKey) {
+      setStatusNotice({
+        ok: false,
+        text: isZh
+          ? "正在初始化云端配对通道，请稍后再点一次复制。"
+          : "Initializing cloud pairing key — please click Copy again.",
+      });
+      return;
+    }
+    const prompt = buildCloudAgentOnboardingPrompt(targetOrigin, pairKey, lang);
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopiedPrompt(true);
+      setTimeout(() => setCopiedPrompt(false), 2500);
+      setStatusNotice({
+        ok: true,
+        text: isZh
+          ? "已复制接入指令！直接粘贴发给你的 AI 助手，等对方回复连接完成后点「检测连接」。"
+          : 'Setup prompt copied! Paste it to your AI assistant, then click "Check Connection" once it confirms.',
+      });
+    } catch {
+      setStatusNotice({
+        ok: false,
+        text: isZh
+          ? "当前页面无法访问剪贴板，请允许剪贴板权限后重试。"
+          : "Clipboard permission was blocked. Please retry.",
+      });
+    }
+    // Pre-warm the cloud relay channel in background so the agent sees our signed-in channels immediately
+    void sendRuntimeMessage<CloudRelayResponse>({
+      action: "POSTPILOT_CLOUD_AGENT_ACTIVATE",
+      preferredOrigin: targetOrigin,
+    }).then((res) => {
+      if (res?.relayState) setCloudRelay(res.relayState);
+    });
+  }
+
+  async function handleCheckConnection() {
+    setChecking(true);
+    const targetOrigin = cloudSession?.origin || activeOrigin;
+    try {
+      const [relayRes, extRes, refreshedProfile] = await Promise.all([
+        sendRuntimeMessage<CloudRelayResponse>({
+          action: "POSTPILOT_CLOUD_AGENT_CHECK",
+          preferredOrigin: targetOrigin,
+        }),
+        sendRuntimeMessage<ExtensionAgentStatus>({ action: "POSTPILOT_AGENT_STATUS" }),
+        cloudSession?.accessToken
+          ? fetchConsoleCloudProfile(cloudSession.origin, cloudSession.accessToken, lang)
+          : Promise.resolve(null),
+      ]);
+      if (relayRes?.pairKey) setCloudRelayKey(relayRes.pairKey);
+      if (relayRes?.relayState) setCloudRelay(relayRes.relayState);
+      if (extRes) setExtStatus(extRes);
+      if (refreshedProfile) setCloudProfile(refreshedProfile);
+      await loadDraftQueue();
+
+      const relayConnected = Boolean(relayRes?.ok && relayRes.relayState?.connected);
+      const workspaceAgentCount = refreshedProfile?.connectedAgents?.count ?? 0;
+      const agentName =
+        relayRes?.relayState?.agentClientName ||
+        refreshedProfile?.connectedAgents?.latestClientName ||
+        (isZh ? "你的 AI 助手" : "your AI assistant");
+
+      if (relayConnected || workspaceAgentCount > 0) {
+        const syncedExtra =
+          relayRes?.deliveredCount && relayRes.deliveredCount > 0
+            ? isZh
+              ? `，并已同步 ${relayRes.deliveredCount} 篇新草稿到下方待确认队列`
+              : ` and synced ${relayRes.deliveredCount} new draft(s) into your Review Queue`
+            : "";
+        setStatusNotice({
+          ok: true,
+          text: isZh
+            ? `连接成功：已连通 ${agentName}${syncedExtra}。现在可以直接在对话里让它生成并推送多平台草稿。`
+            : `Connected to ${agentName}${syncedExtra}. You can now ask your assistant to stage multi-channel drafts.`,
+        });
+      } else if (relayRes && !relayRes.ok) {
+        setStatusNotice({
+          ok: false,
+          text: isZh
+            ? "云端连接检测暂时超时，请确认网络畅通后重试。"
+            : "Could not reach the cloud service right now. Please check your connection and try again.",
+        });
+      } else {
+        setStatusNotice({
+          ok: false,
+          text: isZh
+            ? "尚未检测到连接：请先点「复制接入指令」发给你的 AI 助手，等对方回复完成后再点一次「检测连接」。"
+            : 'Not connected yet: click "Copy Setup Prompt", send it to your AI assistant, and click "Check Connection" once it confirms.',
+        });
+      }
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function handleBrandChange(next: ConsoleBrandPreference) {
+    setConsoleBrand(next);
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      await chrome.storage.local.set({ [CONSOLE_BRAND_STORAGE_KEY]: next }).catch(() => undefined);
+    }
+  }
+
+  async function handleStartCloudDeviceLogin() {
+    stopDevicePolling();
+    setCloudNotice(null);
+    try {
+      const started = await startConsoleDeviceLogin(activeOrigin, "PostPilot Extension");
+      if (!started.ok || !started.device_code || !started.user_code || !started.verification_uri_complete) {
+        setCloudNotice({
+          ok: false,
+          text:
+            started.hint ||
+            started.error ||
+            (isZh ? "暂时无法发起云端免密登录，请稍后重试。" : "Could not start cloud sign-in. Please retry."),
+        });
+        return;
+      }
+      setDeviceAuthPending({
+        userCode: started.user_code,
+        verifyUrl: started.verification_uri_complete,
+      });
+      if (typeof chrome !== "undefined" && chrome.tabs?.create) {
+        await chrome.tabs.create({ url: started.verification_uri_complete, active: true }).catch(() => undefined);
+      } else {
+        window.open(started.verification_uri_complete, "_blank", "noopener,noreferrer");
+      }
+
+      const deviceCode = started.device_code;
+      const pollEveryMs = Math.max(3000, (started.interval ?? 5) * 1000);
+      const deadline = Date.now() + Math.min(started.expires_in ?? 600, 600) * 1000;
+
+      pollTimerRef.current = window.setInterval(() => {
+        if (Date.now() > deadline) {
+          stopDevicePolling();
+          setDeviceAuthPending(null);
+          setCloudNotice({
+            ok: false,
+            text: isZh ? "授权已超时，请重新点击连接。" : "Sign-in request expired. Please click Connect again.",
+          });
+          return;
+        }
+        void pollConsoleDeviceLogin(activeOrigin, deviceCode).then(async (polled) => {
+          if (polled.status === "approved" && polled.access_token) {
+            stopDevicePolling();
+            const nextSession: CloudSessionState = {
+              brand: activeBrand,
+              origin: activeOrigin,
+              accessToken: polled.access_token,
+              tenantName: polled.tenant_name ?? null,
+              expiresAt: polled.expires_at ?? null,
+              connectedAt: Date.now(),
+            };
+            await persistCloudSession(nextSession);
+            setCloudSession(nextSession);
+            setDeviceAuthPending(null);
+            const profile = await fetchConsoleCloudProfile(activeOrigin, polled.access_token, lang);
+            setCloudProfile(profile);
+            setCloudNotice({
+              ok: true,
+              text: isZh
+                ? `已免密连接至 ${polled.tenant_name || activeOrigin}：云端 AI 文案改写、封面生成与企业知识库已自动就绪。`
+                : `Connected to ${polled.tenant_name || activeOrigin}: hosted AI rewriting, cover visuals, and Knowledge Vault are now active.`,
+            });
+          } else if (polled.status === "access_denied" || polled.status === "expired_token") {
+            stopDevicePolling();
+            setDeviceAuthPending(null);
+            setCloudNotice({
+              ok: false,
+              text: isZh ? "本次连接已取消或过期。" : "Sign-in was cancelled or expired.",
+            });
+          }
+        });
+      }, pollEveryMs);
+    } catch (err) {
+      setCloudNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : isZh ? "连接云端工作台失败" : "Failed to reach Cloud Console",
+      });
+    }
+  }
+
+  async function handleDisconnectCloud() {
+    stopDevicePolling();
+    await clearCloudSession();
+    setCloudSession(null);
+    setCloudProfile(null);
+    setDeviceAuthPending(null);
+    setCloudNotice({
+      ok: true,
+      text: isZh
+        ? "已断开云端连接，当前继续以本地开源免费版运行。"
+        : "Disconnected from Cloud Workspace. Continuing in free Community Local mode.",
+    });
+  }
+
+  async function handlePullCloudKnowledge(event: React.FormEvent) {
+    event.preventDefault();
+    const token = cloudSession?.accessToken?.trim() || "";
+    const targetOrigin = cloudSession?.origin || activeOrigin;
+    if (!token) {
+      setCloudNotice({
+        ok: false,
+        text: isZh
+          ? "请先点击上方「一键免密连接云端工作台」登录后，再拉取企业知识库。"
+          : 'Click "Connect Cloud Workspace" above first to pull from your Knowledge Vault.',
+      });
+      return;
+    }
+    setPullingKb(true);
+    setCloudNotice(null);
+    const topic = kbQuery.trim() || (isZh ? "核心产品卖点与买家常见问答" : "core product value and buyer FAQ");
+    const callMcp = async (toolName: string, args: Record<string, unknown>) => {
+      const resp = await fetch(`${targetOrigin}/api/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: `pp_${Date.now()}`,
+          method: "tools/call",
+          params: { name: toolName, arguments: args },
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        result?: { isError?: boolean; content?: Array<{ text?: string }> };
+        error?: { message?: string };
+      };
+      if (!resp.ok || json.error || json.result?.isError) {
+        throw new Error(json.error?.message || json.result?.content?.[0]?.text || `HTTP ${resp.status}`);
+      }
+      return JSON.parse(json.result?.content?.[0]?.text || "{}") as Record<string, unknown>;
+    };
+
+    try {
+      let data: Record<string, unknown> = {};
+      try {
+        data = await callMcp("kb.search_docs", { query: topic, top_k: 3 });
+      } catch {
+        data = await callMcp("ontology.snapshot", {});
+      }
+      const items = Array.isArray(data.results)
+        ? data.results
+        : Array.isArray(data.documents)
+          ? data.documents
+          : Array.isArray(data.items)
+            ? data.items
+            : [];
+      const excerpts = items
+        .slice(0, 5)
+        .map((entry, idx) => {
+          const rec = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
+          const head = String(rec.title || rec.name || rec.sourceTitle || `#${idx + 1}`).trim();
+          const body = String(rec.snippet || rec.content || rec.summary || rec.description || "")
+            .trim()
+            .slice(0, 500);
+          return body ? `### ${head}\n${body}` : `### ${head}`;
+        })
+        .filter(Boolean);
+      const formattedBody = excerpts.length > 0 ? excerpts.join("\n\n") : JSON.stringify(data, null, 2).slice(0, 2400);
+      const staged = await sendRuntimeMessage<{ ok?: boolean; draftId?: string; error?: string }>({
+        action: "MULTIPOST_EXTENSION_STAGE_DRAFT",
+        data: {
+          title: topic,
+          content: formattedBody,
+          contentType: "article",
+          openWorkspace: false,
+        },
+      });
+      if (!staged?.ok) {
+        setCloudNotice({
+          ok: false,
+          text: staged?.error || (isZh ? "创建本地草稿失败，请重试。" : "Failed to stage draft locally."),
+        });
+        return;
+      }
+      await loadDraftQueue();
+      setCloudNotice({
+        ok: true,
+        drafted: true,
+        text: isZh
+          ? "已从企业知识库拉取素材并加入待审阅队列，点击下方按钮即可预览并多渠道分发。"
+          : "Pulled facts from your Knowledge Vault into the Review Queue ready for 100+ channels.",
+      });
+    } catch (err) {
+      setCloudNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : isZh ? "拉取企业知识库失败" : "Failed to query Knowledge Vault",
+      });
+    } finally {
+      setPullingKb(false);
+    }
+  }
+
+  async function handleToggleAutonomousMode(next: boolean) {
+    setAutonomousEnabled(next);
+    setAutonomousNotice(null);
+    const resp = await sendRuntimeMessage<{ ok?: boolean; autonomousEnabled?: boolean }>({
+      action: "POSTPILOT_SET_AUTONOMOUS_MODE",
+      enabled: next,
+    });
+    if (resp?.ok) {
+      setAutonomousNotice({
+        ok: true,
+        text: next
+          ? isZh
+            ? "已开启 24/7 自主投递模式：已验证渠道将自动后台排期、遵守平台限额并到点执行。"
+            : "24/7 Autonomous Publishing enabled: verified channels will auto-schedule, respect quota windows, and execute at due time."
+          : isZh
+            ? "已切换为草稿优先模式：AI 助手推送的内容将先停留在待确认队列由你手动核对。"
+            : "Switched to Draft-First mode: incoming AI assistant items will wait in the Review Queue.",
+      });
+    }
+  }
+
+  async function handleResumeAutonomousQueue() {
+    setResumingQueue(true);
+    setAutonomousNotice(null);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        result?: { resumed?: number; restaged?: number; mediaErrors?: number; summary?: AutonomousQueueSummary };
+        error?: string;
+      }>({
+        action: "POSTPILOT_AUTONOMOUS_QUEUE_ACTION",
+        queueAction: "resume",
+        intervalMinutes: 60,
+      });
+      if (resp?.ok && resp.result) {
+        if (resp.result.summary) setAutonomousSummary(resp.result.summary);
+        const resumed = resp.result.resumed ?? 0;
+        const pausedNames = (autonomousSummary?.pausedPlatforms || [])
+          .map((p) => getPlainPlatformName(p, isZh))
+          .filter(Boolean);
+        setAutonomousNotice({
+          ok: true,
+          text: isZh
+            ? `已恢复${pausedNames.length ? ` ${pausedNames.join("、")} 的` : ""} ${resumed} 条任务（过期排期已自动按 1 小时 1 条错峰顺延），后台调度器正在继续执行。`
+            : `Resumed ${resumed} paused job(s) with 1h staggered rescheduling; background scheduler is running.`,
+        });
+      } else {
+        setAutonomousNotice({
+          ok: false,
+          text: isZh
+            ? "未连接到本地 24/7 后台调度服务，请确认 PostPilot 后台守护已运行。"
+            : "Local 24/7 background scheduler is not reachable right now.",
+        });
+      }
+    } finally {
+      setResumingQueue(false);
+    }
+  }
+
+  async function handleRetryFailedAutonomousQueue() {
+    setRetryingFailed(true);
+    setAutonomousNotice(null);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        result?: { resumed?: number; restaged?: number; mediaErrors?: number; summary?: AutonomousQueueSummary };
+        error?: string;
+      }>({
+        action: "POSTPILOT_AUTONOMOUS_QUEUE_ACTION",
+        queueAction: "retry-failed",
+        status: "failed",
+        intervalMinutes: 60,
+      });
+      if (resp?.ok && resp.result) {
+        if (resp.result.summary) setAutonomousSummary(resp.result.summary);
+        const resumed = resp.result.resumed ?? 0;
+        const restaged = resp.result.restaged ?? 0;
+        const mediaErrors = resp.result.mediaErrors ?? 0;
+        setAutonomousNotice({
+          ok: mediaErrors === 0,
+          text: isZh
+            ? `已将 ${resumed} 条失败任务按 1 小时 1 条错峰顺延重新入队${restaged > 0 ? `（已自动备妥 ${restaged} 组本地素材）` : ""}${mediaErrors > 0 ? `；另有 ${mediaErrors} 条找不到原视频或封面，请检查源文件` : "，后台调度器正在继续执行。"}`
+            : `Re-queued ${resumed} failed job(s) at 1h intervals${restaged > 0 ? ` (${restaged} local media bundle(s) re-staged)` : ""}${mediaErrors > 0 ? `; ${mediaErrors} missing source files need attention.` : "; background scheduler is running."}`,
+        });
+      } else {
+        setAutonomousNotice({
+          ok: false,
+          text: isZh
+            ? "未连接到本地 24/7 后台调度服务，请确认 PostPilot 后台守护已运行。"
+            : "Local 24/7 background scheduler is not reachable right now.",
+        });
+      }
+    } finally {
+      setRetryingFailed(false);
+    }
+  }
+
+  async function handleSaveWeChatMpConfig(event: React.FormEvent) {
+    event.preventDefault();
+    if (!wechatConfig?.configured && (!wechatAppId.trim() || !wechatAppSecret.trim())) {
+      setWechatNotice({
+        ok: false,
+        text: isZh
+          ? "请填写微信公众号 AppID（wx 开头）与 AppSecret。"
+          : "Enter both WeChat AppID (starts with wx) and AppSecret.",
+      });
+      return;
+    }
+    setSavingWechat(true);
+    setWechatNotice(null);
+    const targetOrigin = cloudSession?.origin || activeOrigin;
+    try {
+      const resp = await sendRuntimeMessage<WeChatMpConfigResponse>({
+        action: "POSTPILOT_WECHAT_MP_SAVE_CONFIG",
+        preferredOrigin: targetOrigin,
+        appId: wechatAppId.trim() || undefined,
+        appSecret: wechatAppSecret.trim() || undefined,
+        accountType: wechatAccountType,
+        defaultPublishMode: wechatPublishMode,
+        verify: true,
+      });
+      setWechatAppSecret("");
+      if (!resp) {
+        setWechatNotice({
+          ok: false,
+          text: isZh ? "保存失败，请检查网络连接后重试。" : "Failed to save WeChat configuration. Check your network.",
+        });
+        return;
+      }
+      if (resp.ok) {
+        setWechatConfig({ ...resp, configured: true });
+        setWechatAppId("");
+        setWechatNotice({
+          ok: true,
+          text: isZh
+            ? `公众号官方 API 已验证并加密保存（${resp.appIdMasked || "已绑定"}）。${wechatPublishMode === "freepublish" ? "已认证公众号可直接免扫码发表。" : "文章将自动直达草稿箱。"}`
+            : `WeChat Official Account API verified and saved (${resp.appIdMasked || "bound"}).`,
+        });
+      } else if (resp.code === "WECHAT_IP_NOT_WHITELISTED") {
+        setWechatConfig({ ...resp, configured: Boolean(resp.saved) });
+        setWechatNotice({
+          ok: false,
+          text: isZh
+            ? `凭据已加密保存，但需在微信公众平台 → 设置与开发 → 基本配置 → IP 白名单添加云端固定出口 IP：${resp.egressIp || "（请查看微信返回提示）"}，添加后再点一次验证即可。`
+            : `Credentials saved, but add this fixed server IP to your WeChat MP IP whitelist first: ${resp.egressIp || resp.errmsg || "check WeChat settings"}, then click Save & Verify again.`,
+        });
+      } else {
+        setWechatNotice({
+          ok: false,
+          text:
+            resp.errmsg ||
+            resp.message ||
+            (isZh ? "AppID 或 AppSecret 验证未通过，请核对后重试。" : "WeChat credential verification failed."),
+        });
+      }
+    } finally {
+      setSavingWechat(false);
+    }
+  }
+
+  async function handleDeleteWeChatMpConfig() {
+    setSavingWechat(true);
+    setWechatNotice(null);
+    const targetOrigin = cloudSession?.origin || activeOrigin;
+    try {
+      await sendRuntimeMessage({
+        action: "POSTPILOT_WECHAT_MP_DELETE_CONFIG",
+        preferredOrigin: targetOrigin,
+      });
+      setWechatConfig({ ok: true, configured: false });
+      setWechatAppId("");
+      setWechatAppSecret("");
+      setWechatNotice({
+        ok: true,
+        text: isZh
+          ? "已移除微信公众号 API 凭据，公众号渠道已恢复为浏览器草稿模式。"
+          : "Removed WeChat Official Account credentials.",
+      });
+    } finally {
+      setSavingWechat(false);
+    }
+  }
+
+  async function handleSubmitVoc(event: React.FormEvent) {
+    event.preventDefault();
+    if (vocMessage.trim().length < 4) {
+      setVocMsg({
+        ok: false,
+        text: isZh ? "请至少输入 4 个字说明您的需求或遇到的渠道问题。" : "Please enter at least 4 characters.",
+      });
+      return;
+    }
+    setSendingVoc(true);
+    setVocMsg(null);
+    try {
+      const resp = await fetch(`${studioUrl}/v1/voc/intake`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          category: vocCategory,
+          title: `${vocCategory}:${vocPlatform}`,
+          message: vocMessage.trim(),
+          platformId: vocPlatform,
+          recipeVersion: extStatus?.cachedRecipeVersion ?? 0,
+        }),
+        signal: AbortSignal.timeout(6000),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; ticketId?: string; message?: string };
+      if (!resp.ok || !data.ok) {
+        setVocMsg({ ok: false, text: data.message || `HTTP ${resp.status}` });
+        return;
+      }
+      setVocMessage("");
+      setVocMsg({
+        ok: true,
+        text: isZh
+          ? `感谢反馈！已登记编号 ${data.ticketId}，我们将尽快跟进渠道适配升级。`
+          : `Thank you! Logged under #${data.ticketId} for channel compatibility review.`,
+      });
+    } catch (err) {
+      setVocMsg({
+        ok: false,
+        text:
+          err instanceof Error ? err.message : isZh ? "网络异常，您的文字已保留。" : "Network error; text preserved.",
+      });
+    } finally {
+      setSendingVoc(false);
+    }
+  }
+
+  const auditList = extStatus?.audit ?? [];
+  const connectedAgentName = cloudRelay?.agentClientName || cloudProfile?.connectedAgents?.latestClientName || null;
+  const agentConnected = Boolean(cloudRelay?.connected || (cloudProfile?.connectedAgents?.count ?? 0) > 0);
+
+  return (
+    <section className="pp-settings" data-view="agents">
+      <div className="pp-heading">
+        <div>
+          <h1>{isZh ? "智能体发布中心" : "Agent Publishing Hub"}</h1>
+          <p>
+            {isZh
+              ? "将你的 100+ 浏览器登录态发布渠道通过云端安全接入 Claude、Cursor、豆包、Kimi 等 AI 助手；AI 帮你多平台改写并推送草稿，你只需在下方一键审阅排期。"
+              : "Connect Claude, Cursor, ChatGPT, or any AI assistant to your 100+ signed-in browser channels over the cloud — AI stages tailored drafts, you review and schedule."}
+          </p>
+        </div>
+      </div>
+
+      {/* Panel 1: Zero-Code Cloud Agent Onboarding (Strictly 2 Actions: Copy + Check) */}
+      <div className="pp-panel pp-settings-panel" data-panel="agent-connect-hero">
+        <div className="pp-agent-hero-head">
+          <h2>
+            <Bot size={16} aria-hidden="true" />
+            <span>{isZh ? "第一步：连接你的 AI 助手" : "Step 1: Connect Your AI Assistant"}</span>
+          </h2>
+          <span className={`pp-pill-badge ${agentConnected ? "pp-pill-ok" : "pp-pill-warn"}`}>
+            {agentConnected
+              ? isZh
+                ? `已连接 · ${connectedAgentName || "AI 助手"}`
+                : `Connected · ${connectedAgentName || "AI Assistant"}`
+              : isZh
+                ? "未连接"
+                : "Not Connected"}
+          </span>
+        </div>
+
+        <p className="pp-muted">
+          {isZh
+            ? "点击「复制接入指令」发送给 Claude、Cursor、豆包、Kimi 或任意 AI 助手即可完成云端接入，无需敲代码或启动本地服务；对方回复完成后点击「检测连接」确认。"
+            : 'Click "Copy Setup Prompt" and send it to Claude, Cursor, ChatGPT, or any AI assistant to connect via the cloud — no code or local setup required. Then click "Check Connection".'}
+        </p>
+
+        <div className="pp-backup-actions">
+          <button
+            type="button"
+            className="pp-primary"
+            data-action="copy-agent-prompt"
+            onClick={() => void handleCopyCloudPrompt()}>
+            {copiedPrompt ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+            {copiedPrompt
+              ? isZh
+                ? "已复制，发给你的 AI 助手即可"
+                : "Copied — Send to Your AI Assistant"
+              : isZh
+                ? "复制接入指令"
+                : "Copy Setup Prompt"}
+          </button>
+          <button
+            type="button"
+            data-action="agent-selftest"
+            disabled={checking}
+            onClick={() => void handleCheckConnection()}>
+            <RefreshCw size={14} aria-hidden="true" />
+            {checking ? (isZh ? "正在检测…" : "Checking…") : isZh ? "检测连接" : "Check Connection"}
+          </button>
+        </div>
+
+        {statusNotice && (
+          <output className={statusNotice.ok ? "pp-check-ok" : "pp-muted"} data-agent-selftest-result>
+            {statusNotice.text}
+          </output>
+        )}
+      </div>
+
+      {/* Panel 2: 24/7 Autonomous Drip Queue + Human-in-the-Loop Review Queue */}
+      <div className="pp-panel pp-settings-panel" data-panel="agent-review-queue">
+        <h2>
+          <FileCheck2 size={16} aria-hidden="true" />
+          <span>
+            {isZh ? "第二步：24/7 自主排期队列与人工接管边界" : "Step 2: 24/7 Autonomous Queue & Human Review"}
+          </span>
+        </h2>
+        <p className="pp-muted">
+          {isZh
+            ? "开启自动投递后，AI 助手排期的系列内容将由本机 24/7 后台调度器自动错峰投递，遇到平台日限额自动排队续传，仅在登录失效、滑块验证或未认证公众号需扫码时暂停提醒你。"
+            : "When autonomous mode is enabled, series scheduled by your AI assistant run on the 24/7 background drip scheduler, respect platform quota windows, and pause only when login, CAPTCHA, or QR verification requires you."}
+        </p>
+
+        <div
+          className="pp-backup-actions"
+          style={{ flexWrap: "wrap", gap: 10, alignItems: "center", marginBottom: 10 }}>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer", fontWeight: 500 }}>
+            <input
+              type="checkbox"
+              data-action="toggle-autonomous-publish"
+              checked={autonomousEnabled}
+              onChange={(e) => void handleToggleAutonomousMode(e.target.checked)}
+            />
+            <span>
+              {isZh
+                ? "允许 AI 助手直接按排期自动投递（已验证渠道 0 点击）"
+                : "Allow AI assistant to auto-schedule & publish verified channels"}
+            </span>
+          </label>
+          {autonomousSummary && (
+            <div
+              data-autonomous-summary-bar
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 8,
+                alignItems: "center",
+                fontVariantNumeric: "tabular-nums",
+              }}>
+              <span className="pp-pill-badge pp-pill-ok">
+                {isZh
+                  ? `待发 ${autonomousSummary.pending + autonomousSummary.running}`
+                  : `Queued ${autonomousSummary.pending + autonomousSummary.running}`}
+              </span>
+              <span className="pp-pill-badge pp-pill-ok">
+                {isZh ? `已完成 ${autonomousSummary.completed}` : `Done ${autonomousSummary.completed}`}
+              </span>
+              {autonomousSummary.waitingQuota > 0 && (
+                <span className="pp-pill-badge pp-pill-warn">
+                  {isZh ? `等限额 ${autonomousSummary.waitingQuota}` : `Quota Wait ${autonomousSummary.waitingQuota}`}
+                </span>
+              )}
+              {autonomousSummary.pausedHuman > 0 && (
+                <span className="pp-pill-badge pp-pill-warn">
+                  {isZh ? `需扫码暂停 ${autonomousSummary.pausedHuman}` : `Needs Scan ${autonomousSummary.pausedHuman}`}
+                </span>
+              )}
+              {autonomousSummary.failed > 0 && (
+                <span className="pp-pill-badge pp-pill-error">
+                  {isZh ? `失败 ${autonomousSummary.failed}` : `Failed ${autonomousSummary.failed}`}
+                </span>
+              )}
+              {autonomousSummary.pausedHuman > 0 && (
+                <button
+                  type="button"
+                  className="pp-primary"
+                  data-action="resume-autonomous-queue"
+                  disabled={resumingQueue || retryingFailed}
+                  onClick={() => void handleResumeAutonomousQueue()}>
+                  {resumingQueue
+                    ? isZh
+                      ? "正在恢复…"
+                      : "Resuming…"
+                    : isZh
+                      ? `已完成登录验证，恢复 ${autonomousSummary.pausedHuman} 条暂停任务`
+                      : `Resume ${autonomousSummary.pausedHuman} Paused Job(s)`}
+                </button>
+              )}
+              {autonomousSummary.failed > 0 && (
+                <button
+                  type="button"
+                  data-action="retry-failed-autonomous-queue"
+                  disabled={retryingFailed || resumingQueue}
+                  onClick={() => void handleRetryFailedAutonomousQueue()}>
+                  {retryingFailed
+                    ? isZh
+                      ? "正在重新排期…"
+                      : "Re-queuing…"
+                    : isZh
+                      ? `一键重试失败任务（${autonomousSummary.failed} 条，按 1h 错峰顺延）`
+                      : `Retry Failed Jobs (${autonomousSummary.failed}, 1h Staggered)`}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {autonomousNotice && (
+          <output className={autonomousNotice.ok ? "pp-check-ok" : "pp-check-error"} style={{ marginBottom: 8 }}>
+            {autonomousNotice.text}
+          </output>
+        )}
+
+        {autonomousSummary?.byPlatform?.some(
+          (row) => row.pending + row.running + row.waitingQuota + row.pausedHuman + row.completed + row.failed > 0,
+        ) && (
+          <ul
+            className="pp-auto-matrix"
+            data-autonomous-platform-breakdown
+            style={{ marginBottom: 12, fontVariantNumeric: "tabular-nums" }}>
+            {autonomousSummary.byPlatform
+              .filter(
+                (row) =>
+                  row.pending + row.running + row.waitingQuota + row.pausedHuman + row.completed + row.failed > 0,
+              )
+              .map((row) => {
+                const queuedCount = row.pending + row.running;
+                return (
+                  <li key={row.platform}>
+                    <strong>{getPlainPlatformName(row.platform, isZh)}</strong>
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: 6,
+                        justifyContent: "flex-end",
+                      }}>
+                      {queuedCount > 0 && (
+                        <span className="pp-pill-badge pp-pill-ok">
+                          {isZh ? `待发 ${queuedCount}` : `Queued ${queuedCount}`}
+                        </span>
+                      )}
+                      {row.completed > 0 && (
+                        <span className="pp-pill-badge pp-pill-ok">
+                          {isZh ? `已完成 ${row.completed}` : `Done ${row.completed}`}
+                        </span>
+                      )}
+                      {row.waitingQuota > 0 && (
+                        <span className="pp-pill-badge pp-pill-warn">
+                          {isZh ? `等限额 ${row.waitingQuota}` : `Quota Wait ${row.waitingQuota}`}
+                        </span>
+                      )}
+                      {row.pausedHuman > 0 && (
+                        <span className="pp-pill-badge pp-pill-warn">
+                          {isZh ? `需扫码暂停 ${row.pausedHuman}` : `Needs Scan ${row.pausedHuman}`}
+                        </span>
+                      )}
+                      {row.failed > 0 && (
+                        <span className="pp-pill-badge pp-pill-error">
+                          {isZh ? `失败 ${row.failed}` : `Failed ${row.failed}`}
+                        </span>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+          </ul>
+        )}
+
+        <ul className="pp-auto-matrix" style={{ marginBottom: 12 }}>
+          <li>
+            <strong>{isZh ? "L3 官方 API 全自动（免登录免扫码）" : "L3 Official API (Zero-Login Autonomous)"}</strong>
+            <span className="pp-pill-badge pp-pill-ok">{isZh ? "全自动" : "Autonomous"}</span>
+            <small>
+              {isZh
+                ? "已认证微信公众号（配置下方 AppID/AppSecret 后直达草稿箱或自动发表）、海外 Postiz API 渠道。"
+                : "Certified WeChat Official Account API (draft or auto-publish) and cloud social API connectors."}
+            </small>
+          </li>
+          <li>
+            <strong>{isZh ? "L2 浏览器 24/7 自主排期（登录态有效即 0 点击）" : "L2 Browser 24/7 Autonomous"}</strong>
+            <span className="pp-pill-badge pp-pill-ok">{isZh ? "自动错峰" : "Auto-Drip"}</span>
+            <small>
+              {isZh
+                ? "抖音、小红书、B站（自动守 7 槽位续传）、视频号、快手（自动守日限额重试）、YouTube 原生定时；知乎/微博由后台守候到点直发。"
+                : "Douyin, RedNote, Bilibili (7-slot auto-queue), WeChat Channels, Kuaishou (daily-cap retry), YouTube native schedule, and due-time live publish."}
+            </small>
+          </li>
+          <li>
+            <strong>{isZh ? "L1 明确人工接管边界" : "L1 Explicit Human Handoff"}</strong>
+            <span className="pp-pill-badge pp-pill-warn">{isZh ? "安全暂停" : "Safe Pause"}</span>
+            <small>
+              {isZh
+                ? "仅在平台会话过期、扫码/短信/滑块风控、或个人未认证公众号发稿确认时自动暂停并通知你，绝不绕过平台风控。"
+                : "Automatically pauses and notifies you only for expired sessions, QR/SMS/CAPTCHA checks, or uncertified WeChat personal accounts."}
+            </small>
+          </li>
+        </ul>
+        {pendingDrafts.length === 0 ? (
+          <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
+            <span className="pp-muted">
+              {isZh ? "当前队列暂无待确认稿件。" : "No drafts waiting in your review queue yet."}
+            </span>
+            {onOpenWorkbench && (
+              <button type="button" className="pp-primary" data-action="open-studio-manual" onClick={onOpenWorkbench}>
+                {isZh ? "进入创作与预览台手动起稿 →" : "Open Studio Editor Manually →"}
+              </button>
+            )}
+          </div>
+        ) : (
+          <ul className="pp-auto-matrix">
+            {pendingDrafts.map((item) => (
+              <li key={item.id}>
+                <strong>{item.title || (isZh ? "无标题草稿" : "Untitled draft")}</strong>
+                <span className="pp-pill-badge pp-pill-ok">
+                  {isZh ? `${item.platforms.length} 个目标渠道` : `${item.platforms.length} channels`}
+                </span>
+                <small>
+                  {item.scheduledPublishTime && Number.isFinite(item.scheduledPublishTime)
+                    ? `${isZh ? "排期" : "Scheduled"}: ${new Date(item.scheduledPublishTime).toLocaleString(locale)} · `
+                    : ""}
+                  {new Date(item.updatedAt).toLocaleString(locale)} · {item.content.slice(0, 60)}
+                </small>
+                {onOpenDraft && (
+                  <button type="button" className="pp-primary" onClick={() => onOpenDraft(item)}>
+                    {isZh ? "审阅预览并确认投递 →" : "Review & Confirm →"}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {auditList.length > 0 && (
+          <details style={{ marginTop: 8 }}>
+            <summary>
+              {isZh ? `最近智能体协同记录（${auditList.length} 条）` : `Recent Agent Activity (${auditList.length})`}
+            </summary>
+            <ul className="pp-auto-matrix" style={{ marginTop: 8 }}>
+              {auditList.map((entry) => (
+                <li key={`${entry.id}-${entry.at}`}>
+                  <strong>{entry.action}</strong>
+                  <span className={`pp-pill-badge ${entry.ok ? "pp-pill-ok" : "pp-pill-error"}`}>
+                    {entry.ok ? "OK" : "ERROR"}
+                  </span>
+                  <small>
+                    {new Date(entry.at).toLocaleString(locale)} · {entry.summary}
+                  </small>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </div>
+
+      {/* Panel 3: Unified Cloud Managed Account (Passwordless RFC 8628 Login + Knowledge Vault) */}
+      <div className="pp-panel pp-settings-panel" data-panel="console-martech-bridge">
+        <h2>
+          <Cloud size={16} aria-hidden="true" />
+          <span>
+            {isZh
+              ? "云端托管工作台与统一 AI 算力（PaibaoWork / PulseAgent）"
+              : "Cloud Managed Workspace & Hosted AI (PulseAgent / PaibaoWork)"}
+          </span>
+        </h2>
+        <p className="pp-muted">
+          {cloudSession
+            ? isZh
+              ? `已连接云端工作台：${cloudProfile?.tenantName || cloudSession.tenantName || cloudSession.origin} · 云端 AI 改写、封面生成与企业知识库已自动开通。`
+              : `Connected to ${cloudProfile?.tenantName || cloudSession.tenantName || cloudSession.origin} — hosted AI rewriting, covers, and Knowledge Vault are active.`
+            : isZh
+              ? "当前处于本地开源免费模式（自带 API 密钥永久 $0）。想免配密钥直接享受云端 AI 多平台改写、高点击封面生成与企业知识库联动？一键免密连接云端工作台即可升级。"
+              : "Currently in free Community Local mode ($0 forever with your own keys). Sign in with one click for hosted multi-channel AI rewriting, AI covers, and Knowledge Vault."}
+        </p>
+
+        <div className="pp-settings-fields">
+          <label className="pp-field">
+            {isZh ? "选择云端工作台区域" : "Cloud Workspace Region"}
+            <select
+              data-field="console-brand"
+              style={{ fontSize: 16 }}
+              value={consoleBrand}
+              onChange={(e) => void handleBrandChange(e.target.value as ConsoleBrandPreference)}>
+              <option value="auto">
+                {isZh
+                  ? "自动跟随语言（中文 → console.paibaowork.com / EN → console.pulseagent.io）"
+                  : "Auto by language (EN → console.pulseagent.io / ZH → console.paibaowork.com)"}
+              </option>
+              <option value="paibaowork">PaibaoWork · console.paibaowork.com</option>
+              <option value="pulseagent">PulseAgent · console.pulseagent.io</option>
+            </select>
+          </label>
+
+          {cloudSession ? (
+            <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
+              <span className="pp-pill-badge pp-pill-ok">
+                {isZh
+                  ? `云端 AI 剩余额度：$${(cloudProfile?.quota?.remainingUsd ?? 0).toFixed(2)}`
+                  : `Cloud AI Balance: $${(cloudProfile?.quota?.remainingUsd ?? 0).toFixed(2)}`}
+              </span>
+              <a
+                className="pp-primary"
+                href={cloudProfile?.upgradeUrl || catalog.upgradeUrl}
+                target="_blank"
+                rel="noopener noreferrer">
+                {isZh ? "充值算力 / 升级套餐 ↗" : "Top Up / Upgrade Plan ↗"}
+              </a>
+              <button type="button" onClick={() => void handleDisconnectCloud()}>
+                <LogOut size={14} aria-hidden="true" />
+                {isZh ? "退出云端账号" : "Sign Out"}
+              </button>
+            </div>
+          ) : (
+            <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
+              <button
+                type="button"
+                className="pp-primary"
+                data-action="cloud-device-login"
+                onClick={() => void handleStartCloudDeviceLogin()}>
+                <Sparkles size={14} aria-hidden="true" />
+                {isZh ? "一键免密连接云端工作台" : "Connect Cloud Workspace (1-Click)"}
+              </button>
+              <a
+                href={resolveConsoleSuiteUrl({ preferredBrand: consoleBrand, lang: locale, surface: "social" })}
+                target="_blank"
+                rel="noopener noreferrer">
+                <Globe size={14} aria-hidden="true" />
+                {isZh ? "打开云端社媒矩阵 (/social) ↗" : "Open Cloud Social Matrix ↗"}
+              </a>
+              <a
+                href={resolveConsoleSuiteUrl({ preferredBrand: consoleBrand, lang: locale, surface: "geo-operator" })}
+                target="_blank"
+                rel="noopener noreferrer">
+                {isZh ? "打开 GEO 内容运营官 ↗" : "Open GEO Content Operator ↗"}
+              </a>
+            </div>
+          )}
+
+          {deviceAuthPending && (
+            <output className="pp-check-ok" data-device-auth-pending>
+              {isZh
+                ? `请在刚刚打开的浏览器页面确认 8 位核对码「${deviceAuthPending.userCode}」，确认后此处将自动完成连接。`
+                : `Approve verification code "${deviceAuthPending.userCode}" in the opened console tab — connection will complete automatically.`}
+            </output>
+          )}
+        </div>
+
+        {cloudSession && (
+          <form
+            onSubmit={(e) => void handlePullCloudKnowledge(e)}
+            className="pp-settings-fields"
+            style={{ marginTop: 10 }}>
+            <label className="pp-field">
+              {isZh ? "从企业知识库一键检索主题生成多平台母稿" : "Generate Master Draft from Cloud Knowledge Vault"}
+              <input
+                type="text"
+                data-field="console-kb-query"
+                placeholder={
+                  isZh
+                    ? "例如：核心产品优势、客户真实案例、买家采购避坑清单"
+                    : "e.g. product differentiators, customer proof, buyer FAQ"
+                }
+                style={{ fontSize: 16 }}
+                value={kbQuery}
+                onChange={(e) => setKbQuery(e.target.value)}
+              />
+            </label>
+            <div className="pp-backup-actions">
+              <button type="submit" disabled={pullingKb} data-action="pull-console-kb">
+                {pullingKb
+                  ? isZh
+                    ? "正在生成知识库母稿…"
+                    : "Pulling Vault…"
+                  : isZh
+                    ? "拉取企业知识库素材入队列"
+                    : "Pull Knowledge Vault into Queue"}
+              </button>
+              {cloudNotice?.drafted && onOpenWorkbench && (
+                <button type="button" className="pp-primary" onClick={onOpenWorkbench}>
+                  {isZh ? "去创作台预览分发 →" : "Review Draft in Studio →"}
+                </button>
+              )}
+            </div>
+          </form>
+        )}
+
+        {cloudNotice && (
+          <output className={cloudNotice.ok ? "pp-check-ok" : "pp-check-error"}>{cloudNotice.text}</output>
+        )}
+      </div>
+
+      {/* Panel 3b: Official WeChat Account Direct API Connector (L3 Zero-Scan Publishing) */}
+      <div className="pp-panel pp-settings-panel" data-panel="wechat-official-api">
+        <div className="pp-agent-hero-head">
+          <h2>
+            <Globe size={16} aria-hidden="true" />
+            <span>
+              {isZh
+                ? "微信公众号官方 API 直连（L3 免扫码自动发表）"
+                : "WeChat Official Account API Connector (L3 Direct Publish)"}
+            </span>
+          </h2>
+          <span
+            className={`pp-pill-badge ${wechatConfig?.configured && wechatConfig.verified ? "pp-pill-ok" : "pp-pill-warn"}`}>
+            {wechatConfig?.configured
+              ? wechatConfig.verified
+                ? isZh
+                  ? `已验证 · ${wechatConfig.appIdMasked || "已绑定"}`
+                  : `Verified · ${wechatConfig.appIdMasked || "Connected"}`
+                : isZh
+                  ? "已保存 · 待配白名单 IP"
+                  : "Saved · Whitelist IP Needed"
+              : isZh
+                ? "未配置（当前走浏览器草稿）"
+                : "Not Configured"}
+          </span>
+        </div>
+        <p className="pp-muted">
+          {isZh
+            ? "填入公众号 AppID 与 AppSecret 后，文章将通过云端固定出口 IP 加密直连微信官方接口：已认证订阅号/服务号支持 0 扫码自动发表，个人未认证号自动降级至草稿箱。密钥全程加密存储，保存后永不回显。"
+            : "Connect your WeChat Official Account AppID and AppSecret through our fixed-IP cloud gateway. Certified accounts support zero-QR auto-publish; uncertified accounts automatically fall back to drafts. Secrets are encrypted at rest and never echoed back."}
+        </p>
+        <form onSubmit={(e) => void handleSaveWeChatMpConfig(e)} className="pp-settings-fields">
+          <label className="pp-field">
+            {isZh ? "公众号 AppID" : "WeChat AppID"}
+            <input
+              type="text"
+              data-field="wechat-mp-appid"
+              style={{ fontSize: 16 }}
+              value={wechatAppId}
+              onChange={(e) => setWechatAppId(e.target.value)}
+              placeholder={wechatConfig?.appIdMasked || "wx1234567890abcdef"}
+            />
+          </label>
+          <label className="pp-field">
+            {isZh ? "公众号 AppSecret（加密保存，不回显）" : "WeChat AppSecret (Encrypted, Never Echoed)"}
+            <input
+              type="password"
+              autoComplete="current-password"
+              data-field="wechat-mp-secret"
+              style={{ fontSize: 16 }}
+              value={wechatAppSecret}
+              onChange={(e) => setWechatAppSecret(e.target.value)}
+              placeholder={wechatConfig?.configured ? "••••••••••••••••" : "Enter AppSecret"}
+            />
+          </label>
+          <label className="pp-field">
+            {isZh ? "账号认证类型" : "Account Verification Type"}
+            <select
+              data-field="wechat-mp-account-type"
+              style={{ fontSize: 16 }}
+              value={wechatAccountType}
+              onChange={(e) =>
+                setWechatAccountType(e.target.value as "service" | "subscription_verified" | "subscription_personal")
+              }>
+              <option value="subscription_verified">
+                {isZh ? "已认证订阅号（支持免扫码发表）" : "Certified Subscription Account (Auto-Publish)"}
+              </option>
+              <option value="service">
+                {isZh ? "已认证服务号（支持免扫码发表）" : "Certified Service Account (Auto-Publish)"}
+              </option>
+              <option value="subscription_personal">
+                {isZh ? "个人未认证订阅号（仅草稿箱）" : "Personal Uncertified Account (Draft Only)"}
+              </option>
+            </select>
+          </label>
+          <label className="pp-field">
+            {isZh ? "默认投递模式" : "Default Publish Mode"}
+            <select
+              data-field="wechat-mp-publish-mode"
+              style={{ fontSize: 16 }}
+              value={wechatPublishMode}
+              onChange={(e) => setWechatPublishMode(e.target.value as "freepublish" | "draft_only")}>
+              <option value="freepublish">
+                {isZh ? "直达草稿箱并自动发表（免扫码，不占群发次数）" : "Draft + Auto-Publish (Zero-QR Free Publish)"}
+              </option>
+              <option value="draft_only">
+                {isZh ? "仅写入公众号草稿箱（由人工群发确认）" : "Save to WeChat Draft Box Only"}
+              </option>
+            </select>
+          </label>
+          <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
+            <button type="submit" className="pp-primary" data-action="save-wechat-mp-config" disabled={savingWechat}>
+              {savingWechat
+                ? isZh
+                  ? "正在加密保存并校验…"
+                  : "Saving & Verifying…"
+                : isZh
+                  ? "加密保存并校验连接"
+                  : "Save & Verify Connection"}
+            </button>
+            {wechatConfig?.configured && (
+              <button
+                type="button"
+                data-action="delete-wechat-mp-config"
+                disabled={savingWechat}
+                onClick={() => void handleDeleteWeChatMpConfig()}>
+                {isZh ? "解绑公众号 API" : "Disconnect WeChat API"}
+              </button>
+            )}
+          </div>
+          {wechatNotice && (
+            <output className={wechatNotice.ok ? "pp-check-ok" : "pp-check-error"} data-wechat-mp-notice>
+              {wechatNotice.text}
+            </output>
+          )}
+        </form>
+      </div>
+
+      {/* Panel 4: Open-Core Local Free vs Cloud Managed Plans (Dynamic Single-Source Catalog) */}
+      <div className="pp-panel pp-settings-panel" data-panel="commercial-tiers">
+        <h2>
+          <Sparkles size={16} aria-hidden="true" />
+          <span>{isZh ? "开源本地版 vs 云端托管版方案" : "Community Local vs Cloud Managed Plans"}</span>
+        </h2>
+        <ul className="pp-auto-matrix">
+          {catalog.tiers.map((tier) => (
+            <li key={tier.id}>
+              <strong>
+                {tier.name} · {tier.priceLabel}
+                {tier.yearlyLabel ? ` (${tier.yearlyLabel})` : ""}
+              </strong>
+              <span className="pp-pill-badge pp-pill-ok">{tier.badge}</span>
+              <small>{tier.summary}</small>
+              <small>{tier.highlights.join(" · ")}</small>
+              {tier.id !== "community_local" && (
+                <a href={tier.ctaUrl} target="_blank" rel="noopener noreferrer">
+                  {tier.ctaLabel} ↗
+                </a>
+              )}
+            </li>
+          ))}
+          <li>
+            <strong>
+              {catalog.foundersPass.name} · {catalog.foundersPass.priceLabel}
+            </strong>
+            <span className="pp-pill-badge pp-pill-ok">{catalog.foundersPass.topupPackLabel}</span>
+            <small>{catalog.foundersPass.summary}</small>
+            <a href={catalog.foundersPass.ctaUrl} target="_blank" rel="noopener noreferrer">
+              {catalog.foundersPass.ctaLabel} ↗
+            </a>
+          </li>
+        </ul>
+      </div>
+
+      {/* Panel 5: Channel Compatibility Feedback / Request New Platform */}
+      <div className="pp-panel pp-settings-panel">
+        <h2>
+          <MessageSquarePlus size={16} aria-hidden="true" />
+          <span>{isZh ? "渠道适配反馈与新平台许愿" : "Request a Channel or Report an Issue"}</span>
+        </h2>
+        <p className="pp-muted">
+          {isZh
+            ? "如果某个平台页面改版导致填表异常，或希望优先支持新的海内外发布渠道，欢迎在此提交反馈。"
+            : "Let us know if a platform composer changed or if you want us to prioritize a new publishing channel."}
+        </p>
+        <form onSubmit={(e) => void handleSubmitVoc(e)} className="pp-settings-fields">
+          <label className="pp-field">
+            {isZh ? "反馈类型" : "Category"}
+            <select style={{ fontSize: 16 }} value={vocCategory} onChange={(e) => setVocCategory(e.target.value)}>
+              <option value="bug">{isZh ? "平台页面改版 / 适配异常" : "Platform Compatibility Issue"}</option>
+              <option value="new_platform">{isZh ? "许愿新增发布渠道" : "Request New Channel"}</option>
+              <option value="feature">{isZh ? "产品体验建议" : "Product Suggestion"}</option>
+            </select>
+          </label>
+          <label className="pp-field">
+            {isZh ? "涉及渠道名称" : "Platform Name"}
+            <input
+              type="text"
+              style={{ fontSize: 16 }}
+              value={vocPlatform}
+              onChange={(e) => setVocPlatform(e.target.value)}
+              placeholder={isZh ? "微信视频号 / 小红书 / YouTube / Threads" : "YouTube / X / LinkedIn / Threads"}
+            />
+          </label>
+          <label className="pp-field">
+            {isZh ? "具体情况描述" : "Details"}
+            <textarea
+              rows={3}
+              style={{ fontSize: 16 }}
+              value={vocMessage}
+              onChange={(e) => setVocMessage(e.target.value)}
+              placeholder={
+                isZh
+                  ? "例如：微信视频号封面设置按钮位置有变化，或希望新增 Threads 原生排期"
+                  : "Describe what changed or which platform you need next"
+              }
+            />
+          </label>
+          <div className="pp-backup-actions">
+            <button type="submit" disabled={sendingVoc}>
+              {sendingVoc ? (isZh ? "正在提交…" : "Submitting…") : isZh ? "提交反馈" : "Submit Feedback"}
+            </button>
+          </div>
+          {vocMsg && <output className={vocMsg.ok ? "pp-check-ok" : "pp-check-error"}>{vocMsg.text}</output>}
+        </form>
+      </div>
+    </section>
+  );
+}

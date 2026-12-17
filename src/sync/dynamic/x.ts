@@ -1,0 +1,309 @@
+import type { DynamicData, FileData, SyncData, VideoData } from "../common";
+
+export async function DynamicX(data: SyncData) {
+  const payload = data.data as DynamicData | VideoData;
+  const { title, content, tags } = payload;
+  const images = "images" in payload ? payload.images : [];
+  const videos = "video" in payload ? (payload.video ? [payload.video] : []) : payload.videos || [];
+
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve) => {
+      try {
+        if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+          chrome.runtime.sendMessage({ action: "POSTPILOT_UNTHROTTLED_SLEEP", ms }, () => {
+            void chrome.runtime.lastError;
+            resolve();
+          });
+          return;
+        }
+      } catch {}
+      setTimeout(resolve, ms);
+    });
+
+  function decodeBase64Bytes(base64: string): Uint8Array<ArrayBuffer> {
+    const bin = atob(base64);
+    const ab = new ArrayBuffer(bin.length);
+    const bytes = new Uint8Array(ab);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  async function fetchBridgeChunks(url: string): Promise<{ bytes: Blob[]; type: string } | null> {
+    if (!/^http:\/\/127\.0\.0\.1:\d+\/v1\/media\/[a-f0-9]{64}/i.test(url)) return null;
+    if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return null;
+    const chunkSize = 2 * 1024 * 1024;
+    const parts: Blob[] = [];
+    let offset = 0;
+    let detectedType = "";
+    while (true) {
+      const chunk = await new Promise<{
+        ok?: boolean;
+        status?: number;
+        total?: number;
+        contentType?: string;
+        base64?: string;
+      } | null>((resolve) => {
+        chrome.runtime.sendMessage(
+          { action: "POSTPILOT_FETCH_MEDIA_CHUNK", url, start: offset, end: offset + chunkSize - 1 },
+          (res) => {
+            if (chrome.runtime.lastError) {
+              resolve(null);
+              return;
+            }
+            resolve((res as { ok?: boolean }) ?? null);
+          },
+        );
+      });
+      if (!chunk?.ok || typeof chunk.base64 !== "string") return null;
+      if (chunk.contentType) detectedType = chunk.contentType;
+      const bytes = decodeBase64Bytes(chunk.base64);
+      if (bytes.byteLength === 0) break;
+      parts.push(new Blob([bytes]));
+      offset += bytes.byteLength;
+      if (typeof chunk.total === "number" && offset >= chunk.total) break;
+      if (chunk.status !== 206) break;
+    }
+    return parts.length > 0 ? { bytes: parts, type: detectedType } : null;
+  }
+
+  async function readMediaAsFile(media: FileData): Promise<File | null> {
+    const candidates = [media.url, media.originUrl].filter(
+      (u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx,
+    );
+    for (const url of candidates) {
+      const streamed = await fetchBridgeChunks(url);
+      if (streamed) {
+        return new File(streamed.bytes, media.name || "media", { type: media.type || streamed.type });
+      }
+    }
+    for (const url of candidates) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) continue;
+        const blob = await res.blob();
+        if (blob.size > 0) {
+          return new File([blob], media.name || "media", { type: media.type || blob.type });
+        }
+      } catch {}
+    }
+    return null;
+  }
+
+  function isLoginRequired(): boolean {
+    if (/\/i\/flow\/login|\/login(?:[/?#]|$)/i.test(location.href)) return true;
+    const hasEditor = Boolean(document.querySelector('[data-testid="tweetTextarea_0"][contenteditable="true"]'));
+    if (hasEditor) return false;
+    const hasLoginBtn = Boolean(
+      document.querySelector('[data-testid="loginButton"], a[href="/login"], a[href*="/i/flow/login"]'),
+    );
+    const txt = document.body?.innerText || "";
+    return hasLoginBtn || /Happening now|Sign in to X|登录 X|登录或注册|Create account/i.test(txt);
+  }
+
+  function getComposerRoot(): Document | Element | null {
+    return document.querySelector('[role="dialog"]') ?? (location.pathname.startsWith("/compose/") ? null : document);
+  }
+  // 辅助函数：等待元素出现
+  function waitForElement(selector: string, timeout = 30_000): Promise<Element> {
+    return new Promise((resolve, reject) => {
+      const element = getComposerRoot()?.querySelector(selector);
+      if (element) {
+        resolve(element);
+        return;
+      }
+
+      const observer = new MutationObserver(() => {
+        const element = getComposerRoot()?.querySelector(selector);
+        if (element) {
+          resolve(element);
+          observer.disconnect();
+        }
+      });
+
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+      });
+
+      setTimeout(() => {
+        observer.disconnect();
+        reject(new Error(`Element with selector "${selector}" not found within ${timeout}ms`));
+      }, timeout);
+    });
+  }
+
+  try {
+    await sleep(1500);
+    if (isLoginRequired()) {
+      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
+    }
+
+    // 等待编辑器元素出现
+    const editorFound = await waitForElement('[data-testid="tweetTextarea_0"][contenteditable="true"]', 15_000).catch(
+      () => null,
+    );
+    if (!editorFound) {
+      return {
+        postpilotPrepared: false,
+        postpilotPublished: false,
+        postpilotReason: isLoginRequired() ? "login_required" : "composer_not_found",
+      };
+    }
+    await sleep(1000);
+
+    // 获取编辑器元素
+    const root = getComposerRoot();
+    const editor = root?.querySelector('[data-testid="tweetTextarea_0"][contenteditable="true"]');
+    if (!editor) {
+      throw new Error("Active composer is not ready; no content was changed.");
+    }
+
+    // 聚焦编辑器
+    if (editor.textContent?.trim()) throw new Error("Existing editor content detected; no content was changed.");
+    (editor as HTMLElement).focus();
+
+    // 使用 ClipboardEvent 粘贴文本(X 上 tag 直接用空格隔开的 #tag,无尾巴)
+    const tagSuffix = tags?.length ? ` ${tags.map((t) => `#${t}`).join(" ")}` : "";
+    const combinedText = `${title ? `${title}\n` : ""}${content || ""}${tagSuffix}`;
+    const pasteEvent = new ClipboardEvent("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: new DataTransfer(),
+    });
+    pasteEvent.clipboardData!.setData("text/plain", combinedText);
+    editor.dispatchEvent(pasteEvent);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
+    if (normalizeText((editor as HTMLElement).innerText ?? editor.textContent ?? "") !== normalizeText(combinedText)) {
+      throw new Error("Composer input could not be confirmed; publication was stopped.");
+    }
+
+    // 处理媒体上传（图片和视频）
+    const mediaFiles = [...(images || []), ...(videos || [])];
+    const expectedMedia = Math.min(mediaFiles.length, 4);
+    if (mediaFiles.length > 0) {
+      // 查找文件输入元素
+      const fileInput = root.querySelector('input[type="file"]') as HTMLInputElement;
+      if (!fileInput) {
+        throw new Error("Active composer media input is unavailable.");
+      }
+
+      // 创建数据传输对象
+      const dataTransfer = new DataTransfer();
+
+      // 上传文件（最多4个）
+      for (let i = 0; i < mediaFiles.length; i++) {
+        if (i >= 4) {
+          console.debug("X 最多支持 4 张 ，跳过");
+          break;
+        }
+
+        const fileInfo = mediaFiles[i];
+        console.debug("try upload file", fileInfo);
+
+        // 获取文件内容
+        const file = await readMediaAsFile(fileInfo);
+        if (!file) {
+          return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "upload_failed" };
+        }
+        dataTransfer.items.add(file);
+      }
+
+      // 设置文件并触发事件
+      fileInput.files = dataTransfer.files;
+
+      // 触发change事件
+      const changeEvent = new Event("change", { bubbles: true });
+      fileInput.dispatchEvent(changeEvent);
+
+      // 触发input事件
+      const inputEvent = new Event("input", { bubbles: true });
+      fileInput.dispatchEvent(inputEvent);
+
+      console.debug("文件上传操作完成");
+    }
+
+    // 自动发布前核对媒体确实已经附着；只看到文件输入完成不等于媒体可用。
+    if (expectedMedia > 0) {
+      let attached = 0;
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        attached = new Set([
+          ...(root?.querySelectorAll(
+            '[data-testid="attachments"] img, [data-testid="attachments"] video, [data-testid="videoPlayer"], [data-testid="attachments"] [aria-label="Media"]',
+          ) ?? []),
+        ]).size;
+        if (attached >= expectedMedia) break;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      if (attached < expectedMedia) {
+        console.debug(`X media attached ${attached}/${expectedMedia}; skipping auto-publish`);
+        return { postpilotPrepared: true, postpilotReason: "media-unconfirmed" };
+      }
+    }
+
+    // 判断是否自动发布
+    if (!data.isAutoPublish) return { postpilotPrepared: true };
+
+    // X 在视频上传/处理期间通过 aria-disabled 禁用发帖按钮。
+    // 轮询到连续两次可用后再点击，避免大文件还没处理完就点。
+    const findPostButton = () =>
+      Array.from(
+        root.querySelectorAll<HTMLButtonElement>('[data-testid="tweetButtonInline"], [data-testid="tweetButton"]'),
+      ).find((button) => button.getAttribute("aria-disabled") !== "true" && !button.disabled) ??
+      Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) =>
+          (button.textContent?.includes("发帖") ||
+            button.textContent?.includes("Post") ||
+            button.textContent?.includes("發佈")) &&
+          button.getAttribute("aria-disabled") !== "true" &&
+          !button.disabled,
+      );
+
+    let readyChecks = 0;
+    let publishButton: HTMLButtonElement | undefined;
+    for (let attempt = 0; attempt < 90; attempt += 1) {
+      publishButton = findPostButton();
+      if (publishButton) {
+        readyChecks += 1;
+        if (readyChecks >= 2) break;
+      } else {
+        readyChecks = 0;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+
+    if (!publishButton || readyChecks < 2) {
+      console.debug("X post button did not become ready");
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_button_disabled" };
+    }
+
+    const startedPath = location.pathname;
+    publishButton.click();
+    // Only a platform-side signal counts as published. The old check looked for
+    // the composer textarea, but X's home page also has an inline composer, so
+    // that signal both false-positived and false-negatived. On /home the path
+    // does not change, so a toast is required there.
+    let published = false;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const toast = document.querySelector('[data-testid="toast"]')?.textContent ?? "";
+      const changedToHome = startedPath.startsWith("/compose/") && location.pathname === "/home";
+      if (changedToHome || /sent|posted|published|已发送|已發送|發佈成功|发布成功/i.test(toast)) {
+        published = true;
+        break;
+      }
+      await sleep(1000);
+    }
+    if (!published) {
+      console.debug("X publish outcome was not confirmed; leaving the target for review");
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_unconfirmed" };
+    }
+    return { postpilotPrepared: true, postpilotPublished: true, postpilotReason: "published_confirmed" };
+  } catch (error) {
+    console.error("X 发布过程中出错:", error);
+    return {
+      postpilotPrepared: false,
+      postpilotPublished: false,
+      postpilotReason: isLoginRequired() ? "login_required" : "upload_failed",
+    };
+  }
+}

@@ -1,0 +1,79 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --canvas: oklch(99% 0.002 240);
+  --paper: #fff;
+  --ink: oklch(18% 0.012 250);
+  --muted: oklch(54% 0.012 250);
+  --soft-muted: #7b8494;
+  --line: oklch(92% 0.005 250);
+  --line-strong: #dfe3ea;
+  --accent: oklch(58% 0.18 255);
+  --accent-soft: #edf3ff;
+  --accent-ink: #3d63b8;
+  --coral: #ff6b4a;
+  --navy: #14213d;
+  --success: #22775b;
+  --amber: #a56b19;
+  --danger: #b4432f;
+  --tile-bg: #eef1f6;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", system-ui, sans-serif;
+  --fs-base: 14px;
+  --fs-aux: 12px;
+  --radius: 11px;
+  --radius-sm: 8px;
+}
+
+@layer base {
+  body {
+    @apply bg-background text-foreground;
+    font-family: var(--font);
+    font-size: var(--fs-base);
+    line-height: 1.6;
+    background: var(--canvas);
+    color: var(--ink);
+  }
+}
+
+@layer components {
+  .rail {
+    background: #f4f6f9;
+    border-right: 1px solid var(--line);
+  }
+  .workspace {
+    background: var(--canvas);
+  }
+  .topbar {
+    height: 76px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.85);
+    backdrop-filter: saturate(140%) blur(6px);
+  }
+  .card {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--paper);
+  }
+  .card:hover {
+    border-color: var(--line-strong);
+  }
+  .btn-primary {
+    background: var(--accent);
+    color: #fff;
+    border-radius: var(--radius-sm);
+  }
+  .btn-primary:hover {
+    background: var(--accent-ink);
+  }
+  .muted {
+    color: var(--muted);
+  }
+  .accent-soft {
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+  }
+}
