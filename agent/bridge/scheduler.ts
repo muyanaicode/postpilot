@@ -10,6 +10,7 @@ import { constants as fsConstants } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sanitizeWeixinChannelShortTitle } from "../core/adapt.js";
 import {
   type WeChatMpPublishParams,
   type WeChatMpPublishReceipt,
@@ -762,8 +763,12 @@ export class AutonomousDripScheduler {
                 },
               ];
 
-        const jobTitle =
+        const rawJobTitle =
           typeof variant?.title === "string" && variant.title.trim() ? variant.title.trim() : (item.title ?? "").trim();
+        const jobTitle =
+          platform === "VIDEO_WEIXINCHANNEL" && rawJobTitle
+            ? sanitizeWeixinChannelShortTitle(rawJobTitle, { enforceMinLength: false })
+            : rawJobTitle;
         const jobContent =
           typeof variant?.content === "string" && variant.content.trim()
             ? variant.content.trim()
@@ -1127,8 +1132,15 @@ export class AutonomousDripScheduler {
     const isFutureNativeSchedule = job.strategy === "native_schedule" && job.scheduledAtMs > now + 5 * 60_000;
     const isDynamic = job.platform.startsWith("DYNAMIC_");
     const hasVideo = Boolean(job.media?.videoPath);
+    const dispatchTitle =
+      job.platform === "VIDEO_WEIXINCHANNEL"
+        ? sanitizeWeixinChannelShortTitle(job.title, {
+            enforceMinLength: true,
+            fallbackText: job.content || job.description,
+          })
+        : job.title;
     const data: Record<string, unknown> = {
-      title: job.title,
+      title: dispatchTitle,
       content: job.content,
       ...(job.description !== undefined ? { description: job.description } : {}),
       ...(job.digest ? { digest: job.digest } : {}),

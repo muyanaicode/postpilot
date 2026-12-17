@@ -1,7 +1,9 @@
 // 平台画像唯一事实源，由扩展和 Agent 共用；未配置的限制不代表平台没有限制。
 
 export interface PlatformProfile {
+  titleMin?: number;
   titleMax?: number;
+  titleNoPunctuation?: boolean;
   bodyMax?: number;
   tagMax: number;
   imageMax?: number;
@@ -55,11 +57,13 @@ export const PROFILES: Record<string, PlatformProfile> = {
   ARTICLE_DOUYIN: { titleMax: 30, tagMax: 5, tdk: true, tone: "抖音长文，开篇给出清晰观点，分段易读", lang: "zh" },
   ARTICLE_XARTICLE: { titleMax: 100, tagMax: 3, tdk: true, tone: "English long-form, skimmable", lang: "en" },
   VIDEO_WEIXINCHANNEL: {
+    titleMin: 6,
     titleMax: 16,
+    titleNoPunctuation: true,
     bodyMax: 1000,
     tagMax: 5,
     tdk: true,
-    tone: "视频号视频描述，真诚、引导互动",
+    tone: "视频号视频描述，真诚、引导互动；短标题6-16字且严禁任何标点或特殊符号（仅限中英文、数字与单个空格）",
     lang: "zh",
   },
   VIDEO_DOUYIN: { titleMax: 30, bodyMax: 1000, tagMax: 5, tdk: true, tone: "抖音视频文案，钩子前置", lang: "zh" },

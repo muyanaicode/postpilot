@@ -1183,6 +1183,12 @@
   "ppLintTitle": {
     "message": "Title $1/$2 chars"
   },
+  "ppLintTitleMin": {
+    "message": "Short title needs at least $2 chars (now $1), or leave blank"
+  },
+  "ppLintTitleNoPunct": {
+    "message": "Short title allows letters, numbers, and spaces only (no punctuation or symbols)"
+  },
   "ppLintBody": {
     "message": "Body incl. tags $1/$2 chars"
   },

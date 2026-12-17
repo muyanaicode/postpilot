@@ -54,7 +54,7 @@ node agent/dist/cli.js extension-reload
 
 1. **Agent-First 4-Entry Runtime**: Cloud Remote HTTP MCP + Local MCP + CLI + A2A sharing one 24/7 persistent drip scheduler (`AutonomousDripScheduler`) with cross-platform head-of-line fairness.
 2. **Zero Screen Hijacking & Zero Occlusion Freeze**: Dedicated `focused: false` silent worker window paired with MV3 service-worker unthrottled timers (`POSTPILOT_UNTHROTTLED_SLEEP`) and `crbug.com/1271527` cross-document redirect self-healing.
-3. **True Per-Platform Adaptation**: Platform-native copy/tag/title rewriting + lossless 3:4 & 16:9 canvas cover generation (no cropped faces/titles).
+3. **True Per-Platform Adaptation**: Platform-native copy/tag/title rewriting (including strict **zero-punctuation 6–16 char** short-title sanitization for WeChat Channels `VIDEO_WEIXINCHANNEL`, rewriting `0.32%` → `百分之0点32` so Tencent's validator never blocks publishing) + lossless 3:4 & 16:9 canvas cover generation (no cropped faces/titles).
 4. **Open-Core + Cloud Managed Commercial Bridge**: Local MCP/CLI/A2A/BYOK stays free forever; optional Cloud Managed Pro (`$19/mo` / `¥68/mo`), Founders Lifetime Seat Pass (`$79` / `¥299`), and Team Suite (`$79/mo` / `¥399/mo`) add hosted AI copy rewriting credits, unlimited lossless dual-ratio cover studio, fixed-IP WeChat MP API proxy, and Cloud Social Workbench.
 
 ## 5. Browser Session Persistence & 3-Tier Platform Cookie Lifecycles

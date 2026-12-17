@@ -15,16 +15,43 @@ export async function VideoWeiXinChannel(data: SyncData) {
       setTimeout(resolve, ms);
     });
 
-  function sanitizeShortTitle(raw: string): string {
-    const cleaned = raw
+  function cleanShortTitleClause(raw: string): string {
+    let cleaned = raw
+      .replace(/(\d+)\.(\d+)\s*[%％]/g, "百分之$1点$2")
+      .replace(/(\d+)\s*[%％]/g, "百分之$1")
       .replace(/(\d+)\.(\d+)/g, "$1点$2")
-      .replace(/%/g, "％")
-      .replace(/[^\u4e00-\u9fa5A-Za-z0-9％ ]+/g, " ")
+      .replace(/(?:°C|℃)/g, "度")
+      .replace(/[^\u4e00-\u9fffA-Za-z0-9 ]+/g, " ")
       .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 16)
       .trim();
-    return cleaned.length >= 6 ? cleaned : "";
+    if ([...cleaned].length > 16) {
+      cleaned = cleaned
+        .replace(/([\u4e00-\u9fff])\s+/g, "$1")
+        .replace(/\s+([\u4e00-\u9fff])/g, "$1")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+    if ([...cleaned].length > 16) {
+      cleaned = [...cleaned].slice(0, 16).join("").trim();
+    }
+    return cleaned;
+  }
+
+  function sanitizeShortTitle(raw: string, fallbackBody?: string): string {
+    const cleaned = cleanShortTitleClause(raw);
+    if ([...cleaned].length >= 6) return cleaned;
+    if (fallbackBody) {
+      const firstLine = fallbackBody
+        .replace(/#[^\s#]+/g, " ")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean);
+      if (firstLine) {
+        const fromFallback = cleanShortTitleClause(firstLine);
+        if ([...fromFallback].length >= 6) return fromFallback;
+      }
+    }
+    return "";
   }
 
   function decodeBase64Bytes(base64: string): Uint8Array<ArrayBuffer> {
@@ -182,6 +209,11 @@ export async function VideoWeiXinChannel(data: SyncData) {
       btn.classList.contains("weui-desktop-btn_disabled") ||
       btn.getAttribute("aria-disabled") === "true"
     );
+  }
+
+  function hasShortTitleValidationError(root: Document | ShadowRoot): boolean {
+    const visibleText = `${document.body?.innerText || ""}\n${getVisibleRootText(root)}`;
+    return /标题包含特殊字符|符号仅支持|短标题.{0,8}字数|字数建议6-16/.test(visibleText);
   }
 
   function isLoginRequired(): boolean {
@@ -479,6 +511,18 @@ export async function VideoWeiXinChannel(data: SyncData) {
       const publishBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
         /^(发表|定时发表)$/.test(b.textContent?.trim() || ""),
       );
+      if (!maskVisible && isWeuiDisabled(publishBtn) && hasShortTitleValidationError(root)) {
+        const badTitleInput = root.querySelector(
+          'input[placeholder="填写短标题有机会获得更多流量"], input[placeholder="概括视频主要内容，字数建议6-16个字符"], input[placeholder*="短标题"]',
+        ) as HTMLInputElement | null;
+        if (badTitleInput?.value) {
+          setNativeValue(badTitleInput, "");
+          badTitleInput.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+          badTitleInput.blur();
+          await sleep(600);
+          continue;
+        }
+      }
       if (!maskVisible && !isWeuiDisabled(publishBtn)) return "ready";
       await sleep(2000);
     }
@@ -541,9 +585,27 @@ export async function VideoWeiXinChannel(data: SyncData) {
       'input[placeholder="填写短标题有机会获得更多流量"], input[placeholder="概括视频主要内容，字数建议6-16个字符"], input[placeholder*="短标题"]',
       15000,
     )) as HTMLInputElement | null;
-    const safeShortTitle = title ? sanitizeShortTitle(title) : "";
+    const safeShortTitle = sanitizeShortTitle(title || "", content || description || "");
     if (titleInput && safeShortTitle) {
       setNativeValue(titleInput, safeShortTitle);
+      titleInput.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+      titleInput.blur();
+      await sleep(450);
+      if (hasShortTitleValidationError(getRoot())) {
+        const pure = [...safeShortTitle.replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, "")].slice(0, 16).join("");
+        if ([...pure].length >= 6) {
+          setNativeValue(titleInput, pure);
+          titleInput.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+          titleInput.blur();
+          await sleep(350);
+        }
+        if ([...pure].length < 6 || hasShortTitleValidationError(getRoot())) {
+          setNativeValue(titleInput, "");
+          titleInput.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+          titleInput.blur();
+          await sleep(300);
+        }
+      }
     }
 
     const descriptionInput = (await waitForElementOptional(

@@ -1157,6 +1157,12 @@
   "ppLintTitle": {
     "message": "标题 $1/$2 字"
   },
+  "ppLintTitleMin": {
+    "message": "短标题至少 $2 字（当前 $1 字），或留空"
+  },
+  "ppLintTitleNoPunct": {
+    "message": "短标题禁止任何标点与特殊符号（仅限中英文、数字和空格）"
+  },
   "ppLintBody": {
     "message": "正文含标签 $1/$2 字"
   },

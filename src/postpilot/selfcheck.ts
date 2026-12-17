@@ -7,7 +7,7 @@ import {
   publicationState,
   publicationUrl,
 } from "../../agent/core/publication.ts";
-import { applyVariant, hasPublishableContent, lint, ruleAdapt } from "./adapt.ts";
+import { applyVariant, hasPublishableContent, lint, ruleAdapt, sanitizeWeixinChannelShortTitle } from "./adapt.ts";
 import { buildUpgradeUrl, fallbackCommercialCatalog } from "./commercial-catalog.ts";
 import {
   FIRST_PARTY_CONSOLE_HOSTS,
@@ -183,5 +183,30 @@ assert.ok(FIRST_PARTY_CONSOLE_HOSTS.includes("console.pulseagent.io"));
 assert.equal(
   FIRST_PARTY_CONSOLE_HOSTS.some((h) => h.includes("paibao.ai")),
   false,
+);
+const wxProfile = getProfile("VIDEO_WEIXINCHANNEL");
+assert.equal(wxProfile.titleMin, 6);
+assert.equal(wxProfile.titleMax, 16);
+assert.equal(wxProfile.titleNoPunctuation, true);
+const wxSanitized1 = sanitizeWeixinChannelShortTitle("净利0.32%！中外企服财报对比");
+assert.match(wxSanitized1, /^[\u4e00-\u9fffA-Za-z0-9 ]+$/);
+assert.ok([...wxSanitized1].length >= 6 && [...wxSanitized1].length <= 16);
+assert.ok(wxSanitized1.includes("百分之0点32"));
+assert.equal(sanitizeWeixinChannelShortTitle("近90%国资LP 创投逻辑变了"), "近百分之90国资LP创投逻辑变了");
+assert.equal(sanitizeWeixinChannelShortTitle("短", { enforceMinLength: true }), "");
+const wxFallback = sanitizeWeixinChannelShortTitle("短", {
+  enforceMinLength: true,
+  fallbackText: "#SaaS 海外甲方习惯为标准化软件付费！",
+});
+assert.match(wxFallback, /^[\u4e00-\u9fffA-Za-z0-9 ]{6,16}$/);
+const wxAdapted = ruleAdapt({ title: "净利0.32%！中外企服财报对比", content: "正文" }, wxProfile);
+assert.match(wxAdapted.title ?? "", /^[\u4e00-\u9fffA-Za-z0-9 ]{6,16}$/);
+assert.equal(
+  lint({ title: "净利0.32% 对比", content: "正文" }, wxProfile).some((i) => i.key === "ppLintTitleNoPunct"),
+  true,
+);
+assert.equal(
+  lint({ title: "太短了", content: "正文" }, wxProfile).some((i) => i.key === "ppLintTitleMin"),
+  true,
 );
 console.log("postpilot selfcheck ok");

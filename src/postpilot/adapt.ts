@@ -9,6 +9,7 @@ export {
   hasPublishableContent,
   lint,
   ruleAdapt,
+  sanitizeWeixinChannelShortTitle,
 } from "../../agent/core/adapt.ts";
 
 // 发布时按平台把版本合并进上游 SyncData.data（只覆盖已定义字段）

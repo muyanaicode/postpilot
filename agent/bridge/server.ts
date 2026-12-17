@@ -11,6 +11,7 @@ import { type IncomingMessage, type ServerResponse, createServer } from "node:ht
 import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { sanitizeWeixinChannelShortTitle } from "../core/adapt.js";
 import { type BiliupPublishInput, executeBiliupPublish } from "../engines/biliup.js";
 import { type CdpStepAction, executeCdpActions } from "../engines/cdp.js";
 import {
@@ -485,12 +486,57 @@ export async function normalizeSyncDataForLocalMedia(
   if (out.variants && typeof out.variants === "object" && !Array.isArray(out.variants)) {
     const nextVariants: Record<string, unknown> = {};
     for (const [plat, val] of Object.entries(out.variants as Record<string, unknown>)) {
-      nextVariants[plat] =
-        val && typeof val === "object" && !Array.isArray(val)
-          ? await normalizeMediaPayloadObject(val as Record<string, unknown>)
-          : val;
+      if (val && typeof val === "object" && !Array.isArray(val)) {
+        const normalizedVariant = await normalizeMediaPayloadObject(val as Record<string, unknown>);
+        if (plat === "VIDEO_WEIXINCHANNEL" && typeof normalizedVariant.title === "string") {
+          const fallbackText =
+            typeof normalizedVariant.content === "string"
+              ? normalizedVariant.content
+              : typeof normalizedVariant.description === "string"
+                ? normalizedVariant.description
+                : "";
+          normalizedVariant.title = sanitizeWeixinChannelShortTitle(normalizedVariant.title, {
+            enforceMinLength: true,
+            fallbackText,
+          });
+        }
+        nextVariants[plat] = normalizedVariant;
+      } else {
+        nextVariants[plat] = val;
+      }
     }
     out.variants = nextVariants;
+  }
+  const platformNames = Array.isArray(out.platforms)
+    ? out.platforms
+        .map((p) =>
+          typeof p === "string" ? p : p && typeof p === "object" ? String((p as { name?: unknown }).name ?? "") : "",
+        )
+        .filter(Boolean)
+    : [];
+  if (
+    platformNames.length === 1 &&
+    platformNames[0] === "VIDEO_WEIXINCHANNEL" &&
+    out.data &&
+    typeof out.data === "object" &&
+    !Array.isArray(out.data)
+  ) {
+    const payload = out.data as Record<string, unknown>;
+    if (typeof payload.title === "string") {
+      const fallbackText =
+        typeof payload.content === "string"
+          ? payload.content
+          : typeof payload.description === "string"
+            ? payload.description
+            : "";
+      out.data = {
+        ...payload,
+        title: sanitizeWeixinChannelShortTitle(payload.title, {
+          enforceMinLength: true,
+          fallbackText,
+        }),
+      };
+    }
   }
   return out;
 }
