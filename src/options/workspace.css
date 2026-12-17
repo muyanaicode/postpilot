@@ -346,7 +346,8 @@
   background: #fdeaea;
   color: #a12626;
 }
-.pp-dot {
+.pp-dot,
+.pp-account-dot {
   display: inline-block;
   width: 7px;
   height: 7px;
@@ -354,10 +355,12 @@
   flex: none;
   background: #c3cbd6;
 }
-.pp-dot-ok {
+.pp-dot-ok,
+.pp-account-dot-ok {
   background: #2f855a;
 }
-.pp-dot-warn {
+.pp-dot-warn,
+.pp-account-dot-warn {
   background: #b7791f;
 }
 .pp-dot-error {

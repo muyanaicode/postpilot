@@ -31,6 +31,18 @@ const AUTONOMOUS_AGENT_PUBLISH_STORAGE = "postpilot.autonomousAgentPublish";
 const DEFAULT_RECIPE_CLOUD_URL = "https://studio.pulseagent.io/v1/dom-recipes";
 const ALARM = "postpilot-local-bridge";
 const CLOUD_RELAY_PAIR_RE = /^pp_pair_[a-f0-9]{48}$/;
+const IS_HEADLESS_BROWSER =
+  typeof globalThis.navigator !== "undefined" && /HeadlessChrome/i.test(globalThis.navigator.userAgent || "");
+
+async function isHeadlessBridgeAllowed(): Promise<boolean> {
+  if (!IS_HEADLESS_BROWSER) return true;
+  if (typeof chrome === "undefined" || !chrome.storage?.local) return false;
+  return new Promise((resolve) => {
+    chrome.storage.local.get("postpilot.allowHeadlessBridge", (items) => {
+      resolve(items?.["postpilot.allowHeadlessBridge"] === true);
+    });
+  });
+}
 
 export type CloudRelayState = {
   connected: boolean;
@@ -952,6 +964,11 @@ function triggerImmediateReconnect(): void {
 async function loop(): Promise<void> {
   let retryDelay = 3000;
   while (true) {
+    if (!(await isHeadlessBridgeAllowed())) {
+      paired = false;
+      await sleepInterruptible(30_000);
+      continue;
+    }
     try {
       const [secret, profileMeta] = await Promise.all([key(), getLocalProfileMeta()]);
       const version = chrome.runtime.getManifest().version || "1.0.1";

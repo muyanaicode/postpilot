@@ -1608,7 +1608,7 @@ export default function Workspace() {
                                   {recipientAcctLabel && (
                                     <>
                                       <span
-                                        className={`pp-dot ${hasLiveAccount ? "pp-dot-ok" : "pp-dot-warn"}`}
+                                        className={`pp-account-dot ${hasLiveAccount ? "pp-account-dot-ok" : "pp-account-dot-warn"}`}
                                         aria-hidden="true"
                                       />
                                       <span className="pp-recipient-account" data-recipient-account={id}>
