@@ -195,19 +195,27 @@ async function installLaunchd() {
   fs.writeFileSync(LAUNCH_AGENT_PATH, plist, "utf8");
   const uid = process.getuid();
   spawnSync("launchctl", ["bootout", `gui/${uid}/${LABEL}`], { stdio: "ignore" });
-  const preHealth = await probeJson(`http://127.0.0.1:${BRIDGE_PORT}/v1/health`, 1200);
-  if (preHealth.online && preHealth.body?.service === "postpilot-local-api" && !preHealth.body?.entrypoints) {
-    const lsof = spawnSync("lsof", ["-ti", `tcp:${BRIDGE_PORT}`, "-sTCP:LISTEN"], { encoding: "utf8" });
+  let killedAny = false;
+  for (const port of [BRIDGE_PORT, A2A_PORT]) {
+    const lsof = spawnSync("lsof", ["-ti", `tcp:${port}`, "-sTCP:LISTEN"], { encoding: "utf8" });
     for (const rawPid of String(lsof.stdout || "").split(/\s+/).filter(Boolean)) {
       const ps = spawnSync("ps", ["-p", rawPid, "-o", "command="], { encoding: "utf8" });
-      if (String(ps.stdout || "").includes("agent/dist/bridge/server.js")) {
+      const cmdLine = String(ps.stdout || "");
+      if (
+        cmdLine.includes("agent/dist/bridge/server.js") ||
+        cmdLine.includes("agent/dist/a2a/server.js") ||
+        cmdLine.includes("scripts/agent-daemon.mjs")
+      ) {
         try {
           process.kill(Number(rawPid), "SIGTERM");
+          killedAny = true;
         } catch {
           // ignore
         }
       }
     }
+  }
+  if (killedAny) {
     await new Promise((r) => setTimeout(r, 400));
   }
   const boot = spawnSync("launchctl", ["bootstrap", `gui/${uid}`, LAUNCH_AGENT_PATH], { encoding: "utf8" });
