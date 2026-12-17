@@ -1,133 +1,163 @@
 import type { AccountInfo } from "~sync/common";
+import {
+  type TabExtractedAccount,
+  probeOpenTabAccountFallback,
+  probeSilentTabAccountFallback,
+} from "./tab-probe-helper";
 
-export async function getRednoteAccountInfo(): Promise<AccountInfo> {
-  // 直接使用fetch API获取小红书页面HTML
-  const response = await fetch("https://www.xiaohongshu.com/explore");
-
-  if (!response.ok) {
-    throw new Error(`HTTP错误，状态码: ${response.status}`);
+function extractRednoteCreatorFromPage(): TabExtractedAccount {
+  const bodyTxt = document.body?.innerText || "";
+  if (/\/login/i.test(location.href) || /短信登录|扫码登录|手机号登录/.test(bodyTxt)) {
+    return { loggedOut: true };
   }
 
-  const htmlText = await response.text();
-
-  // 根据调试输出，更精确地定位__INITIAL_STATE__的格式
-  let initialStateMatch = htmlText.match(/window\.__INITIAL_STATE__=(\{.+?\})(?:<\/script>|;)/s);
-
-  if (!initialStateMatch || !initialStateMatch[1]) {
-    // 尝试不带脚本标签结束的模式
-    initialStateMatch = htmlText.match(/window\.__INITIAL_STATE__=(\{.+?\})(;|\s|<)/s);
-  }
-
-  if (!initialStateMatch || !initialStateMatch[1]) {
-    // 尝试最宽松的模式
-    initialStateMatch = htmlText.match(/window\.__INITIAL_STATE__=(\{.+)/s);
-    if (initialStateMatch?.[1]) {
-      // 如果找到了开始但没有明确的结束，尝试手动寻找JSON的结束位置
-      let jsonStr = initialStateMatch[1];
-      // 尝试找到JSON对象的结束括号
-      let openBraces = 1; // 已经有一个开始的'{'
-      let closingIndex = -1;
-
-      for (let i = 1; i < jsonStr.length; i++) {
-        if (jsonStr[i] === "{") openBraces++;
-        if (jsonStr[i] === "}") openBraces--;
-
-        if (openBraces === 0) {
-          closingIndex = i;
-          break;
-        }
-      }
-
-      if (closingIndex !== -1) {
-        jsonStr = jsonStr.substring(0, closingIndex + 1);
-        initialStateMatch[1] = jsonStr;
-      }
-    }
-  }
-
-  if (!initialStateMatch || !initialStateMatch[1]) {
-    throw new Error("无法找到 __INITIAL_STATE__ 数据");
-  }
-
-  // 尝试在解析前清理JSON字符串
-  let jsonStr = initialStateMatch[1];
-
-  // 尝试处理可能的特殊字符或格式问题
-  // 1. 确保JSON字符串正确开始和结束
-  if (!jsonStr.startsWith("{") || !jsonStr.endsWith("}")) {
-    // 确保以{开始
-    if (!jsonStr.startsWith("{")) {
-      const startIndex = jsonStr.indexOf("{");
-      if (startIndex > 0) {
-        jsonStr = jsonStr.substring(startIndex);
-      }
-    }
-
-    // 确保以}结束
-    if (!jsonStr.endsWith("}")) {
-      const lastBrace = jsonStr.lastIndexOf("}");
-      if (lastBrace > 0) {
-        jsonStr = jsonStr.substring(0, lastBrace + 1);
-      }
-    }
-  }
-
-  // 2. 处理可能的意外字符
-  // 替换控制字符
-  jsonStr = jsonStr.replace(/[\u0000-\u001F\u007F-\u009F]/g, "");
-
-  // 3. 替换JSON中不合法的undefined值为null
-  jsonStr = jsonStr.replace(/:undefined,/g, ":null,");
-  jsonStr = jsonStr.replace(/:undefined}/g, ":null}");
-
-  // 4. 尝试解析JSON
-  let initialState;
-  try {
-    // 尝试直接解析
-    initialState = JSON.parse(jsonStr);
-  } catch {
-    // 尝试更保守的方式，逐步替换可能的问题
-    // 1. 再次尝试替换所有可能的undefined值为null
-    jsonStr = jsonStr.replace(/undefined/g, "null");
-
-    try {
-      initialState = JSON.parse(jsonStr);
-    } catch {
-      // 2. 尝试手动构建最简单的对象
-      initialState = { manuallyParsed: true };
-
-      // 尝试提取一些关键字段
-      try {
-        const userMatch = jsonStr.match(/"user"\s*:\s*(\{.+?\}),\s*"/);
-        if (userMatch?.[1]) {
-          try {
-            const userJson = userMatch[1].replace(/undefined/g, "null");
-            initialState.user = JSON.parse(userJson);
-          } catch {
-            // 提取user字段失败，忽略
-          }
-        }
-      } catch {
-        // 提取关键字段失败，忽略
-      }
-
-      throw new Error("解析 __INITIAL_STATE__ 数据失败，返回部分数据");
-    }
-  }
-
-  if (!initialState.user.loggedIn) {
+  // Only trust creator localStorage after creator navigation actually rendered (avoid stale cache on 401 redirect)
+  if (!/发布笔记|发布视频|内容管理|数据看板/.test(bodyTxt)) {
     return null;
   }
 
-  const result: AccountInfo = {
-    provider: "rednote",
-    accountId: initialState.user.userInfo.user_id,
-    username: initialState.user.userInfo.nickname,
-    description: initialState.user.userInfo.desc,
-    profileUrl: `https://www.xiaohongshu.com/user/profile/${initialState.user.userInfo.user_id}`,
-    avatarUrl: initialState.user.userInfo.images,
-    extraData: initialState,
-  };
+  let accountId = "";
+  let username = "";
+  let avatarUrl: string | undefined;
+  let description: string | undefined;
 
-  return result;
+  for (const storageKey of ["USER_INFO_FOR_BIZ", "USER_INFO"]) {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const userObj =
+        parsed.userInfo && typeof parsed.userInfo === "object" ? (parsed.userInfo as Record<string, unknown>) : parsed;
+      const nameCandidate = String(userObj.userName || userObj.nickname || userObj.name || "").trim();
+      const idCandidate = String(userObj.userId || userObj.user_id || userObj.redId || userObj.id || "").trim();
+      if (nameCandidate) {
+        username = nameCandidate;
+        accountId = idCandidate || nameCandidate;
+        avatarUrl =
+          typeof userObj.userAvatar === "string"
+            ? userObj.userAvatar
+            : typeof userObj.avatar === "string"
+              ? userObj.avatar
+              : typeof userObj.images === "string"
+                ? userObj.images
+                : undefined;
+        description =
+          typeof userObj.userDesc === "string"
+            ? userObj.userDesc
+            : typeof userObj.desc === "string"
+              ? userObj.desc
+              : undefined;
+        break;
+      }
+    } catch {
+      // Ignore malformed storage entry
+    }
+  }
+
+  if (!username) {
+    const domName =
+      document.querySelector("[class*='user-name']")?.textContent?.trim() ||
+      document.querySelector("[class*='account-name']")?.textContent?.trim() ||
+      document.querySelector(".name-box")?.textContent?.trim() ||
+      "";
+    if (domName && !/登录|注册/.test(domName)) {
+      username = domName;
+      accountId = domName;
+    }
+  }
+
+  if (!username || !accountId) return null;
+  return {
+    accountId,
+    username,
+    avatarUrl,
+    description,
+    profileUrl:
+      accountId && accountId !== username
+        ? `https://www.xiaohongshu.com/user/profile/${encodeURIComponent(accountId)}`
+        : "https://creator.xiaohongshu.com/new/home",
+  };
+}
+
+export async function getRednoteAccountInfo(): Promise<AccountInfo | null> {
+  // Step 1: Creator Center Galaxy user info API (fast 0-tab check; 401/403 short-circuits cleanly)
+  try {
+    const res = await fetch("https://creator.xiaohongshu.com/api/galaxy/user/info", {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (res.status === 401 || res.status === 403) {
+      return null;
+    }
+    if (res.ok) {
+      const json = (await res.json().catch(() => null)) as {
+        code?: number;
+        success?: boolean;
+        msg?: string;
+        message?: string;
+        data?: Record<string, unknown>;
+        result?: { code?: number; data?: Record<string, unknown> };
+      } | null;
+      if (
+        json?.code === 401 ||
+        json?.code === -100 ||
+        json?.result?.code === 401 ||
+        (json?.success === false && /登录|login|401|未授权/i.test(String(json?.msg || json?.message || "")))
+      ) {
+        return null;
+      }
+      const u = json?.data || json?.result?.data;
+      if (u && typeof u === "object") {
+        const username = String(u.userName || u.nickname || u.name || "").trim();
+        const rawUserId = String(u.userId || u.user_id || "").trim();
+        const accountId = String(rawUserId || u.redId || u.id || username).trim();
+        if (username && accountId) {
+          return {
+            provider: "rednote",
+            accountId,
+            username,
+            avatarUrl:
+              typeof u.userAvatar === "string"
+                ? u.userAvatar
+                : typeof u.avatar === "string"
+                  ? u.avatar
+                  : typeof u.images === "string"
+                    ? u.images
+                    : undefined,
+            description: typeof u.userDesc === "string" ? u.userDesc : typeof u.desc === "string" ? u.desc : undefined,
+            profileUrl: rawUserId
+              ? `https://www.xiaohongshu.com/user/profile/${encodeURIComponent(rawUserId)}`
+              : "https://creator.xiaohongshu.com/new/home",
+            extraData: { redId: u.redId, userId: rawUserId || accountId },
+          };
+        }
+      }
+    }
+  } catch {
+    // Fall through to tab probe fallbacks
+  }
+
+  // Step 2: Existing open RedNote Creator tab
+  const fromOpenTab = await probeOpenTabAccountFallback(
+    ["https://creator.xiaohongshu.com/*"],
+    extractRednoteCreatorFromPage,
+  );
+  if (fromOpenTab) return { ...fromOpenTab, provider: "rednote" };
+
+  // Step 3: Silent unfocused background tab probe on creator.xiaohongshu.com/new/home
+  const fromSilentTab = await probeSilentTabAccountFallback(
+    "https://creator.xiaohongshu.com/new/home",
+    extractRednoteCreatorFromPage,
+    {
+      initialDelayMs: 1200,
+      maxAttempts: 5,
+      intervalMs: 500,
+      timeoutMs: 9_500,
+    },
+  );
+  if (fromSilentTab) return { ...fromSilentTab, provider: "rednote" };
+
+  return null;
 }

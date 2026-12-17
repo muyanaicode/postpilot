@@ -235,6 +235,7 @@ let lastError = "";
 let activeAbort: AbortController | null = null;
 let wakeSleep: (() => void) | null = null;
 let lastCloudRelaySyncAt = 0;
+let lastCoreAccountProbeAt = 0;
 let relayKeyPromise: Promise<string> | null = null;
 
 function isTrustedExtensionSender(sender: chrome.runtime.MessageSender): boolean {
@@ -689,6 +690,7 @@ export async function syncLocalAccountsToBridge(options?: {
   let unconfirmedKeys: string[] = [];
   if (options?.probeCore) {
     const res = await refreshCoreAccountInfos().catch(() => ({ accounts: {}, errors: {}, unconfirmed: [] }));
+    lastCoreAccountProbeAt = Date.now();
     unconfirmedKeys = res.unconfirmed;
   }
   const allLocal = await getAllAccountInfo().catch(() => ({}));
@@ -816,6 +818,10 @@ async function execute(command: BridgeCommand): Promise<unknown> {
     case "capabilities":
       return AUTO_PUBLISH_CAPABILITIES;
     case "accounts": {
+      if (!IS_HEADLESS_BROWSER && Date.now() - lastCoreAccountProbeAt > 45_000) {
+        await refreshCoreAccountInfos().catch(() => undefined);
+        lastCoreAccountProbeAt = Date.now();
+      }
       const accounts = await getAllAccountInfo();
       return Object.fromEntries(
         Object.entries(accounts).map(([key, account]) => [
@@ -999,6 +1005,11 @@ async function loop(): Promise<void> {
       lastError = "";
       if (!wasPaired) {
         void syncLocalAccountsToBridge({ probeCore: false }).catch(() => undefined);
+        if (!IS_HEADLESS_BROWSER) {
+          setTimeout(() => {
+            void syncLocalAccountsToBridge({ probeCore: true }).catch(() => undefined);
+          }, 1500);
+        }
       }
 
       const controller = new AbortController();

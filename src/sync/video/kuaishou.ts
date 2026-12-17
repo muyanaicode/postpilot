@@ -73,9 +73,10 @@ export async function VideoKuaishou(data: SyncData) {
   }
 
   function isLoginRequired(): boolean {
-    if (/passport\.kuaishou|\/login|cp\.kuaishou\.com\/profile(?:[/?#]|$)/i.test(location.href)) return true;
+    if (/passport\.kuaishou|\/login/i.test(location.href)) return true;
     const hasFile = Boolean(document.querySelector('input[type="file"]'));
-    return !hasFile && /立即登录|扫码登录|登录快手/.test(document.body?.innerText || "");
+    const hasCreatorNav = /发布作品|作品管理/.test(document.body?.innerText || "");
+    return !hasFile && !hasCreatorNav && /立即登录|扫码登录|登录快手/.test(document.body?.innerText || "");
   }
 
   function waitForElement(selector: string, timeout = 15000): Promise<Element> {
@@ -241,6 +242,16 @@ export async function VideoKuaishou(data: SyncData) {
     await sleep(1000);
     if (isLoginRequired()) {
       return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
+    }
+
+    if (!document.querySelector('input[type="file"]') && /\/profile(?:[/?#]|$)/i.test(location.pathname)) {
+      const publishNav = Array.from(document.querySelectorAll<HTMLElement>("a, button, div, span")).find(
+        (el) => el.children.length === 0 && el.textContent?.trim() === "发布作品",
+      );
+      if (publishNav) {
+        publishNav.click();
+        await sleep(1800);
+      }
     }
 
     if (!(await uploadVideo())) {

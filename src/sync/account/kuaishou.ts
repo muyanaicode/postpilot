@@ -1,99 +1,83 @@
 import type { AccountInfo } from "~sync/common";
-import { probeOpenTabAccountFallback } from "./tab-probe-helper";
+import {
+  type TabExtractedAccount,
+  probeOpenTabAccountFallback,
+  probeSilentTabAccountFallback,
+} from "./tab-probe-helper";
+
+function extractKuaishouFromPage(): TabExtractedAccount {
+  if (/passport\.kuaishou|\/login/i.test(location.href)) {
+    return { loggedOut: true };
+  }
+  const nameEl =
+    document.querySelector(".user-info-name") ||
+    document.querySelector(".header-info-card .user-name") ||
+    document.querySelector("span.user__name") ||
+    document.querySelector("[class*='user-info-name']") ||
+    document.querySelector("[class*='user-name']") ||
+    document.querySelector("[class*='userName']") ||
+    document.querySelector(".header-user-name");
+  const avatarImg = document.querySelector<HTMLImageElement>("img.user-image, img[class*='avatar'], .header-user img");
+  const rawName = nameEl?.textContent?.trim() || avatarImg?.getAttribute("alt")?.trim() || "";
+  const username = rawName.trim();
+
+  if (!username || /^(?:登录|立即登录|扫码登录|注册)$/.test(username)) {
+    const bodyTxt = document.body?.innerText || "";
+    if (/立即登录|扫码登录|手机号登录/.test(bodyTxt) && !/发布作品|作品管理/.test(bodyTxt)) {
+      return { loggedOut: true };
+    }
+    return null;
+  }
+
+  const rawIdText =
+    document.querySelector(".user-info-id, [class*='user-id'], [class*='kwaiId']")?.textContent?.trim() || "";
+  const cleanedId = rawIdText
+    .replace(/^.*?(?:快手号|ID)[：:\s]*/i, "")
+    .split(/\s+/)[0]
+    ?.trim();
+  const accountId = cleanedId && cleanedId.length <= 40 ? cleanedId : username;
+
+  return {
+    accountId,
+    username,
+    avatarUrl: avatarImg?.src || undefined,
+    profileUrl: "https://cp.kuaishou.com/profile",
+  };
+}
 
 export async function getKuaishouAccountInfo(): Promise<AccountInfo | null> {
-  // Primary: Kuaishou Creator Center current user endpoint
+  // Step 1: Instant probe if a Kuaishou Creator tab is already open
+  const fromOpenTab = await probeOpenTabAccountFallback(["https://cp.kuaishou.com/*"], extractKuaishouFromPage);
+  if (fromOpenTab) return { ...fromOpenTab, provider: "kuaishou" };
+
+  // Step 2: Fast logged-out short-circuit (0 tabs if redirected to passport/login)
   try {
-    const response = await fetch("https://cp.kuaishou.com/rest/cp/creator/user/currUser", {
-      method: "POST",
+    const res = await fetch("https://cp.kuaishou.com/profile", {
+      method: "GET",
       credentials: "include",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
-      body: "{}",
-      signal: AbortSignal.timeout(10_000),
+      redirect: "follow",
+      headers: { Accept: "text/html" },
+      signal: AbortSignal.timeout(8_000),
     });
-    if (response.ok) {
-      const json = (await response.json().catch(() => null)) as {
-        result?: number;
-        data?: {
-          userId?: string | number;
-          userName?: string;
-          userAvatar?: string;
-          fansCount?: number;
-        };
-      } | null;
-      const user = json?.data;
-      if (json?.result === 1 && user?.userName) {
-        const uid = String(user.userId || user.userName);
-        return {
-          provider: "kuaishou",
-          accountId: uid,
-          username: String(user.userName).trim(),
-          avatarUrl: user.userAvatar || undefined,
-          profileUrl: `https://www.kuaishou.com/profile/${uid}`,
-          followerCount: typeof user.fansCount === "number" ? user.fansCount : undefined,
-          extraData: { userId: uid },
-        };
-      }
+    if (/passport\.kuaishou|\/login/i.test(res.url)) {
+      return null;
     }
   } catch {
-    // Fall through to GraphQL fallback
+    // Fall through to silent tab probe
   }
 
-  // Fallback: Kuaishou web GraphQL userInfoQuery
-  try {
-    const gqlRes = await fetch("https://www.kuaishou.com/graphql", {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        operationName: "userInfoQuery",
-        variables: {},
-        query: "query userInfoQuery { visionOwnerInfo { id name avatar } }",
-      }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (gqlRes.ok) {
-      const gql = (await gqlRes.json().catch(() => null)) as {
-        data?: { visionOwnerInfo?: { id?: string; name?: string; avatar?: string } };
-      } | null;
-      const owner = gql?.data?.visionOwnerInfo;
-      if (owner?.id && owner?.name) {
-        return {
-          provider: "kuaishou",
-          accountId: String(owner.id),
-          username: String(owner.name).trim(),
-          avatarUrl: owner.avatar || undefined,
-          profileUrl: `https://www.kuaishou.com/profile/${owner.id}`,
-          extraData: { id: owner.id },
-        };
-      }
-    }
-  } catch {
-    // Fall through to open-tab fallback
-  }
+  // Step 3: Silent unfocused background tab probe on cp.kuaishou.com/profile
+  const fromSilentTab = await probeSilentTabAccountFallback(
+    "https://cp.kuaishou.com/profile",
+    extractKuaishouFromPage,
+    {
+      initialDelayMs: 600,
+      maxAttempts: 7,
+      intervalMs: 450,
+      timeoutMs: 9_500,
+    },
+  );
+  if (fromSilentTab) return { ...fromSilentTab, provider: "kuaishou" };
 
-  const fromTab = await probeOpenTabAccountFallback(["https://cp.kuaishou.com/*"], () => {
-    if (/\/login|passport\.kuaishou/i.test(location.href)) return null;
-    const nameEl =
-      document.querySelector("[class*='user-name']") ||
-      document.querySelector("[class*='userName']") ||
-      document.querySelector(".header-user-name");
-    const avatarEl = document.querySelector<HTMLImageElement>("img[class*='avatar'], .header-user img");
-    const username = nameEl?.textContent?.trim() || "";
-    if (!username || /登录|注册/.test(username)) return null;
-    return {
-      accountId: username,
-      username,
-      avatarUrl: avatarEl?.src || undefined,
-      profileUrl: "https://cp.kuaishou.com/profile",
-    };
-  });
-  if (fromTab) return { ...fromTab, provider: "kuaishou" };
   return null;
 }
