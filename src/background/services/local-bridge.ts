@@ -986,6 +986,7 @@ async function loop(): Promise<void> {
           extensionId: chrome.runtime.id,
           profileId: profileMeta.profileId,
           profileLabel: profileMeta.profileLabel,
+          userAgent: typeof globalThis.navigator !== "undefined" ? globalThis.navigator.userAgent : "",
           version,
           engineCapabilities: [
             "dom-adapter-100+",

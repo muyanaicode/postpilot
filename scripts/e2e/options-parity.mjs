@@ -1332,6 +1332,96 @@ async function main() {
       JSON.stringify(channelMulti),
     );
 
+    // ---- UX Overhaul Verification (Checks #84-#87): pinned rail, channel dedup, filter reset, 4-viewport responsive ----
+    const channelDedup = await pp.evaluate(`(() => {
+      const cards = [...document.querySelectorAll('.pp-catalog-grid .pp-channel:not(.pp-directory-entry)')];
+      const titles = cards.map((el) => (el.getAttribute('data-platform-title') || '').trim().toLowerCase()).filter(Boolean);
+      const uniqueTitles = new Set(titles);
+      const biliCard = document.querySelector('[data-platform-card="DYNAMIC_BILIBILI"]');
+      const biliFormats = (biliCard?.querySelector('[data-platform-formats]')?.getAttribute('data-platform-formats') || '')
+        .split(',')
+        .filter(Boolean);
+      const crumbText = document.querySelector('.pp-crumb')?.textContent?.trim() ?? '';
+      return {
+        cardCount: cards.length,
+        uniqueCount: uniqueTitles.size,
+        duplicates: titles.length - uniqueTitles.size,
+        biliFormats,
+        crumbHasUntitled: /无标题|untitled/i.test(crumbText),
+      };
+    })()`);
+    check(
+      "Channels matrix deduplicates platforms when showing all formats and displays format capability badges",
+      channelDedup.cardCount > 0 &&
+        channelDedup.duplicates === 0 &&
+        channelDedup.biliFormats.length >= 2 &&
+        !channelDedup.crumbHasUntitled,
+      JSON.stringify(channelDedup),
+    );
+
+    await setValue('.pp-dialog-tools input[type="search"]', "__no_such_channel_xyz__");
+    await pp.waitFor(`document.querySelector('[data-action="clear-channel-filters"]') !== null`, 5_000);
+    await pp.evaluate(`document.querySelector('[data-action="clear-channel-filters"]').click()`);
+    await pp.waitFor(`document.querySelectorAll('.pp-catalog-grid .pp-channel:not(.pp-directory-entry)').length > 10`, 5_000);
+    const filterResetOk = await pp.evaluate(
+      `document.querySelector('.pp-dialog-tools input[type="search"]').value === "" && document.querySelectorAll('.pp-catalog-grid .pp-channel:not(.pp-directory-entry)').length > 10`,
+    );
+    check("Channels empty filtered state provides 1-click filter reset recovery", filterResetOk);
+
+    // Pinned left rail stays fixed at top=0 while right workspace scrolls vertically
+    await pp.evaluate(`document.querySelector('button[data-nav="agents"]').click()`);
+    await pp.waitFor(`document.querySelector('[data-view="agents"]') !== null`, 5_000);
+    await pp.evaluate(`window.scrollTo(0, 600)`);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const pinnedRail = await pp.evaluate(`(() => {
+      const rail = document.querySelector('.pp-rail');
+      const style = rail ? getComputedStyle(rail) : null;
+      const rect = rail ? rail.getBoundingClientRect() : null;
+      return {
+        position: style?.position ?? "",
+        scrollY: window.scrollY,
+        railTop: rect ? Math.round(rect.top) : -999,
+      };
+    })()`);
+    check(
+      "Left navigation rail stays sticky at top=0 while scrolling the right workspace",
+      pinnedRail.position === "sticky" && pinnedRail.scrollY > 100 && Math.abs(pinnedRail.railTop) <= 2,
+      JSON.stringify(pinnedRail),
+    );
+
+    // Four-viewport zero horizontal overflow sweep across primary views
+    const viewports = [
+      { width: 1440, height: 900 },
+      { width: 1280, height: 800 },
+      { width: 768, height: 1024 },
+      { width: 375, height: 812 },
+    ];
+    const overflowViolations = [];
+    for (const vp of viewports) {
+      await cdp.send(
+        "Emulation.setDeviceMetricsOverride",
+        { width: vp.width, height: vp.height, deviceScaleFactor: 1, mobile: vp.width <= 480 },
+        pp.sessionId,
+      );
+      for (const navId of ["agents", "channels", "workbench", "settings"]) {
+        await pp.evaluate(`document.querySelector('button[data-nav="${navId}"]').click()`);
+        await new Promise((resolve) => setTimeout(resolve, 220));
+        const metrics = await pp.evaluate(`({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        })`);
+        if (metrics.scrollWidth > metrics.innerWidth + 1) {
+          overflowViolations.push(`${vp.width}x${vp.height}:${navId}(${metrics.scrollWidth}>${metrics.innerWidth})`);
+        }
+      }
+    }
+    await cdp.send("Emulation.clearDeviceMetricsOverride", {}, pp.sessionId);
+    check(
+      "Four viewports (1440/1280/768/375) keep zero horizontal overflow across agents, channels, workbench, and settings",
+      overflowViolations.length === 0,
+      overflowViolations.join(", ") || "0 overflows",
+    );
+
   } finally {
     cdp.close();
     child.kill("SIGKILL");

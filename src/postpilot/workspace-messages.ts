@@ -1005,4 +1005,36 @@ export const workspaceMessages: Record<string, { zh_CN: string; en: string }> = 
     zh_CN: "请先设置竖版和横版两张主封面。",
     en: "Set both portrait and landscape master covers first.",
   },
+  wsRefreshingAccounts: {
+    zh_CN: "正在检测各平台登录态…",
+    en: "Checking platform sign-in sessions…",
+  },
+  wsAccountsRefreshed: {
+    zh_CN: "已刷新登录态：当前已连接 $1 个平台 / $2 个账号。",
+    en: "Sessions refreshed: $1 connected platform(s) / $2 account(s).",
+  },
+  wsConnectedBadge: {
+    zh_CN: "已连接 $1 平台 · $2 账号",
+    en: "$1 platforms · $2 accounts",
+  },
+  wsClearFilters: {
+    zh_CN: "重置筛选条件",
+    en: "Reset filters",
+  },
+  wsNoDraftMatches: {
+    zh_CN: "没有匹配当前搜索词的草稿。",
+    en: "No drafts match your search.",
+  },
+  wsClearDraftSearch: {
+    zh_CN: "清空搜索词",
+    en: "Clear search",
+  },
+  wsCatalogDedupSummary: {
+    zh_CN: "共 $1 个独立平台（覆盖 $2 个形式入口）· $3 个仅目录入口；同平台已自动合并展示。",
+    en: "$1 unique platforms ($2 format entries) · $3 directory-only entries; duplicate formats merged.",
+  },
+  wsChannelsSubtitle: {
+    zh_CN: "按平台合并展示支持的内容形式与已连接账号；切换内容形式可查看对应发布入口。",
+    en: "Grouped by platform with supported formats and connected accounts; filter by format to inspect individual publishing entries.",
+  },
 };

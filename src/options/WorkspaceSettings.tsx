@@ -319,6 +319,7 @@ export default function WorkspaceSettings({
           <input
             type="checkbox"
             data-field="fresh-start"
+            aria-label={t("wsFreshStart")}
             checked={freshStart}
             onChange={(event) => {
               setFreshStart(event.target.checked);
@@ -394,6 +395,7 @@ export default function WorkspaceSettings({
           <input
             data-field="backup-include-media"
             type="checkbox"
+            aria-label={t("wsBackupIncludeMedia")}
             checked={backupIncludeMedia}
             onChange={(event) => setBackupIncludeMedia(event.target.checked)}
           />
@@ -414,6 +416,7 @@ export default function WorkspaceSettings({
           <input
             ref={backupFile}
             data-field="backup-file"
+            aria-label={t("wsBackupImport")}
             className="sr-only"
             type="file"
             accept=".postpilot,application/json"
@@ -556,6 +559,7 @@ export default function WorkspaceSettings({
                 <input
                   type="checkbox"
                   data-field="image-gif-mask"
+                  aria-label={t("wsImageGifMask")}
                   checked={Boolean(imageConfig.trace?.gifMask)}
                   onChange={(event) =>
                     patchImage({ trace: { ...(imageConfig.trace ?? {}), gifMask: event.target.checked } })

@@ -88,6 +88,7 @@ interface PersistedRegistryState {
       profileId: string;
       profileLabel: string;
       isDefault?: boolean;
+      bridgeKeyTag?: string;
       userDataDir?: string;
       createdAt: number;
       lastSeenAt: number;
@@ -353,18 +354,124 @@ export class ConnectedAccountsRegistry {
     await chmod(file, 0o600).catch(() => undefined);
   }
 
-  async registerProfilePresence(profileId: string, profileLabel?: string, isDefault = false): Promise<void> {
+  async resolveBrowserProfileSlot(input: {
+    requestedProfileId?: string;
+    requestedProfileLabel?: string;
+    bridgeKeyTag: string;
+    userAgent?: string;
+  }): Promise<{ profileId: string; profileLabel: string; isDefault: boolean }> {
+    await this.load();
+    const reqId = sanitizeProfileId(input.requestedProfileId || "profile-default");
+    const tag = String(input.bridgeKeyTag || "").trim();
+    const now = Date.now();
+
+    if (reqId !== "profile-default") {
+      const existing = this.state.profiles[reqId];
+      const label = input.requestedProfileLabel?.trim() || existing?.profileLabel || reqId;
+      if (tag && existing && existing.bridgeKeyTag !== tag) {
+        this.state.profiles[reqId] = { ...existing, bridgeKeyTag: tag, lastSeenAt: now };
+        await this.save();
+      }
+      return { profileId: reqId, profileLabel: label, isDefault: Boolean(existing?.isDefault) };
+    }
+
+    // 1) Reuse durable slot already bound to this browser instance's bridge key tag
+    if (tag) {
+      for (const meta of Object.values(this.state.profiles)) {
+        if (meta.bridgeKeyTag === tag) {
+          return {
+            profileId: meta.profileId,
+            profileLabel: meta.profileLabel,
+            isDefault: Boolean(meta.isDefault),
+          };
+        }
+      }
+    }
+
+    // 2) First browser claims profile-default if unclaimed or legacy (no bridgeKeyTag yet)
+    const defaultMeta = this.state.profiles["profile-default"];
+    if (!defaultMeta || !defaultMeta.bridgeKeyTag) {
+      const label = input.requestedProfileLabel?.trim() || defaultMeta?.profileLabel || "默认空间";
+      this.state.profiles["profile-default"] = {
+        profileId: "profile-default",
+        profileLabel: label,
+        isDefault: true,
+        bridgeKeyTag: tag || undefined,
+        userDataDir: defaultMeta?.userDataDir,
+        createdAt: defaultMeta?.createdAt ?? now,
+        lastSeenAt: now,
+      };
+      await this.save();
+      return { profileId: "profile-default", profileLabel: label, isDefault: true };
+    }
+
+    // 3) Second+ concurrent browser (e.g., Chrome + ego lite) gets its own durable isolated slot
+    const slotId = sanitizeProfileId(`browser-${tag.slice(0, 8) || randomBytes(4).toString("hex")}`);
+    const existingSlot = this.state.profiles[slotId];
+    const nextNumber = Math.max(2, Object.keys(this.state.profiles).length + 1);
+    const ua = String(input.userAgent || "");
+    const inferredLabel = /ego/i.test(ua) ? "ego 浏览器空间" : `浏览器空间 ${nextNumber}`;
+    const label = existingSlot?.profileLabel || inferredLabel;
+    this.state.profiles[slotId] = {
+      profileId: slotId,
+      profileLabel: label,
+      isDefault: false,
+      bridgeKeyTag: tag || existingSlot?.bridgeKeyTag,
+      userDataDir: existingSlot?.userDataDir,
+      createdAt: existingSlot?.createdAt ?? now,
+      lastSeenAt: now,
+    };
+    await this.save();
+    return { profileId: slotId, profileLabel: label, isDefault: false };
+  }
+
+  async resolvePreferredProfileForPlatform(
+    platformName: string,
+    onlineProfileIds: readonly string[],
+  ): Promise<string | undefined> {
+    await this.load();
+    if (!onlineProfileIds.length) return undefined;
+    const key = normalizeAccountKey(platformName);
+    if (!key) return undefined;
+    const onlineSet = new Set(onlineProfileIds.map((pid) => sanitizeProfileId(pid)));
+    const candidates = this.state.accounts
+      .filter(
+        (acct) =>
+          acct.source === "browser_profile" &&
+          acct.accountKey === key &&
+          acct.state === "connected" &&
+          onlineSet.has(sanitizeProfileId(acct.profileId)),
+      )
+      .sort((a, b) => {
+        if (a.isDefaultForPlatform !== b.isDefaultForPlatform) return a.isDefaultForPlatform ? -1 : 1;
+        return b.lastVerifiedAt - a.lastVerifiedAt;
+      });
+    return candidates[0] ? sanitizeProfileId(candidates[0].profileId) : undefined;
+  }
+
+  async registerProfilePresence(
+    profileId: string,
+    profileLabel?: string,
+    isDefault = false,
+    bridgeKeyTag?: string,
+  ): Promise<void> {
     await this.load();
     const pid = sanitizeProfileId(profileId);
     const now = Date.now();
     const existing = this.state.profiles[pid];
     const resolvedLabel =
       profileLabel?.trim() || existing?.profileLabel || (pid === "profile-default" ? "默认空间" : pid);
-    const changed = !existing || existing.profileLabel !== resolvedLabel || (isDefault && !existing.isDefault);
+    const resolvedTag = bridgeKeyTag?.trim() || existing?.bridgeKeyTag;
+    const changed =
+      !existing ||
+      existing.profileLabel !== resolvedLabel ||
+      (isDefault && !existing.isDefault) ||
+      existing.bridgeKeyTag !== resolvedTag;
     this.state.profiles[pid] = {
       profileId: pid,
       profileLabel: resolvedLabel,
       isDefault: existing?.isDefault || isDefault || pid === "profile-default",
+      bridgeKeyTag: resolvedTag,
       userDataDir: existing?.userDataDir,
       createdAt: existing?.createdAt ?? now,
       lastSeenAt: now,
@@ -391,6 +498,7 @@ export class ConnectedAccountsRegistry {
       profileId: pid,
       profileLabel,
       isDefault: existingProfile?.isDefault || pid === "profile-default",
+      bridgeKeyTag: existingProfile?.bridgeKeyTag,
       userDataDir: existingProfile?.userDataDir,
       createdAt: existingProfile?.createdAt ?? now,
       lastSeenAt: now,
@@ -409,14 +517,16 @@ export class ConnectedAccountsRegistry {
       const id = `${accountKey}:${pid}:${providerAccountId}`;
       seenIdsForProfile.add(id);
 
-      // Replace any previous account bound to the exact same (accountKey, profileId) if the user switched account in that slot
+      // Replace any previous account bound to the exact same (accountKey, profileId) if the user switched account in that slot,
+      // and self-heal stale needs_reauth duplicates of the exact same providerAccountId left behind after cross-browser slot split
       this.state.accounts = this.state.accounts.filter(
         (existing) =>
           !(
             existing.source === "browser_profile" &&
-            existing.profileId === pid &&
             existing.accountKey === accountKey &&
-            existing.id !== id
+            existing.id !== id &&
+            (existing.profileId === pid ||
+              (existing.providerAccountId === providerAccountId && existing.state === "needs_reauth"))
           ),
       );
 
@@ -449,14 +559,31 @@ export class ConnectedAccountsRegistry {
       }
     }
 
-    // Mark previously connected accounts in this exact profile as needs_reauth when explicitly unconfirmed
+    // Mark previously connected accounts in this exact profile as needs_reauth when explicitly unconfirmed,
+    // and prune migrated duplicate ghosts when another profile already holds the same account connected
+    const staleDuplicateIds = new Set<string>();
     for (const account of this.state.accounts) {
       if (account.source !== "browser_profile" || account.profileId !== pid) continue;
       account.profileLabel = profileLabel;
       if (seenIdsForProfile.has(account.id)) continue;
       if (unconfirmed.has(account.accountKey)) {
-        account.state = "needs_reauth";
+        const connectedElsewhere = this.state.accounts.some(
+          (other) =>
+            other.source === "browser_profile" &&
+            other.profileId !== pid &&
+            other.accountKey === account.accountKey &&
+            other.providerAccountId === account.providerAccountId &&
+            other.state === "connected",
+        );
+        if (connectedElsewhere) {
+          staleDuplicateIds.add(account.id);
+        } else {
+          account.state = "needs_reauth";
+        }
       }
+    }
+    if (staleDuplicateIds.size > 0) {
+      this.state.accounts = this.state.accounts.filter((a) => !staleDuplicateIds.has(a.id));
     }
 
     await this.save();

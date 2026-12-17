@@ -4,7 +4,7 @@
 // the HTTP endpoints. Supports simultaneous pairing of multiple extensions (keyed by extensionId,
 // preferring highest semver v1.0 > v0.3.0 unless targetExtensionId is specified),
 // Ed25519 signed DOM Recipe hot-sync, and Node CDP/biliup Dual-Engine execution.
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { chmod, mkdir, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
@@ -122,16 +122,30 @@ const mediaTokens = new Map<string, MediaTokenEntry>();
 let schedulerTimer: ReturnType<typeof setInterval> | null = null;
 const accountsRegistry = new ConnectedAccountsRegistry();
 
+function bridgeKeyTag(key: string): string {
+  return createHash("sha256").update(key).digest("hex").slice(0, 12);
+}
+
 async function ensureProfileSessionOnline(profileId?: string, platform?: string): Promise<ExtensionSession | null> {
   const pid = profileId ? sanitizeProfileId(profileId) : undefined;
-  const pick = () => {
+  const pick = async (): Promise<ExtensionSession | null> => {
     const live = activeSessions().filter((s) => s.engineCapabilities.includes("media-chunk-v1"));
     if (pid) {
       return live.find((s) => s.profileId === pid) ?? null;
     }
+    if (platform && live.length > 1) {
+      const preferred = await accountsRegistry.resolvePreferredProfileForPlatform(
+        platform,
+        live.map((s) => s.profileId),
+      );
+      if (preferred) {
+        const matched = live.find((s) => s.profileId === preferred);
+        if (matched) return matched;
+      }
+    }
     return live.find((s) => s.profileId === "profile-default") ?? live[0] ?? null;
   };
-  const immediate = pick();
+  const immediate = await pick();
   if (immediate || !pid || pid === "profile-default") return immediate;
 
   // Attempt to wake an isolated standby account profile container in the background
@@ -149,7 +163,7 @@ async function ensureProfileSessionOnline(profileId?: string, platform?: string)
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 600));
-    const awake = pick();
+    const awake = await pick();
     if (awake) return awake;
   }
   return null;
@@ -882,28 +896,45 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     const extId =
       typeof body.extensionId === "string" && body.extensionId ? body.extensionId : `ext-${body.key.slice(0, 8)}`;
-    const profileId = sanitizeProfileId(
-      typeof body.profileId === "string" && body.profileId.trim() ? body.profileId : "profile-default",
-    );
-    const profileLabel =
+    const requestedProfileId =
+      typeof body.profileId === "string" && body.profileId.trim() ? body.profileId : "profile-default";
+    const requestedProfileLabel =
       typeof body.profileLabel === "string" && body.profileLabel.trim()
         ? body.profileLabel.trim().slice(0, 48)
-        : profileId === "profile-default"
-          ? "默认空间"
-          : profileId;
+        : undefined;
+    const userAgent = typeof body.userAgent === "string" ? body.userAgent : "";
+    const keyTag = bridgeKeyTag(body.key);
+    const slot = await accountsRegistry.resolveBrowserProfileSlot({
+      requestedProfileId,
+      requestedProfileLabel,
+      bridgeKeyTag: keyTag,
+      userAgent,
+    });
+    const profileId = slot.profileId;
+    const profileLabel = slot.profileLabel;
     const sessionKey = `${extId}::${profileId}`;
     const version = typeof body.version === "string" && body.version ? body.version : "0.3.0";
     const engineCapabilities = Array.isArray(body.engineCapabilities)
       ? body.engineCapabilities.filter((v): v is string => typeof v === "string")
       : ["dom-legacy"];
 
+    const existingByKey = findSessionByKey(body.key);
+    if (existingByKey && existingByKey.sessionKey !== sessionKey) {
+      sessions.delete(existingByKey.sessionKey);
+    }
     const existing = sessions.get(sessionKey);
+    const now = Date.now();
+    const shouldLog =
+      !existing ||
+      existing.key !== body.key ||
+      existing.version !== version ||
+      now - existing.lastContact > HEARTBEAT_TTL_MS;
     if (existing) {
       existing.key = body.key;
       existing.profileLabel = profileLabel;
       existing.version = version;
       existing.engineCapabilities = engineCapabilities;
-      existing.lastContact = Date.now();
+      existing.lastContact = now;
     } else {
       sessions.set(sessionKey, {
         sessionKey,
@@ -913,13 +944,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         profileLabel,
         version,
         engineCapabilities,
-        lastContact: Date.now(),
+        lastContact: now,
         pollWaiter: null,
         queued: [],
       });
     }
-    void accountsRegistry.registerProfilePresence(profileId, profileLabel, profileId === "profile-default");
-    console.log(`[bridge] extension hello ${extId}[${profileId}]@${version}`);
+    void accountsRegistry.registerProfilePresence(profileId, profileLabel, slot.isDefault, keyTag);
+    if (shouldLog) {
+      console.log(`[bridge] extension hello ${extId}[${profileId}]@${version}`);
+    }
     json(res, 200, { ok: true, extensionId: extId, profileId, profileLabel, version });
     return;
   }
@@ -1110,7 +1143,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const unconfirmedKeys = Array.isArray(body.unconfirmedKeys)
       ? body.unconfirmedKeys.filter((k): k is string => typeof k === "string")
       : [];
-    if (typeof body.profileLabel === "string" && body.profileLabel.trim()) {
+    const bodyProfileId =
+      typeof body.profileId === "string" && body.profileId.trim() ? sanitizeProfileId(body.profileId) : "";
+    if (
+      typeof body.profileLabel === "string" &&
+      body.profileLabel.trim() &&
+      (!bodyProfileId || bodyProfileId === session.profileId)
+    ) {
       session.profileLabel = body.profileLabel.trim().slice(0, 48);
     }
     if (Object.keys(probedAccounts).length > 0 || unconfirmedKeys.length > 0) {
@@ -1496,7 +1535,25 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
 
   if (req.method === "POST" && path === "/v1/extension/reload") {
-    json(res, 200, { ok: true, result: await callExtension("reload", {}, 5_000, targetExt) });
+    const live = activeSessions();
+    if (!targetExt && !targetProfile && live.length > 1) {
+      const settled = await Promise.allSettled(
+        live.map((session) => callExtension("reload", {}, 5_000, session.extensionId, session.profileId)),
+      );
+      json(res, 200, {
+        ok: true,
+        result: {
+          reloading: true,
+          sessions: live.map((session, idx) => ({
+            extensionId: session.extensionId,
+            profileId: session.profileId,
+            ok: settled[idx]?.status === "fulfilled",
+          })),
+        },
+      });
+      return;
+    }
+    json(res, 200, { ok: true, result: await callExtension("reload", {}, 5_000, targetExt, targetProfile) });
     return;
   }
 
@@ -1633,8 +1690,18 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     const normalizedData = await normalizeSyncDataForLocalMedia(data as Record<string, unknown>);
     const extOverride = typeof body.extensionId === "string" ? body.extensionId : targetExt;
-    const profileOverride =
+    let profileOverride =
       typeof body.profileId === "string" && body.profileId.trim() ? body.profileId.trim() : targetProfile;
+    if (!profileOverride) {
+      const targetPlatforms = Array.isArray(normalizedData.platforms)
+        ? (normalizedData.platforms as Array<{ name?: unknown }>)
+        : [];
+      const firstPlatform = typeof targetPlatforms[0]?.name === "string" ? targetPlatforms[0].name : "";
+      if (firstPlatform) {
+        const liveProfileIds = activeSessions().map((s) => s.profileId);
+        profileOverride = await accountsRegistry.resolvePreferredProfileForPlatform(firstPlatform, liveProfileIds);
+      }
+    }
     if (profileOverride) {
       await ensureProfileSessionOnline(profileOverride);
     }

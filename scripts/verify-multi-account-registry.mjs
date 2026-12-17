@@ -155,7 +155,68 @@ try {
   assert.equal(afterDel.accounts?.length, 1);
   assert.equal(afterDel.accounts?.[0]?.label, "派宝出海订阅号");
 
-  console.log("PASS verify-multi-account-registry (5/5 multi-account scenarios verified in isolated POSTPILOT_HOME)");
+  // 6) Concurrent multi-browser session isolation (Chrome + ego lite) & platform-aware smart routing
+  const slotA = await registry.resolveBrowserProfileSlot({
+    requestedProfileId: "profile-default",
+    requestedProfileLabel: "默认空间",
+    bridgeKeyTag: "aaaa1111bbbb",
+    userAgent: "Mozilla/5.0 Chrome/131.0",
+  });
+  const slotB = await registry.resolveBrowserProfileSlot({
+    requestedProfileId: "profile-default",
+    requestedProfileLabel: "默认空间",
+    bridgeKeyTag: "cccc2222dddd",
+    userAgent: "Mozilla/5.0 ego-lite/2.3",
+  });
+  const slotBAgain = await registry.resolveBrowserProfileSlot({
+    requestedProfileId: "profile-default",
+    bridgeKeyTag: "cccc2222dddd",
+  });
+  assert.equal(slotA.profileId, "profile-default", "first browser claims profile-default");
+  assert.notEqual(slotB.profileId, "profile-default", "second concurrent browser must get isolated slot");
+  assert.equal(slotBAgain.profileId, slotB.profileId, "browser slot binding must remain durable across reconnects");
+
+  // Simulate pre-isolation legacy weibo record on profile-default, then ego lite (slotB) proves live session
+  await registry.syncProfileProbedAccounts({
+    profileId: slotA.profileId,
+    probedAccounts: {
+      weibo: { accountId: "1861876495", username: "沐言AI出海" },
+    },
+  });
+  await registry.syncProfileProbedAccounts({
+    profileId: slotB.profileId,
+    profileLabel: slotB.profileLabel,
+    probedAccounts: {
+      weibo: { accountId: "1861876495", username: "沐言AI出海", profileUrl: "https://weibo.com/u/1861876495" },
+      instagram: { accountId: "agile_clark_fan", username: "agile_clark_fan" },
+    },
+  });
+  await registry.syncProfileProbedAccounts({
+    profileId: slotA.profileId,
+    probedAccounts: {},
+    unconfirmedKeys: ["weibo", "instagram"],
+  });
+  const preferredWeibo = await registry.resolvePreferredProfileForPlatform("VIDEO_WEIBO", [
+    slotA.profileId,
+    slotB.profileId,
+  ]);
+  const preferredIg = await registry.resolvePreferredProfileForPlatform("DYNAMIC_INSTAGRAM", [
+    slotA.profileId,
+    slotB.profileId,
+  ]);
+  assert.equal(preferredWeibo, slotB.profileId, "Weibo must auto-route to browser holding live connected session");
+  assert.equal(preferredIg, slotB.profileId, "Instagram must auto-route to browser holding live connected session");
+  const snapIsolated = await registry.buildSnapshot({
+    activeSessions: [
+      { profileId: slotA.profileId, profileLabel: slotA.profileLabel, extensionId: "ext1", lastContact: Date.now() },
+      { profileId: slotB.profileId, profileLabel: slotB.profileLabel, extensionId: "ext1", lastContact: Date.now() },
+    ],
+  });
+  const weiboRecords = snapIsolated.records.filter((r) => r.accountKey === "weibo");
+  assert.equal(weiboRecords.length, 1, "self-healing cleanup must prune migrated duplicate needs_reauth ghost");
+  assert.equal(weiboRecords[0]?.state, "connected");
+
+  console.log("PASS verify-multi-account-registry (6/6 multi-account & session-isolation scenarios verified in isolated POSTPILOT_HOME)");
 } finally {
   rmSync(tempHome, { recursive: true, force: true });
 }

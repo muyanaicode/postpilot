@@ -118,7 +118,7 @@ const TrustDomain = () => {
               <h1 className="text-2xl font-semibold">{chrome.i18n.getMessage("optionsTitle")}</h1>
             </div>
 
-            <div className="flex gap-3 justify-center items-center mb-6 ju">
+            <div className="flex gap-3 justify-center items-center mb-6">
               <ShieldAlert className="w-6 h-6 text-amber-500" />
               <h1 className="text-xl font-semibold text-gray-900">
                 {chrome.i18n.getMessage("settingsTrustedDomains")}
@@ -158,7 +158,7 @@ const TrustDomain = () => {
                           {chrome.i18n.getMessage("settingsTrustedDomainsCancel")}
                           &nbsp;
                           <a
-                            href={chrome.runtime.getURL("options.html#tab=settings")}
+                            href={chrome.runtime.getURL("options.html#view=settings")}
                             target="_blank"
                             className="text-blue-500 hover:text-blue-600"
                             rel="noreferrer">
