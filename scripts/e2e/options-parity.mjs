@@ -1201,6 +1201,137 @@ async function main() {
       JSON.stringify({ stageResp, stagedState }),
     );
 
+    // ---- Connected Platforms & Multi-Account Matrix UI verification ----
+    await pp.evaluate(`new Promise((resolve) => {
+      chrome.storage.local.set({
+        "postpilot.connected_accounts.v1": {
+          revision: 3,
+          updatedAt: Date.now(),
+          profiles: [
+            { profileId: "profile-default", profileLabel: "默认空间", online: true, isDefault: true },
+            { profileId: "slot-2", profileLabel: "矩阵二号", online: true, isDefault: false },
+          ],
+          records: [
+            {
+              id: "bilibili:profile-default:1001",
+              accountKey: "bilibili",
+              providerAccountId: "1001",
+              username: "沐言AI主号",
+              profileUrl: "https://space.bilibili.com/1001",
+              source: "browser_profile",
+              profileId: "profile-default",
+              profileLabel: "默认空间",
+              state: "connected",
+              isDefaultForPlatform: true,
+              lastVerifiedAt: Date.now(),
+              stats: { publishedCount: 4, queuedCount: 1 },
+            },
+            {
+              id: "bilibili:slot-2:2002",
+              accountKey: "bilibili",
+              providerAccountId: "2002",
+              username: "大勇出海号",
+              profileUrl: "https://space.bilibili.com/2002",
+              source: "browser_profile",
+              profileId: "slot-2",
+              profileLabel: "矩阵二号",
+              state: "standby",
+              isDefaultForPlatform: false,
+              lastVerifiedAt: Date.now(),
+              stats: { publishedCount: 2, queuedCount: 0 },
+            },
+          ],
+          connectedPlatforms: [
+            {
+              accountKey: "bilibili",
+              platformNameZh: "哔哩哔哩",
+              platformNameEn: "Bilibili",
+              homeUrl: "https://member.bilibili.com/platform/home",
+              iconPlatformId: "VIDEO_BILIBILI",
+              accounts: [
+                {
+                  id: "bilibili:profile-default:1001",
+                  accountKey: "bilibili",
+                  providerAccountId: "1001",
+                  username: "沐言AI主号",
+                  profileUrl: "https://space.bilibili.com/1001",
+                  source: "browser_profile",
+                  profileId: "profile-default",
+                  profileLabel: "默认空间",
+                  state: "connected",
+                  isDefaultForPlatform: true,
+                  lastVerifiedAt: Date.now(),
+                  stats: { publishedCount: 4, queuedCount: 1 },
+                },
+                {
+                  id: "bilibili:slot-2:2002",
+                  accountKey: "bilibili",
+                  providerAccountId: "2002",
+                  username: "大勇出海号",
+                  profileUrl: "https://space.bilibili.com/2002",
+                  source: "browser_profile",
+                  profileId: "slot-2",
+                  profileLabel: "矩阵二号",
+                  state: "standby",
+                  isDefaultForPlatform: false,
+                  lastVerifiedAt: Date.now(),
+                  stats: { publishedCount: 2, queuedCount: 0 },
+                },
+              ],
+            },
+          ],
+        },
+      }, resolve);
+    })`);
+    await pp.evaluate(`document.querySelector('button[data-nav="agents"]').click()`);
+    await pp.waitFor(`document.querySelector('[data-panel="connected-accounts-matrix"]') !== null`, 10_000);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const matrixState = await pp.evaluate(`(() => {
+      const panel = document.querySelector('[data-panel="connected-accounts-matrix"]');
+      const summary = panel?.querySelector('[data-connected-accounts-summary]')?.textContent?.trim() ?? "";
+      const biliRow = panel?.querySelector('[data-connected-platform="bilibili"]');
+      const chips = biliRow ? [...biliRow.querySelectorAll('[data-connected-account]')].map((el) => el.textContent?.trim() ?? "") : [];
+      return {
+        hasPanel: Boolean(panel),
+        summary,
+        chipCount: chips.length,
+        hasMain: chips.some((c) => c.includes("沐言AI主号")),
+        hasSecond: chips.some((c) => c.includes("大勇出海号")),
+        hasAddBtn: Boolean(biliRow?.querySelector('[data-action="add-platform-account"]')),
+      };
+    })()`);
+    check(
+      "Agent Hub connected-accounts-matrix displays connected platform followed by multiple account names and add-account CTA",
+      matrixState.hasPanel &&
+        matrixState.chipCount === 2 &&
+        matrixState.hasMain &&
+        matrixState.hasSecond &&
+        matrixState.hasAddBtn,
+      JSON.stringify(matrixState),
+    );
+    await pp.evaluate(`document.querySelector('[data-action="open-add-account-dialog"]').click()`);
+    await pp.waitFor(`document.querySelector('dialog[data-dialog="add-connected-account"][open]') !== null`, 5_000);
+    const addDialogOk = await pp.evaluate(`(() => {
+      const dlg = document.querySelector('dialog[data-dialog="add-connected-account"][open]');
+      const ok = Boolean(dlg && dlg.querySelector('[data-field="add-account-platform"]') && dlg.querySelector('[data-action="confirm-open-account-profile"]'));
+      dlg?.close();
+      return ok;
+    })()`);
+    check("add-connected-account native modal dialog opens cleanly", addDialogOk);
+
+    await pp.evaluate(`document.querySelector('button[data-nav="channels"]').click()`);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const channelMulti = await pp.evaluate(`(() => {
+      const text = document.querySelector('[data-channel-connected-accounts="DYNAMIC_BILIBILI"]')?.textContent ?? "";
+      const toggles = document.querySelectorAll('[data-channel-account-option^="bilibili:"]').length;
+      return { text, toggles };
+    })()`);
+    check(
+      "Channels view shows connected account names after platform and renders multi-account checkboxes",
+      channelMulti.text.includes("沐言AI主号") && channelMulti.toggles >= 2,
+      JSON.stringify(channelMulti),
+    );
+
   } finally {
     cdp.close();
     child.kill("SIGKILL");

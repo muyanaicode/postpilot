@@ -21,6 +21,12 @@ import {
 } from "../engines/wechat-mp.js";
 import { TRUSTED_RECIPE_PUBLIC_KEYS } from "../recipes/public-keys.js";
 import { type SignedDomRecipeEnvelope, verifyRecipeEnvelopeNode } from "../recipes/schema.js";
+import {
+  ConnectedAccountsRegistry,
+  type ProbedAccountInput,
+  normalizeAccountKey,
+  sanitizeProfileId,
+} from "./accounts-registry.js";
 import { AutonomousDripScheduler, type EnqueueRequest, type SchedulerDispatchOutcome } from "./scheduler.js";
 
 type ExtensionCommand = {
@@ -45,8 +51,11 @@ type ExtensionCommand = {
 };
 
 type ExtensionSession = {
+  sessionKey: string;
   key: string;
   extensionId: string;
+  profileId: string;
+  profileLabel: string;
   version: string;
   engineCapabilities: string[];
   lastContact: number;
@@ -62,11 +71,12 @@ type Pending = {
 
 const HOST = "127.0.0.1";
 const DEFAULT_PORT = 8797;
-const CONFIG_DIR = join(homedir(), ".postpilot");
+const CONFIG_DIR = process.env.POSTPILOT_HOME?.trim() || join(homedir(), ".postpilot");
 const CONFIG_PATH = join(CONFIG_DIR, "local-api.json");
 const MEDIA_STAGE_DIR = join(CONFIG_DIR, "media-stage");
 const RECIPE_CACHE_PATH = join(CONFIG_DIR, "dom-recipes.signed.json");
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
+const EXTENSION_BUILD_DIR = resolve(REPO_ROOT, "build", "chrome-mv3-prod");
 const STUDIO_RECIPE_PATH = resolve(REPO_ROOT, "apps", "studio", "src", "dom_recipes.signed.json");
 const PRICE_BOOK_SEED_PATH = resolve(REPO_ROOT, "apps", "studio", "src", "price_book.seed.mjs");
 const MAX_BODY = 15 * 1024 * 1024;
@@ -108,22 +118,66 @@ const sessions = new Map<string, ExtensionSession>();
 const pending = new Map<string, Pending>();
 const mediaTokens = new Map<string, MediaTokenEntry>();
 let schedulerTimer: ReturnType<typeof setInterval> | null = null;
+const accountsRegistry = new ConnectedAccountsRegistry();
+
+async function ensureProfileSessionOnline(profileId?: string, platform?: string): Promise<ExtensionSession | null> {
+  const pid = profileId ? sanitizeProfileId(profileId) : undefined;
+  const pick = () => {
+    const live = activeSessions().filter((s) => s.engineCapabilities.includes("media-chunk-v1"));
+    if (pid) {
+      return live.find((s) => s.profileId === pid) ?? null;
+    }
+    return live.find((s) => s.profileId === "profile-default") ?? live[0] ?? null;
+  };
+  const immediate = pick();
+  if (immediate || !pid || pid === "profile-default") return immediate;
+
+  // Attempt to wake an isolated standby account profile container in the background
+  const profileDir = await accountsRegistry.getProfileUserDataDir(pid);
+  if (!profileDir) return null;
+  const launched = await accountsRegistry.launchIsolatedProfileLogin({
+    accountKey: normalizeAccountKey(platform || "bilibili"),
+    profileId: pid,
+    bridgePort: port,
+    extensionDir: EXTENSION_BUILD_DIR,
+    backgroundOnly: true,
+  });
+  if (!launched.ok) return null;
+
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 600));
+    const awake = pick();
+    if (awake) return awake;
+  }
+  return null;
+}
 
 async function dispatchScheduledJobToExtension(input: {
   platform: string;
   syncData: Record<string, unknown>;
   autoPublish: boolean;
+  accountId?: string;
+  profileId?: string;
 }): Promise<SchedulerDispatchOutcome> {
-  const targetSession = activeSessions().find((s) => s.engineCapabilities.includes("media-chunk-v1"));
+  const targetSession = await ensureProfileSessionOnline(input.profileId, input.platform);
   if (!targetSession) {
     return {
       ok: false,
       reason: "extension_offline",
-      error: "EXTENSION_UPGRADE_REQUIRED: reload PostPilot extension to enable media-chunk-v1.",
+      error: input.profileId
+        ? `PROFILE_OFFLINE: browser account space "${input.profileId}" is not connected.`
+        : "EXTENSION_UPGRADE_REQUIRED: reload PostPilot extension to enable media-chunk-v1.",
     };
   }
   const normalizedData = await normalizeSyncDataForLocalMedia(input.syncData);
-  const pubRes = (await callExtension("publish", { data: normalizedData }, 30_000, targetSession.extensionId)) as {
+  const pubRes = (await callExtension(
+    "publish",
+    { data: normalizedData },
+    30_000,
+    targetSession.extensionId,
+    targetSession.profileId,
+  )) as {
     taskId?: string;
     failedPlatforms?: string[];
   };
@@ -138,7 +192,13 @@ async function dispatchScheduledJobToExtension(input: {
   const deadline = Date.now() + 360_000;
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 4000));
-    const task = (await callExtension("status", { taskId }, 20_000, targetSession.extensionId).catch(() => null)) as {
+    const task = (await callExtension(
+      "status",
+      { taskId },
+      20_000,
+      targetSession.extensionId,
+      targetSession.profileId,
+    ).catch(() => null)) as {
       targets?: Array<{
         platform?: string;
         state?: string;
@@ -194,9 +254,46 @@ async function dispatchScheduledJobToExtension(input: {
   };
 }
 
+async function buildMergedAccountsResult() {
+  const [wechatSummary, live] = await Promise.all([
+    getLocalWeChatMpConfigSummary().catch(() => ({ configured: false, accounts: [] })),
+    Promise.resolve(activeSessions()),
+  ]);
+  const summary = autonomousScheduler.getSummary();
+  const perPlatformStats: Record<string, { publishedCount: number; queuedCount: number; pausedCount: number }> = {};
+  for (const row of summary.byPlatform) {
+    const key = normalizeAccountKey(row.platform);
+    const prev = perPlatformStats[key] ?? { publishedCount: 0, queuedCount: 0, pausedCount: 0 };
+    prev.publishedCount += row.completed;
+    prev.queuedCount += row.pending + row.running + row.waitingQuota;
+    prev.pausedCount += row.pausedHuman;
+    perPlatformStats[key] = prev;
+  }
+  return accountsRegistry.buildSnapshot({
+    activeSessions: live.map((s) => ({
+      profileId: s.profileId,
+      profileLabel: s.profileLabel,
+      extensionId: s.extensionId,
+      lastContact: s.lastContact,
+    })),
+    wechatAccounts: wechatSummary.accounts ?? [],
+    perAccountStats: summary.byAccount,
+    perPlatformStats,
+  });
+}
+
 const autonomousScheduler = new AutonomousDripScheduler({
-  isExtensionConnected: () => activeSessions().some((s) => s.engineCapabilities.includes("media-chunk-v1")),
+  isExtensionConnected: (profileId?: string) => {
+    const live = activeSessions().filter((s) => s.engineCapabilities.includes("media-chunk-v1"));
+    if (!profileId || profileId === "profile-default") return live.length > 0;
+    const pid = sanitizeProfileId(profileId);
+    // Allow tick to proceed if profile is online OR has a persisted isolated dir that can auto-wake
+    return live.some((s) => s.profileId === pid) || live.length > 0;
+  },
   dispatchBrowserPublish: dispatchScheduledJobToExtension,
+  onHumanGate: async ({ platform, accountId, profileId }) => {
+    await accountsRegistry.markAccountNeedsReauth({ platform, accountId, profileId });
+  },
 });
 
 function maybeRemoveStagedFile(filePath: string): void {
@@ -414,12 +511,22 @@ function activeSessions(): ExtensionSession[] {
     .sort((a, b) => compareSemver(b.version, a.version) || b.lastContact - a.lastContact);
 }
 
-function selectSession(targetExtensionId?: string): ExtensionSession | null {
+function selectSession(targetExtensionId?: string, targetProfileId?: string): ExtensionSession | null {
   const live = activeSessions();
-  if (targetExtensionId) {
-    return live.find((s) => s.extensionId === targetExtensionId) ?? null;
+  const pid = targetProfileId ? sanitizeProfileId(targetProfileId) : undefined;
+  if (pid) {
+    const exact = live.find((s) => s.profileId === pid && (!targetExtensionId || s.extensionId === targetExtensionId));
+    if (exact) return exact;
+    return null;
   }
-  return live[0] ?? null;
+  if (targetExtensionId) {
+    return (
+      live.find((s) => s.extensionId === targetExtensionId && s.profileId === "profile-default") ??
+      live.find((s) => s.extensionId === targetExtensionId) ??
+      null
+    );
+  }
+  return live.find((s) => s.profileId === "profile-default") ?? live[0] ?? null;
 }
 
 function findSessionByKey(key: string): ExtensionSession | null {
@@ -511,7 +618,9 @@ function authorized(req: IncomingMessage): boolean {
 }
 
 function dispatch(session: ExtensionSession, command: ExtensionCommand): void {
-  console.log(`[bridge] dispatch ${command.action} ${command.id} -> ${session.extensionId}@${session.version}`);
+  console.log(
+    `[bridge] dispatch ${command.action} ${command.id} -> ${session.extensionId}[${session.profileId}]@${session.version}`,
+  );
   if (session.pollWaiter) {
     const waiter = session.pollWaiter;
     session.pollWaiter = null;
@@ -526,8 +635,9 @@ function callExtension(
   payload?: Record<string, unknown>,
   timeoutMs = 30_000,
   targetExtensionId?: string,
+  targetProfileId?: string,
 ): Promise<unknown> {
-  const session = selectSession(targetExtensionId);
+  const session = selectSession(targetExtensionId, targetProfileId);
   if (!session) return Promise.reject(new Error("EXTENSION_NOT_CONNECTED"));
   const id = randomUUID();
   return new Promise((resolvePromise, reject) => {
@@ -584,6 +694,40 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
   const targetExt = url.searchParams.get("extensionId") || undefined;
+  const targetProfile = url.searchParams.get("profileId") || undefined;
+
+  // Lightweight local profile bootstrap page so a newly launched isolated browser space
+  // lets its PostPilot extension claim profileId/profileLabel and immediately redirects to login.
+  if (req.method === "GET" && path === "/v1/profile-boot") {
+    const token = url.searchParams.get("token") || "";
+    const boot = accountsRegistry.consumeBootToken(token);
+    const targetUrl = boot?.targetUrl || url.searchParams.get("target") || "https://www.google.com/";
+    const safeTarget = /^https?:\/\//i.test(targetUrl) ? targetUrl : "https://www.google.com/";
+    const safeLabel = (boot?.profileLabel || url.searchParams.get("label") || "新账号空间")
+      .replace(/[<>&"']/g, "")
+      .slice(0, 48);
+    res.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+    });
+    res.end(`<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="refresh" content="1;url=${safeTarget.replace(/"/g, "&quot;")}" />
+  <title>PostPilot · ${safeLabel}</title>
+  <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:grid;place-items:center;min-height:100dvh;margin:0;color:#111;background:#fafafa}.card{max-width:420px;padding:24px;border:1px solid #e5e5e5;border-radius:12px;background:#fff}a{color:#0b66c3}</style>
+</head>
+<body>
+  <div class="card">
+    <h1 style="font-size:18px;margin:0 0 8px">正在进入「${safeLabel}」</h1>
+    <p style="font-size:14px;color:#555;margin:0 0 12px">已为该账号创建独立隔离浏览器空间，登录完成后 PostPilot 将自动识别并同步账号状态。</p>
+    <p style="font-size:13px;margin:0"><a href="${safeTarget.replace(/"/g, "&quot;")}">立即前往平台登录页 ↗</a></p>
+  </div>
+</body>
+</html>`);
+    return;
+  }
 
   if (req.method === "GET" && path === "/v1/health") {
     const live = activeSessions();
@@ -608,6 +752,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       extensionVersion: primary?.version ?? null,
       connectedExtensions: live.map((s) => ({
         extensionId: s.extensionId,
+        profileId: s.profileId,
+        profileLabel: s.profileLabel,
         version: s.version,
         engineCapabilities: s.engineCapabilities,
         lastContact: s.lastContact,
@@ -689,21 +835,35 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     const extId =
       typeof body.extensionId === "string" && body.extensionId ? body.extensionId : `ext-${body.key.slice(0, 8)}`;
+    const profileId = sanitizeProfileId(
+      typeof body.profileId === "string" && body.profileId.trim() ? body.profileId : "profile-default",
+    );
+    const profileLabel =
+      typeof body.profileLabel === "string" && body.profileLabel.trim()
+        ? body.profileLabel.trim().slice(0, 48)
+        : profileId === "profile-default"
+          ? "默认空间"
+          : profileId;
+    const sessionKey = `${extId}::${profileId}`;
     const version = typeof body.version === "string" && body.version ? body.version : "0.3.0";
     const engineCapabilities = Array.isArray(body.engineCapabilities)
       ? body.engineCapabilities.filter((v): v is string => typeof v === "string")
       : ["dom-legacy"];
 
-    const existing = sessions.get(extId);
+    const existing = sessions.get(sessionKey);
     if (existing) {
       existing.key = body.key;
+      existing.profileLabel = profileLabel;
       existing.version = version;
       existing.engineCapabilities = engineCapabilities;
       existing.lastContact = Date.now();
     } else {
-      sessions.set(extId, {
+      sessions.set(sessionKey, {
+        sessionKey,
         key: body.key,
         extensionId: extId,
+        profileId,
+        profileLabel,
         version,
         engineCapabilities,
         lastContact: Date.now(),
@@ -711,8 +871,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         queued: [],
       });
     }
-    console.log(`[bridge] extension hello ${extId}@${version}`);
-    json(res, 200, { ok: true, extensionId: extId, version });
+    void accountsRegistry.registerProfilePresence(profileId, profileLabel, profileId === "profile-default");
+    console.log(`[bridge] extension hello ${extId}[${profileId}]@${version}`);
+    json(res, 200, { ok: true, extensionId: extId, profileId, profileLabel, version });
     return;
   }
 
@@ -879,6 +1040,102 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
 
+  if (req.method === "POST" && path === "/v1/extension/accounts-sync") {
+    const body = await readBody(req);
+    const session = typeof body.key === "string" ? findSessionByKey(body.key) : null;
+    if (!session) {
+      json(res, 401, { ok: false, error: { code: "UNAUTHORIZED", message: "Invalid extension key." } });
+      return;
+    }
+    session.lastContact = Date.now();
+    const probedAccounts =
+      body.probedAccounts && typeof body.probedAccounts === "object" && !Array.isArray(body.probedAccounts)
+        ? (body.probedAccounts as Record<string, ProbedAccountInput>)
+        : {};
+    const unconfirmedKeys = Array.isArray(body.unconfirmedKeys)
+      ? body.unconfirmedKeys.filter((k): k is string => typeof k === "string")
+      : [];
+    if (typeof body.profileLabel === "string" && body.profileLabel.trim()) {
+      session.profileLabel = body.profileLabel.trim().slice(0, 48);
+    }
+    if (Object.keys(probedAccounts).length > 0 || unconfirmedKeys.length > 0) {
+      await accountsRegistry.syncProfileProbedAccounts({
+        profileId: session.profileId,
+        profileLabel: session.profileLabel,
+        probedAccounts,
+        unconfirmedKeys,
+      });
+    }
+    json(res, 200, { ok: true, result: await buildMergedAccountsResult() });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/extension/accounts/open-profile") {
+    const body = await readBody(req);
+    const session = typeof body.key === "string" ? findSessionByKey(body.key) : null;
+    if (!session) {
+      json(res, 401, { ok: false, error: { code: "UNAUTHORIZED", message: "Invalid extension key." } });
+      return;
+    }
+    session.lastContact = Date.now();
+    const launched = await accountsRegistry.launchIsolatedProfileLogin({
+      accountKey: typeof body.accountKey === "string" ? body.accountKey : "bilibili",
+      profileId: typeof body.profileId === "string" && body.profileId.trim() ? body.profileId : undefined,
+      profileLabel: typeof body.profileLabel === "string" && body.profileLabel.trim() ? body.profileLabel : undefined,
+      targetUrl: typeof body.targetUrl === "string" && body.targetUrl.trim() ? body.targetUrl : undefined,
+      bridgePort: port,
+      extensionDir: EXTENSION_BUILD_DIR,
+    });
+    json(res, launched.ok ? 200 : 503, {
+      ok: launched.ok,
+      result: launched,
+      ...(launched.error ? { error: { code: launched.error, message: launched.error } } : {}),
+    });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/extension/accounts/remove") {
+    const body = await readBody(req);
+    const session = typeof body.key === "string" ? findSessionByKey(body.key) : null;
+    if (!session) {
+      json(res, 401, { ok: false, error: { code: "UNAUTHORIZED", message: "Invalid extension key." } });
+      return;
+    }
+    session.lastContact = Date.now();
+    const accountId = typeof body.accountId === "string" ? body.accountId.trim() : "";
+    if (!accountId) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "accountId is required." } });
+      return;
+    }
+    let removed = await accountsRegistry.removeAccount(accountId);
+    if (!removed && accountId.startsWith("weixin:api:")) {
+      removed = await deleteLocalWeChatMpConfig(accountId);
+    }
+    json(res, 200, { ok: true, result: { removed, snapshot: await buildMergedAccountsResult() } });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/extension/publish-profile") {
+    const body = await readBody(req);
+    const session = typeof body.key === "string" ? findSessionByKey(body.key) : null;
+    if (!session) {
+      json(res, 401, { ok: false, error: { code: "UNAUTHORIZED", message: "Invalid extension key." } });
+      return;
+    }
+    session.lastContact = Date.now();
+    const targetProfileId = typeof body.profileId === "string" ? body.profileId.trim() : "";
+    const data = body.data;
+    if (!targetProfileId || !data || typeof data !== "object" || Array.isArray(data)) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "profileId and data are required." } });
+      return;
+    }
+    await ensureProfileSessionOnline(targetProfileId);
+    const normalizedData = await normalizeSyncDataForLocalMedia(data as Record<string, unknown>);
+    const result = await callExtension("publish", { data: normalizedData }, 30_000, undefined, targetProfileId);
+    json(res, 200, { ok: true, result });
+    return;
+  }
+
   if (req.method === "POST" && path === "/v1/extension/wechat-mp/config") {
     const body = await readBody(req);
     const session = typeof body.key === "string" ? findSessionByKey(body.key) : null;
@@ -888,10 +1145,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     session.lastContact = Date.now();
     if (body.delete === true) {
-      json(res, 200, { ok: true, result: { deleted: await deleteLocalWeChatMpConfig() } });
+      const targetId =
+        typeof body.accountId === "string" ? body.accountId : typeof body.appId === "string" ? body.appId : undefined;
+      json(res, 200, { ok: true, result: { deleted: await deleteLocalWeChatMpConfig(targetId) } });
       return;
     }
     const saved = await saveLocalWeChatMpConfig({
+      id: typeof body.id === "string" ? body.id : undefined,
+      label: typeof body.label === "string" ? body.label : undefined,
       mode: body.mode === "console_proxy" ? "console_proxy" : "direct",
       appId: typeof body.appId === "string" ? body.appId : undefined,
       appSecret: typeof body.appSecret === "string" ? body.appSecret : undefined,
@@ -1178,6 +1439,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (req.method === "POST" && path === "/v1/wechat-mp/config") {
     const body = await readBody(req);
     const saved = await saveLocalWeChatMpConfig({
+      id: typeof body.id === "string" ? body.id : undefined,
+      label: typeof body.label === "string" ? body.label : undefined,
       mode: body.mode === "console_proxy" ? "console_proxy" : "direct",
       appId: typeof body.appId === "string" ? body.appId : undefined,
       appSecret: typeof body.appSecret === "string" ? body.appSecret : undefined,
@@ -1197,13 +1460,16 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
 
   if (req.method === "DELETE" && path === "/v1/wechat-mp/config") {
-    json(res, 200, { ok: true, result: { deleted: await deleteLocalWeChatMpConfig() } });
+    const accountId = url.searchParams.get("accountId") || url.searchParams.get("appId") || undefined;
+    json(res, 200, { ok: true, result: { deleted: await deleteLocalWeChatMpConfig(accountId) } });
     return;
   }
 
   if (req.method === "POST" && path === "/v1/wechat-mp/publish") {
     const body = await readBody(req);
     const receipt = await executeLocalWeChatMpPublish({
+      accountId: typeof body.accountId === "string" ? body.accountId : undefined,
+      appId: typeof body.appId === "string" ? body.appId : undefined,
       title: typeof body.title === "string" ? body.title : "",
       contentHtml:
         typeof body.contentHtml === "string" ? body.contentHtml : typeof body.content === "string" ? body.content : "",
@@ -1223,15 +1489,70 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
   // ---- Existing Extension Bridge Endpoints (Backwards-Compatible with v0.3.0 & v1.0) ----
   if (req.method === "GET" && path === "/v1/platforms") {
-    json(res, 200, { ok: true, result: await callExtension("platforms", undefined, 30_000, targetExt) });
+    json(res, 200, { ok: true, result: await callExtension("platforms", undefined, 30_000, targetExt, targetProfile) });
     return;
   }
   if (req.method === "GET" && path === "/v1/accounts") {
-    json(res, 200, { ok: true, result: await callExtension("accounts", undefined, 60_000, targetExt) });
+    const live = activeSessions();
+    // Pull live accounts from every online browser profile session in parallel and merge into authoritative registry
+    await Promise.allSettled(
+      live.map(async (session) => {
+        const resAccounts = (await callExtension(
+          "accounts",
+          undefined,
+          15_000,
+          session.extensionId,
+          session.profileId,
+        ).catch(() => null)) as Record<string, ProbedAccountInput> | null;
+        if (resAccounts && typeof resAccounts === "object") {
+          await accountsRegistry.syncProfileProbedAccounts({
+            profileId: session.profileId,
+            profileLabel: session.profileLabel,
+            probedAccounts: resAccounts,
+          });
+        }
+      }),
+    );
+    json(res, 200, { ok: true, result: await buildMergedAccountsResult() });
+    return;
+  }
+  if (req.method === "POST" && path === "/v1/accounts/open-profile") {
+    const body = await readBody(req);
+    const launched = await accountsRegistry.launchIsolatedProfileLogin({
+      accountKey:
+        typeof body.accountKey === "string"
+          ? body.accountKey
+          : typeof body.platform === "string"
+            ? body.platform
+            : "bilibili",
+      profileId: typeof body.profileId === "string" && body.profileId.trim() ? body.profileId : undefined,
+      profileLabel: typeof body.profileLabel === "string" && body.profileLabel.trim() ? body.profileLabel : undefined,
+      targetUrl: typeof body.targetUrl === "string" && body.targetUrl.trim() ? body.targetUrl : undefined,
+      bridgePort: port,
+      extensionDir: EXTENSION_BUILD_DIR,
+    });
+    json(res, launched.ok ? 200 : 503, {
+      ok: launched.ok,
+      result: launched,
+      ...(launched.error ? { error: { code: launched.error, message: launched.error } } : {}),
+    });
+    return;
+  }
+  const accountDeleteMatch = path.match(/^\/v1\/accounts\/(.+)$/u);
+  if (req.method === "DELETE" && accountDeleteMatch) {
+    const accountId = decodeURIComponent(accountDeleteMatch[1]);
+    let removed = await accountsRegistry.removeAccount(accountId);
+    if (!removed && accountId.startsWith("weixin:api:")) {
+      removed = await deleteLocalWeChatMpConfig(accountId);
+    }
+    json(res, 200, { ok: true, result: { removed, snapshot: await buildMergedAccountsResult() } });
     return;
   }
   if (req.method === "GET" && path === "/v1/capabilities") {
-    json(res, 200, { ok: true, result: await callExtension("capabilities", undefined, 30_000, targetExt) });
+    json(res, 200, {
+      ok: true,
+      result: await callExtension("capabilities", undefined, 30_000, targetExt, targetProfile),
+    });
     return;
   }
   if (req.method === "POST" && path === "/v1/publish") {
@@ -1243,6 +1564,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     const normalizedData = await normalizeSyncDataForLocalMedia(data as Record<string, unknown>);
     const extOverride = typeof body.extensionId === "string" ? body.extensionId : targetExt;
+    const profileOverride =
+      typeof body.profileId === "string" && body.profileId.trim() ? body.profileId.trim() : targetProfile;
+    if (profileOverride) {
+      await ensureProfileSessionOnline(profileOverride);
+    }
     const result = await callExtension(
       "publish",
       {
@@ -1251,6 +1577,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       },
       30_000,
       extOverride,
+      profileOverride,
     );
     json(res, 200, { ok: true, result });
     return;

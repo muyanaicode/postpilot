@@ -43,6 +43,9 @@ export interface AutonomousQueueJob {
   seriesId: string;
   clipId?: string;
   platform: string;
+  accountId?: string;
+  accountName?: string;
+  profileId?: string;
   contentType: "dynamic" | "article" | "video" | "podcast";
   strategy: AutonomousJobStrategy;
   status: AutonomousJobStatus;
@@ -87,6 +90,13 @@ export interface AutonomousPlatformSummary {
   cancelled: number;
 }
 
+export interface AutonomousAccountSummary {
+  publishedCount: number;
+  queuedCount: number;
+  pausedCount: number;
+  lastPublishedAt: string | null;
+}
+
 export interface AutonomousQueueSummary {
   total: number;
   pending: number;
@@ -100,6 +110,7 @@ export interface AutonomousQueueSummary {
   updatedAt: string;
   pausedPlatforms: string[];
   byPlatform: AutonomousPlatformSummary[];
+  byAccount?: Record<string, AutonomousAccountSummary>;
 }
 
 export interface EnqueueItemInput {
@@ -115,6 +126,11 @@ export interface EnqueueItemInput {
   category?: string;
   original?: boolean;
   platforms?: string[];
+  accountId?: string;
+  accountName?: string;
+  profileId?: string;
+  /** Optional map of platformName -> list of target account descriptors for simultaneous multi-account publishing */
+  platformAccounts?: Record<string, Array<string | { accountId: string; accountName?: string; profileId?: string }>>;
   scheduledPublishTime?: string | number;
   autoPublish?: boolean;
   videoPath?: string;
@@ -149,12 +165,20 @@ export interface SchedulerDispatchOutcome {
 }
 
 export interface SchedulerDeps {
-  isExtensionConnected: () => boolean;
+  isExtensionConnected: (profileId?: string) => boolean;
   dispatchBrowserPublish: (input: {
     platform: string;
     syncData: Record<string, unknown>;
     autoPublish: boolean;
+    accountId?: string;
+    profileId?: string;
   }) => Promise<SchedulerDispatchOutcome>;
+  onHumanGate?: (input: {
+    platform: string;
+    accountId?: string;
+    profileId?: string;
+    reason: string;
+  }) => Promise<void> | void;
   executeWeChatMp?: (params: WeChatMpPublishParams) => Promise<WeChatMpPublishReceipt>;
   isWeChatMpConfigured?: () => Promise<boolean>;
   nowMs?: () => number;
@@ -512,29 +536,58 @@ export class AutonomousDripScheduler {
     }
   }
 
-  private prunePlatformCounters(now: number): void {
-    const biliSlots = (this.state.platformActiveSlots.VIDEO_BILIBILI ?? []).filter((ts) => ts > now);
-    this.state.platformActiveSlots.VIDEO_BILIBILI = biliSlots;
-    const ksRecent = (this.state.platformRecentDispatches.VIDEO_KUAISHOU ?? []).filter((ts) => now - ts < ONE_DAY_MS);
-    this.state.platformRecentDispatches.VIDEO_KUAISHOU = ksRecent;
+  private quotaScopeKey(platform: string, accountId?: string): string {
+    return accountId ? `${platform}::${accountId}` : platform;
   }
 
-  private countBilibiliActiveSlots(now: number): number {
+  private sameAccountScope(
+    a: { platform: string; accountId?: string },
+    b: { platform: string; accountId?: string },
+  ): boolean {
+    return a.platform === b.platform && (a.accountId || "") === (b.accountId || "");
+  }
+
+  private prunePlatformCounters(now: number): void {
+    for (const [key, list] of Object.entries(this.state.platformActiveSlots)) {
+      if (key === "VIDEO_BILIBILI" || key.startsWith("VIDEO_BILIBILI::")) {
+        this.state.platformActiveSlots[key] = (list ?? []).filter((ts) => ts > now);
+      }
+    }
+    for (const [key, list] of Object.entries(this.state.platformRecentDispatches)) {
+      if (key === "VIDEO_KUAISHOU" || key.startsWith("VIDEO_KUAISHOU::")) {
+        this.state.platformRecentDispatches[key] = (list ?? []).filter((ts) => now - ts < ONE_DAY_MS);
+      }
+    }
+  }
+
+  private countBilibiliActiveSlots(now: number, accountId?: string): number {
     this.prunePlatformCounters(now);
-    const known = new Set<number>(this.state.platformActiveSlots.VIDEO_BILIBILI ?? []);
+    const scopeKey = this.quotaScopeKey("VIDEO_BILIBILI", accountId);
+    const known = new Set<number>(this.state.platformActiveSlots[scopeKey] ?? []);
     for (const job of this.state.jobs) {
-      if (job.platform === "VIDEO_BILIBILI" && job.status === "completed" && job.scheduledAtMs > now) {
+      if (
+        job.platform === "VIDEO_BILIBILI" &&
+        (job.accountId || "") === (accountId || "") &&
+        job.status === "completed" &&
+        job.scheduledAtMs > now
+      ) {
         known.add(job.scheduledAtMs);
       }
     }
     return known.size;
   }
 
-  private earliestBilibiliReleaseMs(now: number): number | null {
+  private earliestBilibiliReleaseMs(now: number, accountId?: string): number | null {
     this.prunePlatformCounters(now);
-    const slots: number[] = [...(this.state.platformActiveSlots.VIDEO_BILIBILI ?? [])];
+    const scopeKey = this.quotaScopeKey("VIDEO_BILIBILI", accountId);
+    const slots: number[] = [...(this.state.platformActiveSlots[scopeKey] ?? [])];
     for (const job of this.state.jobs) {
-      if (job.platform === "VIDEO_BILIBILI" && job.status === "completed" && job.scheduledAtMs > now) {
+      if (
+        job.platform === "VIDEO_BILIBILI" &&
+        (job.accountId || "") === (accountId || "") &&
+        job.status === "completed" &&
+        job.scheduledAtMs > now
+      ) {
         slots.push(job.scheduledAtMs);
       }
     }
@@ -543,14 +596,16 @@ export class AutonomousDripScheduler {
     return slots[0] ?? null;
   }
 
-  private countKuaishouRecent24h(now: number): number {
+  private countKuaishouRecent24h(now: number, accountId?: string): number {
     this.prunePlatformCounters(now);
-    return (this.state.platformRecentDispatches.VIDEO_KUAISHOU ?? []).length;
+    const scopeKey = this.quotaScopeKey("VIDEO_KUAISHOU", accountId);
+    return (this.state.platformRecentDispatches[scopeKey] ?? []).length;
   }
 
-  private earliestKuaishouWindowOpenMs(now: number): number | null {
+  private earliestKuaishouWindowOpenMs(now: number, accountId?: string): number | null {
     this.prunePlatformCounters(now);
-    const recent = [...(this.state.platformRecentDispatches.VIDEO_KUAISHOU ?? [])].sort((a, b) => a - b);
+    const scopeKey = this.quotaScopeKey("VIDEO_KUAISHOU", accountId);
+    const recent = [...(this.state.platformRecentDispatches[scopeKey] ?? [])].sort((a, b) => a - b);
     if (!recent.length) return null;
     return (recent[0] ?? now) + ONE_DAY_MS + 60_000;
   }
@@ -648,7 +703,7 @@ export class AutonomousDripScheduler {
             ? item.variants[platform]
             : undefined;
         const explicitVariantMs = parseTimestampMs(variant?.scheduledPublishTime);
-        let platScheduledMs = explicitVariantMs ?? itemScheduledMs;
+        const platScheduledMs = explicitVariantMs ?? itemScheduledMs;
         let platMedia = stagedBaseMedia ? { ...stagedBaseMedia } : undefined;
         let platSourceMedia = baseSourceMedia ? { ...baseSourceMedia } : undefined;
         if (variant) {
@@ -685,19 +740,28 @@ export class AutonomousDripScheduler {
               ? "native_schedule"
               : "due_time_direct";
 
-        if (request.autoStagger === true && !explicitVariantMs && !explicitItemMs) {
-          const isNative = strategy === "native_schedule";
-          const minFloor = isNative ? ceilTo15Min(now + MIN_NATIVE_SCHEDULE_LEAD_MS) : now;
-          const occupied = this.collectOccupiedPlatformSlots(platform, now, new Set());
-          platScheduledMs = this.allocateFreeSlot(
-            Math.max(platScheduledMs, minFloor),
-            isNative,
-            occupied,
-            intervalMinutes * 60_000,
-          );
-        }
+        const rawAccountTargets = item.platformAccounts?.[platform] ?? request.platformAccounts?.[platform];
+        const targetAccounts: Array<{ accountId?: string; accountName?: string; profileId?: string }> =
+          Array.isArray(rawAccountTargets) && rawAccountTargets.length > 0
+            ? rawAccountTargets.map((entry) =>
+                typeof entry === "string"
+                  ? { accountId: entry }
+                  : {
+                      accountId: entry.accountId,
+                      accountName: entry.accountName,
+                      profileId: entry.profileId,
+                    },
+              )
+            : [
+                {
+                  ...(item.accountId || request.accountId ? { accountId: item.accountId || request.accountId } : {}),
+                  ...(item.accountName || request.accountName
+                    ? { accountName: item.accountName || request.accountName }
+                    : {}),
+                  ...(item.profileId || request.profileId ? { profileId: item.profileId || request.profileId } : {}),
+                },
+              ];
 
-        const nextAttemptAtMs = strategy === "due_time_direct" ? Math.max(now, platScheduledMs) : now;
         const jobTitle =
           typeof variant?.title === "string" && variant.title.trim() ? variant.title.trim() : (item.title ?? "").trim();
         const jobContent =
@@ -719,37 +783,57 @@ export class AutonomousDripScheduler {
         const jobCategory =
           typeof variant?.category === "string" && variant.category.trim() ? variant.category.trim() : item.category;
 
-        const job: AutonomousQueueJob = {
-          id: `job_${randomUUID().slice(0, 12)}`,
-          seriesId,
-          ...(item.clipId ? { clipId: item.clipId } : {}),
-          platform,
-          contentType,
-          strategy,
-          status: "pending",
-          scheduledAt: new Date(platScheduledMs).toISOString(),
-          scheduledAtMs: platScheduledMs,
-          nextAttemptAtMs,
-          attempts: 0,
-          maxAttempts: 3,
-          title: jobTitle,
-          content: jobContent,
-          ...(jobDescription !== undefined ? { description: jobDescription } : {}),
-          ...(item.digest ? { digest: item.digest } : {}),
-          ...(item.htmlContent ? { htmlContent: item.htmlContent } : {}),
-          ...(item.markdownContent ? { markdownContent: item.markdownContent } : {}),
-          tags: jobTags,
-          ...(jobCategory ? { category: jobCategory } : {}),
-          ...(typeof item.original === "boolean" ? { original: item.original } : {}),
-          ...(platMedia ? { media: platMedia } : {}),
-          ...(platSourceMedia ? { sourceMedia: platSourceMedia } : {}),
-          autoPublish: baseAutoPublish,
-          sourceClient,
-          createdAt: new Date(now).toISOString(),
-          updatedAt: new Date(now).toISOString(),
-        };
-        this.state.jobs.push(job);
-        createdJobs.push(job);
+        for (const targetAcct of targetAccounts) {
+          let effectiveScheduledMs = platScheduledMs;
+          if (request.autoStagger === true && !explicitVariantMs && !explicitItemMs) {
+            const isNative = strategy === "native_schedule";
+            const minFloor = isNative ? ceilTo15Min(now + MIN_NATIVE_SCHEDULE_LEAD_MS) : now;
+            const occupied = this.collectOccupiedPlatformSlots(platform, now, new Set(), targetAcct.accountId);
+            effectiveScheduledMs = this.allocateFreeSlot(
+              Math.max(effectiveScheduledMs, minFloor),
+              isNative,
+              occupied,
+              intervalMinutes * 60_000,
+            );
+          }
+
+          const nextAttemptAtMs = strategy === "due_time_direct" ? Math.max(now, effectiveScheduledMs) : now;
+
+          const job: AutonomousQueueJob = {
+            id: `job_${randomUUID().slice(0, 12)}`,
+            seriesId,
+            ...(item.clipId ? { clipId: item.clipId } : {}),
+            platform,
+            ...(targetAcct.accountId ? { accountId: targetAcct.accountId } : {}),
+            ...(targetAcct.accountName ? { accountName: targetAcct.accountName } : {}),
+            ...(targetAcct.profileId ? { profileId: targetAcct.profileId } : {}),
+            contentType,
+            strategy,
+            status: "pending",
+            scheduledAt: new Date(effectiveScheduledMs).toISOString(),
+            scheduledAtMs: effectiveScheduledMs,
+            nextAttemptAtMs,
+            attempts: 0,
+            maxAttempts: 3,
+            title: jobTitle,
+            content: jobContent,
+            ...(jobDescription !== undefined ? { description: jobDescription } : {}),
+            ...(item.digest ? { digest: item.digest } : {}),
+            ...(item.htmlContent ? { htmlContent: item.htmlContent } : {}),
+            ...(item.markdownContent ? { markdownContent: item.markdownContent } : {}),
+            tags: jobTags,
+            ...(jobCategory ? { category: jobCategory } : {}),
+            ...(typeof item.original === "boolean" ? { original: item.original } : {}),
+            ...(platMedia ? { media: platMedia } : {}),
+            ...(platSourceMedia ? { sourceMedia: platSourceMedia } : {}),
+            autoPublish: baseAutoPublish,
+            sourceClient,
+            createdAt: new Date(now).toISOString(),
+            updatedAt: new Date(now).toISOString(),
+          };
+          this.state.jobs.push(job);
+          createdJobs.push(job);
+        }
       }
     }
 
@@ -779,6 +863,16 @@ export class AutonomousDripScheduler {
     let nextRunMs = Number.POSITIVE_INFINITY;
     const pausedPlatforms = new Set<string>();
     const byPlatformMap = new Map<string, AutonomousPlatformSummary>();
+    const byAccount: Record<string, AutonomousAccountSummary> = {};
+
+    const ensureAccount = (accountId: string): AutonomousAccountSummary => {
+      let row = byAccount[accountId];
+      if (!row) {
+        row = { publishedCount: 0, queuedCount: 0, pausedCount: 0, lastPublishedAt: null };
+        byAccount[accountId] = row;
+      }
+      return row;
+    };
 
     const ensurePlatform = (platform: string): AutonomousPlatformSummary => {
       let row = byPlatformMap.get(platform);
@@ -800,29 +894,41 @@ export class AutonomousDripScheduler {
 
     for (const job of this.state.jobs) {
       const platRow = ensurePlatform(job.platform);
+      const acctRow = job.accountId ? ensureAccount(job.accountId) : null;
       switch (job.status) {
         case "pending":
           counts.pending += 1;
           platRow.pending += 1;
+          if (acctRow) acctRow.queuedCount += 1;
           nextRunMs = Math.min(nextRunMs, job.nextAttemptAtMs);
           break;
         case "waiting_quota_window":
           counts.waitingQuota += 1;
           platRow.waitingQuota += 1;
+          if (acctRow) acctRow.queuedCount += 1;
           nextRunMs = Math.min(nextRunMs, job.nextAttemptAtMs);
           break;
         case "paused_human_action":
           counts.pausedHuman += 1;
           platRow.pausedHuman += 1;
+          if (acctRow) acctRow.pausedCount += 1;
           pausedPlatforms.add(job.platform);
           break;
         case "running":
           counts.running += 1;
           platRow.running += 1;
+          if (acctRow) acctRow.queuedCount += 1;
           break;
         case "completed":
           counts.completed += 1;
           platRow.completed += 1;
+          if (acctRow) {
+            acctRow.publishedCount += 1;
+            const completedIso = job.completedAt || job.updatedAt;
+            if (completedIso && (!acctRow.lastPublishedAt || completedIso > acctRow.lastPublishedAt)) {
+              acctRow.lastPublishedAt = completedIso;
+            }
+          }
           break;
         case "failed":
           counts.failed += 1;
@@ -848,13 +954,19 @@ export class AutonomousDripScheduler {
       updatedAt: this.state.updatedAt,
       pausedPlatforms: [...pausedPlatforms],
       byPlatform,
+      byAccount,
     };
   }
 
-  private collectOccupiedPlatformSlots(platform: string, now: number, excludeIds: Set<string>): number[] {
+  private collectOccupiedPlatformSlots(
+    platform: string,
+    now: number,
+    excludeIds: Set<string>,
+    accountId?: string,
+  ): number[] {
     const occupied: number[] = [];
     for (const job of this.state.jobs) {
-      if (job.platform !== platform || excludeIds.has(job.id)) continue;
+      if (job.platform !== platform || (job.accountId || "") !== (accountId || "") || excludeIds.has(job.id)) continue;
       if (
         job.status === "pending" ||
         job.status === "waiting_quota_window" ||
@@ -866,7 +978,8 @@ export class AutonomousDripScheduler {
       }
     }
     if (platform === "VIDEO_BILIBILI") {
-      for (const ts of this.state.platformActiveSlots.VIDEO_BILIBILI ?? []) {
+      const scopeKey = this.quotaScopeKey("VIDEO_BILIBILI", accountId);
+      for (const ts of this.state.platformActiveSlots[scopeKey] ?? []) {
         if (ts > now) occupied.push(ts);
       }
     }
@@ -929,21 +1042,22 @@ export class AutonomousDripScheduler {
     }
 
     const matchedIds = new Set(matched.map((j) => j.id));
-    const grouped = new Map<string, AutonomousQueueJob[]>();
+    const grouped = new Map<string, { platform: string; accountId?: string; jobs: AutonomousQueueJob[] }>();
     for (const job of matched) {
-      const list = grouped.get(job.platform) ?? [];
-      list.push(job);
-      grouped.set(job.platform, list);
+      const scopeKey = this.quotaScopeKey(job.platform, job.accountId);
+      const entry = grouped.get(scopeKey) ?? { platform: job.platform, accountId: job.accountId, jobs: [] };
+      entry.jobs.push(job);
+      grouped.set(scopeKey, entry);
     }
 
     let resumed = 0;
     let restaged = 0;
     let mediaErrors = 0;
 
-    for (const [platform, group] of grouped) {
+    for (const { platform, accountId, jobs: group } of grouped.values()) {
       group.sort((a, b) => a.scheduledAtMs - b.scheduledAtMs || a.createdAt.localeCompare(b.createdAt));
       const isNative = NATIVE_SCHEDULE_PLATFORMS.has(platform);
-      const occupied = this.collectOccupiedPlatformSlots(platform, now, matchedIds);
+      const occupied = this.collectOccupiedPlatformSlots(platform, now, matchedIds, accountId);
       const minFirstMs = isNative ? ceilTo15Min(now + MIN_NATIVE_SCHEDULE_LEAD_MS) : now;
       let cursorMs = minFirstMs;
 
@@ -1034,7 +1148,14 @@ export class AutonomousDripScheduler {
       ...(isDynamic && !hasVideo && !job.media?.imagePaths?.length ? { images: [], videos: [] } : {}),
     };
     return {
-      platforms: [{ name: job.platform }],
+      platforms: [
+        {
+          name: job.platform,
+          ...(job.accountId ? { accountId: job.accountId } : {}),
+          ...(job.accountName ? { accountName: job.accountName } : {}),
+          ...(job.profileId ? { profileId: job.profileId } : {}),
+        },
+      ],
       isAutoPublish: job.autoPublish,
       data,
     };
@@ -1077,6 +1198,7 @@ export class AutonomousDripScheduler {
 
           const runWeChat = this.deps.executeWeChatMp ?? executeLocalWeChatMpPublish;
           const receipt = await runWeChat({
+            ...(job.accountId ? { accountId: job.accountId } : {}),
             title: job.title,
             contentHtml: job.htmlContent || job.content,
             digest: job.digest || job.description,
@@ -1131,7 +1253,7 @@ export class AutonomousDripScheduler {
         }
 
         // 2) Browser-based jobs require extension connected + pacing window
-        if (!this.deps.isExtensionConnected()) {
+        if (!this.deps.isExtensionConnected(job.profileId)) {
           continue;
         }
         if (this.lastBrowserDispatchAtMs > 0 && now - this.lastBrowserDispatchAtMs < pacingMs) {
@@ -1145,10 +1267,10 @@ export class AutonomousDripScheduler {
           continue;
         }
 
-        // B站 7-slot native scheduled cap check
+        // B站 7-slot native scheduled cap check (independent per account!)
         if (job.platform === "VIDEO_BILIBILI" && job.scheduledAtMs > now + 5 * 60_000) {
-          if (this.countBilibiliActiveSlots(now) >= biliMax) {
-            const earliest = this.earliestBilibiliReleaseMs(now);
+          if (this.countBilibiliActiveSlots(now, job.accountId) >= biliMax) {
+            const earliest = this.earliestBilibiliReleaseMs(now, job.accountId);
             job.status = "waiting_quota_window";
             job.lastReason = "bilibili_schedule_cap_7";
             job.nextAttemptAtMs = earliest ? Math.min(earliest + 60_000, now + quotaRetryMs) : now + quotaRetryMs;
@@ -1158,10 +1280,10 @@ export class AutonomousDripScheduler {
           }
         }
 
-        // 快手 rolling 24h cap check
+        // 快手 rolling 24h cap check (independent per account!)
         if (job.platform === "VIDEO_KUAISHOU") {
-          if (this.countKuaishouRecent24h(now) >= ksMax) {
-            const reopenAt = this.earliestKuaishouWindowOpenMs(now);
+          if (this.countKuaishouRecent24h(now, job.accountId) >= ksMax) {
+            const reopenAt = this.earliestKuaishouWindowOpenMs(now, job.accountId);
             job.status = "waiting_quota_window";
             job.lastReason = "kuaishou_rolling_24h_cap_4";
             job.nextAttemptAtMs = reopenAt ? Math.min(reopenAt, now + quotaRetryMs) : now + quotaRetryMs;
@@ -1173,7 +1295,7 @@ export class AutonomousDripScheduler {
 
         // Roll forward expired native_schedule slots before dispatching so delayed jobs never burst-fire live
         if (job.strategy === "native_schedule" && job.scheduledAtMs < now + MIN_NATIVE_SCHEDULE_LEAD_MS) {
-          const occupied = this.collectOccupiedPlatformSlots(job.platform, now, new Set([job.id]));
+          const occupied = this.collectOccupiedPlatformSlots(job.platform, now, new Set([job.id]), job.accountId);
           const nextSlot = this.allocateFreeSlot(
             now + MIN_NATIVE_SCHEDULE_LEAD_MS,
             true,
@@ -1213,6 +1335,8 @@ export class AutonomousDripScheduler {
             platform: job.platform,
             syncData,
             autoPublish: job.autoPublish,
+            ...(job.accountId ? { accountId: job.accountId } : {}),
+            ...(job.profileId ? { profileId: job.profileId } : {}),
           });
         } catch (err) {
           outcome = {
@@ -1235,14 +1359,16 @@ export class AutonomousDripScheduler {
           job.completedAt = new Date(finishedNow).toISOString();
           job.updatedAt = job.completedAt;
           if (job.platform === "VIDEO_BILIBILI" && job.scheduledAtMs > finishedNow) {
-            const list = this.state.platformActiveSlots.VIDEO_BILIBILI ?? [];
+            const scopeKey = this.quotaScopeKey("VIDEO_BILIBILI", job.accountId);
+            const list = this.state.platformActiveSlots[scopeKey] ?? [];
             list.push(job.scheduledAtMs);
-            this.state.platformActiveSlots.VIDEO_BILIBILI = list;
+            this.state.platformActiveSlots[scopeKey] = list;
           }
           if (job.platform === "VIDEO_KUAISHOU") {
-            const list = this.state.platformRecentDispatches.VIDEO_KUAISHOU ?? [];
+            const scopeKey = this.quotaScopeKey("VIDEO_KUAISHOU", job.accountId);
+            const list = this.state.platformRecentDispatches[scopeKey] ?? [];
             list.push(finishedNow);
-            this.state.platformRecentDispatches.VIDEO_KUAISHOU = list;
+            this.state.platformRecentDispatches[scopeKey] = list;
           }
           await this.save();
           await this.cleanupUnusedMedia();
@@ -1290,11 +1416,21 @@ export class AutonomousDripScheduler {
           job.humanActionReason = mappedHumanGate;
           job.lastError = outcome.error || mappedHumanGate;
           job.updatedAt = new Date(finishedNow).toISOString();
-          // Also pause sibling pending/waiting jobs on the exact same platform until human clears login/captcha
+          if (this.deps.onHumanGate) {
+            await Promise.resolve(
+              this.deps.onHumanGate({
+                platform: job.platform,
+                accountId: job.accountId,
+                profileId: job.profileId,
+                reason: mappedHumanGate,
+              }),
+            ).catch(() => undefined);
+          }
+          // Also pause sibling pending/waiting jobs on the exact same (platform, accountId) until human clears login/captcha
           for (const sibling of this.state.jobs) {
             if (
               sibling.id !== job.id &&
-              sibling.platform === job.platform &&
+              this.sameAccountScope(sibling, job) &&
               (sibling.status === "pending" || sibling.status === "waiting_quota_window")
             ) {
               sibling.status = "paused_human_action";
@@ -1315,7 +1451,7 @@ export class AutonomousDripScheduler {
           for (const sibling of this.state.jobs) {
             if (
               sibling.id !== job.id &&
-              sibling.platform === job.platform &&
+              this.sameAccountScope(sibling, job) &&
               (sibling.status === "pending" || sibling.status === "waiting_quota_window")
             ) {
               sibling.status = "waiting_quota_window";
@@ -1337,7 +1473,7 @@ export class AutonomousDripScheduler {
           for (const sibling of this.state.jobs) {
             if (
               sibling.id !== job.id &&
-              sibling.platform === job.platform &&
+              this.sameAccountScope(sibling, job) &&
               (sibling.status === "pending" || sibling.status === "waiting_quota_window")
             ) {
               sibling.status = "waiting_quota_window";
@@ -1362,7 +1498,7 @@ export class AutonomousDripScheduler {
         for (const sibling of this.state.jobs) {
           if (
             sibling.id !== job.id &&
-            sibling.platform === job.platform &&
+            this.sameAccountScope(sibling, job) &&
             (sibling.status === "pending" || sibling.status === "waiting_quota_window")
           ) {
             sibling.nextAttemptAtMs = Math.max(sibling.nextAttemptAtMs, platformCooldownUntil);

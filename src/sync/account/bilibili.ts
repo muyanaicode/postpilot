@@ -9,6 +9,7 @@ export async function getBilibiliAccountInfo(): Promise<AccountInfo> {
       "Content-Type": "application/json",
     },
     credentials: "include", // 包含cookie以确保认证
+    signal: AbortSignal.timeout(10_000),
   });
 
   if (!response.ok) {
@@ -23,7 +24,7 @@ export async function getBilibiliAccountInfo(): Promise<AccountInfo> {
 
   const result: AccountInfo = {
     provider: "bilibili",
-    accountId: responseData.data.mid,
+    accountId: String(responseData.data.mid),
     username: responseData.data.uname,
     description: "",
     profileUrl: `https://space.bilibili.com/${responseData.data.mid}`,

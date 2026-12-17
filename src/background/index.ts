@@ -27,7 +27,12 @@ import {
 } from "~sync/common";
 import QuantumEntanglementKeepAlive from "../utils/keep-alive";
 import { imageGenMessageHandler } from "./services/image-gen";
-import { startLocalBridge } from "./services/local-bridge";
+import {
+  dispatchRemoteProfilePublish,
+  getLocalProfileMeta,
+  startLocalBridge,
+  syncLocalAccountsToBridge,
+} from "./services/local-bridge";
 import {
   addTabsManagerMessages,
   tabsManagerHandleTabRemoved,
@@ -156,6 +161,43 @@ export async function startPublicationDelivery(
     throw uiError("wsPublicationInvalid");
   }
   let data: SyncData = { ...input };
+  if (options.internal) {
+    const localMeta = await getLocalProfileMeta().catch(() => ({
+      profileId: "profile-default",
+      profileLabel: "默认空间",
+    }));
+    const remoteByProfile = new Map<string, SyncDataPlatform[]>();
+    const localPlatforms: SyncDataPlatform[] = [];
+    for (const plat of data.platforms) {
+      if (plat.profileId && plat.profileId !== "official-api" && plat.profileId !== localMeta.profileId) {
+        const list = remoteByProfile.get(plat.profileId) ?? [];
+        list.push(plat);
+        remoteByProfile.set(plat.profileId, list);
+      } else {
+        localPlatforms.push(plat);
+      }
+    }
+    if (remoteByProfile.size > 0) {
+      const remoteTasks: string[] = [];
+      for (const [remoteProfileId, remotePlats] of remoteByProfile.entries()) {
+        const forwarded = await dispatchRemoteProfilePublish(remoteProfileId, {
+          ...data,
+          platforms: remotePlats,
+          publication: undefined,
+        });
+        if (forwarded.taskId) remoteTasks.push(forwarded.taskId);
+      }
+      if (!localPlatforms.length) {
+        return {
+          status: "received",
+          taskId: remoteTasks[0] ?? data.publication?.id,
+          failedPlatforms: [],
+          extensionId: chrome.runtime.id,
+        };
+      }
+      data = { ...data, platforms: localPlatforms };
+    }
+  }
   // Auto-publish is only valid through a claimed publication task with a
   // commit token. External trusted-origin callers can still request a
   // fill-only delivery, but can never click publish on the user's behalf.
@@ -293,9 +335,13 @@ const defaultMessageHandler = (request, sender: chrome.runtime.MessageSender, se
     return true;
   }
   if (request.action === "MULTIPOST_EXTENSION_GET_ACCOUNT_INFOS") {
-    getAllAccountInfo()
-      .then((accountInfo) => {
-        sendResponse({ accountInfo });
+    Promise.all([getAllAccountInfo(), syncLocalAccountsToBridge({ probeCore: false }).catch(() => null)])
+      .then(([accountInfo, snapshot]) => {
+        sendResponse({
+          accountInfo,
+          connectedPlatforms: snapshot?.connectedPlatforms ?? [],
+          profiles: snapshot?.profiles ?? [],
+        });
       })
       .catch((error) => {
         sendResponse({ error: String(error instanceof Error ? error.message : error) });

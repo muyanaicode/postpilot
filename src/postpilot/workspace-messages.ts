@@ -254,8 +254,10 @@ export const workspaceMessages: Record<string, { zh_CN: string; en: string }> = 
   wsSelectedCount: { zh_CN: "已选 $1 个入口", en: "$1 targets selected" },
   wsChooseChannels: { zh_CN: "选择目标渠道", en: "Choose channels" },
   wsSelectChannel: { zh_CN: "选择渠道：$1", en: "Select channel: $1" },
-  wsAccountUnknown: { zh_CN: "账号未确认", en: "Account not verified" },
-  wsCachedAccount: { zh_CN: "缓存账号：$1；请在平台核对", en: "Cached account: $1 — verify on the platform" },
+  wsAccountUnknown: { zh_CN: "尚未连接账号", en: "Not connected" },
+  wsCachedAccount: { zh_CN: "已连接 · $1", en: "Connected · $1" },
+  wsConnectedOnly: { zh_CN: "仅已连接账号", en: "Connected accounts only" },
+  wsAddAccount: { zh_CN: "添加账号", en: "Add account" },
   wsCatalogSummary: {
     zh_CN: "$1 个已有适配入口 · $2 个仅目录入口；均不代表已通过发布验收。",
     en: "$1 adapter entries · $2 directory-only entries. Listing is not proof of successful publishing.",

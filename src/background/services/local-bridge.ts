@@ -2,10 +2,18 @@ import { Storage } from "@plasmohq/storage";
 import { commitDraft, deleteDraftData, getDraft, getVersions, listDrafts } from "~drafts/storage";
 import type { Draft, DraftStatus } from "~drafts/types";
 import { CLOUD_SESSION_STORAGE_KEY, type CloudSessionState } from "~postpilot/commercial-catalog";
+import {
+  type ConnectedAccountsSnapshot,
+  PROFILE_META_STORAGE_KEY,
+  buildFallbackSnapshotFromLegacyMap,
+  readStoredConnectedAccountsSnapshot,
+  resolveAccountKeyForPlatformName,
+  writeStoredConnectedAccountsSnapshot,
+} from "~postpilot/connected-accounts";
 import { CONSOLE_BRAND_STORAGE_KEY, resolveConsoleBrand, resolveConsoleOrigin } from "~postpilot/gtm";
 import { AUTO_PUBLISH_CAPABILITIES } from "~postpilot/publish-capabilities";
 import { getPublication, publicationId } from "~publications/storage";
-import { getAllAccountInfo } from "~sync/account";
+import { getAllAccountInfo, refreshCoreAccountInfos } from "~sync/account";
 import { type SyncData, getPlatformInfos } from "~sync/common";
 import { TRUSTED_RECIPE_PUBLIC_KEYS } from "../../../agent/recipes/public-keys";
 
@@ -383,12 +391,44 @@ async function syncCloudAgentRelay(options?: {
     readAutonomousPublishEnabled(),
     fetchLocalAutonomousQueue(),
   ]);
-  const signedInChannels = platforms.slice(0, 120).map((p) => ({
-    key: String(p.name || "").slice(0, 80),
-    name: String(p.platformName || p.name || "").slice(0, 80),
-    kind: String(p.type || "dynamic").slice(0, 32),
-    signedIn: Boolean(p.accountInfo?.username || p.accountInfo?.accountId),
-  }));
+  const signedInChannels = platforms.slice(0, 120).map((p) => {
+    const accountsList =
+      Array.isArray(p.connectedAccounts) && p.connectedAccounts.length > 0
+        ? p.connectedAccounts.slice(0, 10).map((acct) => ({
+            id: acct.id.slice(0, 120),
+            username: acct.username.slice(0, 80),
+            ...(acct.handleOrNote ? { handleOrNote: acct.handleOrNote.slice(0, 80) } : {}),
+            ...(acct.avatarUrl ? { avatarUrl: acct.avatarUrl.slice(0, 300) } : {}),
+            ...(acct.profileUrl ? { profileUrl: acct.profileUrl.slice(0, 300) } : {}),
+            profileLabel: acct.profileLabel.slice(0, 48),
+            source: acct.source,
+            state: acct.state,
+          }))
+        : p.accountInfo?.username
+          ? [
+              {
+                id: `${resolveAccountKeyForPlatformName(p.accountKey)}:profile-default:${String(p.accountInfo.accountId || p.accountInfo.username)}`.slice(
+                  0,
+                  120,
+                ),
+                username: String(p.accountInfo.username).slice(0, 80),
+                ...(p.accountInfo.profileUrl ? { profileUrl: String(p.accountInfo.profileUrl).slice(0, 300) } : {}),
+                profileLabel: "默认空间",
+                source: "browser_profile" as const,
+                state: "connected" as const,
+              },
+            ]
+          : [];
+    return {
+      key: String(p.name || "").slice(0, 80),
+      name: String(p.platformName || p.name || "").slice(0, 80),
+      kind: String(p.type || "dynamic").slice(0, 32),
+      signedIn:
+        accountsList.some((a) => a.state !== "needs_reauth") ||
+        Boolean(p.accountInfo?.username || p.accountInfo?.accountId),
+      ...(accountsList.length > 0 ? { accounts: accountsList } : {}),
+    };
+  });
 
   try {
     lastCloudRelaySyncAt = Date.now();
@@ -599,6 +639,122 @@ async function key(): Promise<string> {
   return created;
 }
 
+export interface LocalProfileMeta {
+  profileId: string;
+  profileLabel: string;
+}
+
+export async function getLocalProfileMeta(): Promise<LocalProfileMeta> {
+  try {
+    const bootTabs = await chrome.tabs.query({ url: `${BRIDGE_URL}/v1/profile-boot*` });
+    for (const tab of bootTabs) {
+      if (!tab.url) continue;
+      const parsed = new URL(tab.url);
+      const pid = parsed.searchParams.get("profileId")?.trim();
+      const label = parsed.searchParams.get("label")?.trim();
+      if (pid) {
+        const meta: LocalProfileMeta = { profileId: pid, profileLabel: label || pid };
+        await storage.set(PROFILE_META_STORAGE_KEY, meta);
+        return meta;
+      }
+    }
+  } catch {
+    // Ignore tab query errors
+  }
+  const saved = await storage.get<LocalProfileMeta>(PROFILE_META_STORAGE_KEY).catch(() => null);
+  if (saved?.profileId) {
+    return { profileId: saved.profileId, profileLabel: saved.profileLabel || saved.profileId };
+  }
+  const fallback: LocalProfileMeta = { profileId: "profile-default", profileLabel: "默认空间" };
+  await storage.set(PROFILE_META_STORAGE_KEY, fallback).catch(() => undefined);
+  return fallback;
+}
+
+export async function syncLocalAccountsToBridge(options?: {
+  probeCore?: boolean;
+}): Promise<ConnectedAccountsSnapshot> {
+  const meta = await getLocalProfileMeta();
+  let unconfirmedKeys: string[] = [];
+  if (options?.probeCore) {
+    const res = await refreshCoreAccountInfos().catch(() => ({ accounts: {}, errors: {}, unconfirmed: [] }));
+    unconfirmedKeys = res.unconfirmed;
+  }
+  const allLocal = await getAllAccountInfo().catch(() => ({}));
+  const stripped = Object.fromEntries(
+    Object.entries(allLocal).map(([k, account]) => [
+      k,
+      {
+        provider: account.provider,
+        accountId: String(account.accountId || ""),
+        username: String(account.username || ""),
+        description: account.description,
+        profileUrl: account.profileUrl,
+        avatarUrl: account.avatarUrl,
+        followerCount: account.followerCount,
+      },
+    ]),
+  );
+
+  if (paired) {
+    try {
+      const secret = await key();
+      const resp = await fetch(`${BRIDGE_URL}/v1/extension/accounts-sync`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          key: secret,
+          profileId: meta.profileId,
+          profileLabel: meta.profileLabel,
+          probedAccounts: stripped,
+          unconfirmedKeys,
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const data = (await resp.json().catch(() => null)) as { ok?: boolean; result?: ConnectedAccountsSnapshot } | null;
+      if (resp.ok && data?.ok && data.result) {
+        await writeStoredConnectedAccountsSnapshot(data.result);
+        return data.result;
+      }
+    } catch {
+      // Fall back to local snapshot below
+    }
+  }
+
+  const cached = await readStoredConnectedAccountsSnapshot();
+  const localSnap = buildFallbackSnapshotFromLegacyMap(stripped, meta.profileId, meta.profileLabel);
+  if (localSnap.records.length > 0 || !cached?.records?.length) {
+    await writeStoredConnectedAccountsSnapshot(localSnap);
+    return localSnap;
+  }
+  return cached;
+}
+
+export async function dispatchRemoteProfilePublish(
+  profileId: string,
+  data: SyncData,
+): Promise<{ status: "received"; taskId?: string; failedPlatforms: string[] }> {
+  const secret = await key();
+  const resp = await fetch(`${BRIDGE_URL}/v1/extension/publish-profile`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: secret, profileId, data }),
+    signal: AbortSignal.timeout(35_000),
+  });
+  const payload = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    result?: { taskId?: string; failedPlatforms?: string[] };
+    error?: { message?: string };
+  };
+  if (!resp.ok || !payload.ok) {
+    throw new Error(payload.error?.message || `REMOTE_PROFILE_PUBLISH_HTTP_${resp.status}`);
+  }
+  return {
+    status: "received",
+    taskId: payload.result?.taskId,
+    failedPlatforms: payload.result?.failedPlatforms ?? [],
+  };
+}
+
 async function execute(command: BridgeCommand): Promise<unknown> {
   switch (command.action) {
     case "ping":
@@ -797,7 +953,7 @@ async function loop(): Promise<void> {
   let retryDelay = 3000;
   while (true) {
     try {
-      const secret = await key();
+      const [secret, profileMeta] = await Promise.all([key(), getLocalProfileMeta()]);
       const version = chrome.runtime.getManifest().version || "1.0.1";
       const helloRes = await fetch(`${BRIDGE_URL}/v1/extension/hello`, {
         method: "POST",
@@ -805,15 +961,28 @@ async function loop(): Promise<void> {
         body: JSON.stringify({
           key: secret,
           extensionId: chrome.runtime.id,
+          profileId: profileMeta.profileId,
+          profileLabel: profileMeta.profileLabel,
           version,
-          engineCapabilities: ["dom-adapter-100+", "dom-recipe-ed25519", "biliup", "cdp", "media-chunk-v1"],
+          engineCapabilities: [
+            "dom-adapter-100+",
+            "dom-recipe-ed25519",
+            "biliup",
+            "cdp",
+            "media-chunk-v1",
+            "multi-profile-v1",
+          ],
         }),
         signal: AbortSignal.timeout(5000),
       });
       if (!helloRes.ok) throw new Error(`HELLO_HTTP_${helloRes.status}`);
+      const wasPaired = paired;
       paired = true;
       lastHelloAt = Date.now();
       lastError = "";
+      if (!wasPaired) {
+        void syncLocalAccountsToBridge({ probeCore: false }).catch(() => undefined);
+      }
 
       const controller = new AbortController();
       activeAbort = controller;
@@ -1059,6 +1228,98 @@ export function startLocalBridge(next: BridgeHandlers): void {
           .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
         return true;
       }
+      if (action === "POSTPILOT_GET_CONNECTED_ACCOUNTS") {
+        if (!isTrustedExtensionSender(sender)) {
+          sendResponse({ ok: false, error: "UNAUTHORIZED_SENDER" });
+          return true;
+        }
+        void syncLocalAccountsToBridge({ probeCore: false })
+          .then((snapshot) => sendResponse({ ok: true, snapshot }))
+          .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return true;
+      }
+      if (action === "POSTPILOT_PROBE_CONNECTED_ACCOUNTS") {
+        if (!isTrustedExtensionSender(sender)) {
+          sendResponse({ ok: false, error: "UNAUTHORIZED_SENDER" });
+          return true;
+        }
+        void syncLocalAccountsToBridge({ probeCore: true })
+          .then((snapshot) => {
+            void syncCloudAgentRelay().catch(() => undefined);
+            sendResponse({ ok: true, snapshot });
+          })
+          .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return true;
+      }
+      if (action === "POSTPILOT_OPEN_ACCOUNT_PROFILE_LOGIN") {
+        if (!isTrustedExtensionSender(sender)) {
+          sendResponse({ ok: false, error: "UNAUTHORIZED_SENDER" });
+          return true;
+        }
+        const reqObj = request as {
+          accountKey?: unknown;
+          profileId?: unknown;
+          profileLabel?: unknown;
+          targetUrl?: unknown;
+        };
+        void (async () => {
+          if (!paired) return { ok: false, error: "LOCAL_BRIDGE_OFFLINE" };
+          const secret = await key();
+          const resp = await fetch(`${BRIDGE_URL}/v1/extension/accounts/open-profile`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              key: secret,
+              accountKey: typeof reqObj.accountKey === "string" ? reqObj.accountKey : "bilibili",
+              profileId: typeof reqObj.profileId === "string" ? reqObj.profileId : undefined,
+              profileLabel: typeof reqObj.profileLabel === "string" ? reqObj.profileLabel : undefined,
+              targetUrl: typeof reqObj.targetUrl === "string" ? reqObj.targetUrl : undefined,
+            }),
+            signal: AbortSignal.timeout(15_000),
+          });
+          return (await resp.json().catch(() => ({ ok: false, error: `HTTP_${resp.status}` }))) as Record<
+            string,
+            unknown
+          >;
+        })()
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return true;
+      }
+      if (action === "POSTPILOT_REMOVE_CONNECTED_ACCOUNT") {
+        if (!isTrustedExtensionSender(sender)) {
+          sendResponse({ ok: false, error: "UNAUTHORIZED_SENDER" });
+          return true;
+        }
+        const accountId =
+          typeof (request as { accountId?: unknown }).accountId === "string"
+            ? (request as { accountId: string }).accountId
+            : "";
+        void (async () => {
+          if (!accountId) return { ok: false, error: "MISSING_ACCOUNT_ID" };
+          if (paired) {
+            const secret = await key();
+            const resp = await fetch(`${BRIDGE_URL}/v1/extension/accounts/remove`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ key: secret, accountId }),
+              signal: AbortSignal.timeout(10_000),
+            });
+            const data = (await resp.json().catch(() => ({ ok: false }))) as {
+              ok?: boolean;
+              result?: { removed?: boolean; snapshot?: ConnectedAccountsSnapshot };
+            };
+            if (data.ok && data.result?.snapshot) {
+              await writeStoredConnectedAccountsSnapshot(data.result.snapshot);
+              return { ok: true, snapshot: data.result.snapshot };
+            }
+          }
+          return { ok: false, error: "LOCAL_BRIDGE_OFFLINE" };
+        })()
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return true;
+      }
       if (action === "POSTPILOT_WECHAT_MP_GET_CONFIG") {
         if (!isTrustedExtensionSender(sender)) {
           sendResponse({ ok: false, error: "UNAUTHORIZED_SENDER" });
@@ -1069,16 +1330,36 @@ export function startLocalBridge(next: BridgeHandlers): void {
             ? (request as { preferredOrigin: string }).preferredOrigin
             : undefined;
         void (async () => {
-          const [pairKey, target] = await Promise.all([
+          const [pairKey, target, localSummary] = await Promise.all([
             ensureCloudRelayKey(),
             resolveCloudRelayTarget(preferredOrigin),
+            paired
+              ? key()
+                  .then((secret) =>
+                    fetch(`${BRIDGE_URL}/v1/extension/wechat-mp/config?key=${encodeURIComponent(secret)}`, {
+                      signal: AbortSignal.timeout(4000),
+                    }),
+                  )
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then((d: { ok?: boolean; result?: Record<string, unknown> } | null) => (d?.ok ? d.result : null))
+                  .catch(() => null)
+              : Promise.resolve(null),
           ]);
           const resp = await fetch(`${target.origin}/api/postpilot/v1/wechat-mp/config`, {
             headers: { authorization: `Bearer ${pairKey}` },
             signal: AbortSignal.timeout(8000),
-          });
-          const data = (await resp.json().catch(() => ({ ok: false }))) as Record<string, unknown>;
-          return { ...data, origin: target.origin };
+          }).catch(() => null);
+          const data = resp
+            ? ((await resp.json().catch(() => ({ ok: false }))) as Record<string, unknown>)
+            : { ok: false };
+          const localAccounts = Array.isArray(localSummary?.accounts) ? localSummary.accounts : [];
+          return {
+            ...(localSummary ?? {}),
+            ...data,
+            configured: Boolean(data.configured || localSummary?.configured),
+            accounts: localAccounts,
+            origin: target.origin,
+          };
         })()
           .then(sendResponse)
           .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
@@ -1091,6 +1372,7 @@ export function startLocalBridge(next: BridgeHandlers): void {
         }
         const reqObj = request as Record<string, unknown>;
         const preferredOrigin = typeof reqObj.preferredOrigin === "string" ? reqObj.preferredOrigin : undefined;
+        const label = typeof reqObj.label === "string" && reqObj.label.trim() ? reqObj.label.trim() : undefined;
         void (async () => {
           const [pairKey, target] = await Promise.all([
             ensureCloudRelayKey(),
@@ -1110,27 +1392,40 @@ export function startLocalBridge(next: BridgeHandlers): void {
               verify: reqObj.verify !== false,
             }),
             signal: AbortSignal.timeout(15_000),
-          });
-          const data = (await resp.json().catch(() => ({ ok: false }))) as Record<string, unknown>;
-          if ((data.ok === true || data.saved === true) && paired) {
+          }).catch(() => null);
+          const data = resp
+            ? ((await resp.json().catch(() => ({ ok: false }))) as Record<string, unknown>)
+            : { ok: false };
+          let localAccounts: unknown[] = [];
+          if ((data.ok === true || data.saved === true || reqObj.localDirect === true) && paired) {
             const secret = await key();
-            void fetch(`${BRIDGE_URL}/v1/extension/wechat-mp/config`, {
+            const localRes = (await fetch(`${BRIDGE_URL}/v1/extension/wechat-mp/config`, {
               method: "POST",
               headers: { "content-type": "application/json" },
               body: JSON.stringify({
                 key: secret,
-                mode: "console_proxy",
+                id: typeof reqObj.id === "string" ? reqObj.id : undefined,
+                label,
+                mode: reqObj.localDirect === true ? "direct" : "console_proxy",
                 appId: typeof reqObj.appId === "string" ? reqObj.appId : undefined,
+                appSecret:
+                  reqObj.localDirect === true && typeof reqObj.appSecret === "string" ? reqObj.appSecret : undefined,
                 consoleOrigin: target.origin,
                 pairKey,
                 accountType: reqObj.accountType,
                 defaultPublishMode: reqObj.defaultPublishMode,
-                verify: false,
+                verify: reqObj.localDirect === true,
               }),
-              signal: AbortSignal.timeout(5000),
-            }).catch(() => undefined);
+              signal: AbortSignal.timeout(8000),
+            })
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null)) as { ok?: boolean; result?: { summary?: { accounts?: unknown[] } } } | null;
+            if (Array.isArray(localRes?.result?.summary?.accounts)) {
+              localAccounts = localRes.result.summary.accounts;
+            }
+            void syncLocalAccountsToBridge({ probeCore: false }).catch(() => undefined);
           }
-          return { ...data, origin: target.origin };
+          return { ...data, accounts: localAccounts, origin: target.origin };
         })()
           .then(sendResponse)
           .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
@@ -1141,31 +1436,32 @@ export function startLocalBridge(next: BridgeHandlers): void {
           sendResponse({ ok: false, error: "UNAUTHORIZED_SENDER" });
           return true;
         }
-        const preferredOrigin =
-          typeof (request as { preferredOrigin?: unknown }).preferredOrigin === "string"
-            ? (request as { preferredOrigin: string }).preferredOrigin
-            : undefined;
+        const reqObj = request as Record<string, unknown>;
+        const preferredOrigin = typeof reqObj.preferredOrigin === "string" ? reqObj.preferredOrigin : undefined;
+        const accountId = typeof reqObj.accountId === "string" ? reqObj.accountId : undefined;
         void (async () => {
           const [pairKey, target] = await Promise.all([
             ensureCloudRelayKey(),
             resolveCloudRelayTarget(preferredOrigin),
           ]);
-          const resp = await fetch(`${target.origin}/api/postpilot/v1/wechat-mp/config`, {
-            method: "DELETE",
-            headers: { authorization: `Bearer ${pairKey}` },
-            signal: AbortSignal.timeout(8000),
-          });
-          const data = (await resp.json().catch(() => ({ ok: false }))) as Record<string, unknown>;
-          if (paired) {
-            const secret = await key();
-            void fetch(`${BRIDGE_URL}/v1/extension/wechat-mp/config`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ key: secret, delete: true }),
-              signal: AbortSignal.timeout(5000),
+          if (!accountId) {
+            await fetch(`${target.origin}/api/postpilot/v1/wechat-mp/config`, {
+              method: "DELETE",
+              headers: { authorization: `Bearer ${pairKey}` },
+              signal: AbortSignal.timeout(8000),
             }).catch(() => undefined);
           }
-          return data;
+          if (paired) {
+            const secret = await key();
+            await fetch(`${BRIDGE_URL}/v1/extension/wechat-mp/config`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ key: secret, delete: true, ...(accountId ? { accountId } : {}) }),
+              signal: AbortSignal.timeout(5000),
+            }).catch(() => undefined);
+            void syncLocalAccountsToBridge({ probeCore: false }).catch(() => undefined);
+          }
+          return { ok: true, deleted: true };
         })()
           .then(sendResponse)
           .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));

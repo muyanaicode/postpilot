@@ -3,12 +3,17 @@ import {
   Check,
   Cloud,
   Copy,
+  ExternalLink,
   FileCheck2,
   Globe,
+  Link2,
   LogOut,
   MessageSquarePlus,
+  Plus,
   RefreshCw,
   Sparkles,
+  Trash2,
+  X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { listDrafts } from "~drafts/storage";
@@ -28,6 +33,16 @@ import {
   startConsoleDeviceLogin,
 } from "~postpilot/commercial-catalog";
 import {
+  CONNECTED_ACCOUNTS_STORAGE_KEY,
+  CORE_ACCOUNT_PLATFORMS,
+  type ConnectedAccountRecord,
+  type ConnectedAccountsSnapshot,
+  formatPlatformAccountSuffix,
+  parseConnectedAccountsSnapshot,
+  readStoredConnectedAccountsSnapshot,
+  resolveAccountKeyForPlatformName,
+} from "~postpilot/connected-accounts";
+import {
   CONSOLE_BRAND_STORAGE_KEY,
   CONSOLE_TOKEN_STORAGE_KEY,
   type ConsoleBrandPreference,
@@ -37,6 +52,7 @@ import {
 } from "~postpilot/gtm";
 import { getLocale } from "~postpilot/i18n";
 import { getImageConfig } from "~postpilot/image";
+import PlatformLogo from "./PlatformLogo";
 
 const DEFAULT_STUDIO_ENDPOINT = "https://studio.pulseagent.io";
 
@@ -149,6 +165,16 @@ interface AutonomousStatusResponse {
   }>;
 }
 
+interface WeChatMpAccountItem {
+  id: string;
+  label: string;
+  appIdMasked?: string;
+  accountType?: "service" | "subscription_verified" | "subscription_personal";
+  defaultPublishMode?: "freepublish" | "draft_only";
+  verifiedAt?: string | null;
+  lastError?: string | null;
+}
+
 interface WeChatMpConfigResponse {
   ok: boolean;
   configured?: boolean;
@@ -163,6 +189,7 @@ interface WeChatMpConfigResponse {
   egressIp?: string;
   errmsg?: string;
   message?: string;
+  accounts?: WeChatMpAccountItem[];
 }
 
 function sendRuntimeMessage<T>(payload: Record<string, unknown>): Promise<T | null> {
@@ -230,6 +257,7 @@ export default function WorkspaceAgents({
   const [retryingFailed, setRetryingFailed] = useState(false);
 
   const [wechatConfig, setWechatConfig] = useState<WeChatMpConfigResponse | null>(null);
+  const [wechatLabel, setWechatLabel] = useState("");
   const [wechatAppId, setWechatAppId] = useState("");
   const [wechatAppSecret, setWechatAppSecret] = useState("");
   const [wechatAccountType, setWechatAccountType] = useState<
@@ -238,6 +266,17 @@ export default function WorkspaceAgents({
   const [wechatPublishMode, setWechatPublishMode] = useState<"freepublish" | "draft_only">("freepublish");
   const [savingWechat, setSavingWechat] = useState(false);
   const [wechatNotice, setWechatNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [accountsSnapshot, setAccountsSnapshot] = useState<ConnectedAccountsSnapshot | null>(null);
+  const [probingAccounts, setProbingAccounts] = useState(false);
+  const [accountFilter, setAccountFilter] = useState<"connected" | "needs_reauth" | "all">("connected");
+  const [accountsNotice, setAccountsNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const [addPlatformKey, setAddPlatformKey] = useState("bilibili");
+  const [addProfileMode, setAddProfileMode] = useState<"new" | string>("new");
+  const [addProfileLabel, setAddProfileLabel] = useState("");
+  const [openingProfile, setOpeningProfile] = useState(false);
+  const addDialogRef = useRef<HTMLDialogElement | null>(null);
 
   const pollTimerRef = useRef<number | null>(null);
 
@@ -269,7 +308,7 @@ export default function WorkspaceAgents({
       const base = imgCfg.url?.trim() ? imgCfg.url.trim().replace(/\/+$/, "") : DEFAULT_STUDIO_ENDPOINT;
       setStudioUrl(base);
 
-      const [extRes, relayInfo, nextCatalog, autoStatus, wxCfg] = await Promise.all([
+      const [extRes, relayInfo, nextCatalog, autoStatus, wxCfg, acctRes] = await Promise.all([
         sendRuntimeMessage<ExtensionAgentStatus>({ action: "POSTPILOT_AGENT_STATUS" }),
         sendRuntimeMessage<CloudRelayResponse>({ action: "POSTPILOT_CLOUD_AGENT_INFO" }),
         fetchCommercialCatalog(activeBrand, lang),
@@ -277,6 +316,9 @@ export default function WorkspaceAgents({
         sendRuntimeMessage<WeChatMpConfigResponse>({
           action: "POSTPILOT_WECHAT_MP_GET_CONFIG",
           preferredOrigin: activeOrigin,
+        }),
+        sendRuntimeMessage<{ ok?: boolean; snapshot?: ConnectedAccountsSnapshot }>({
+          action: "POSTPILOT_GET_CONNECTED_ACCOUNTS",
         }),
       ]);
 
@@ -287,10 +329,13 @@ export default function WorkspaceAgents({
         if (typeof autoStatus.autonomousEnabled === "boolean") setAutonomousEnabled(autoStatus.autonomousEnabled);
         setAutonomousSummary(autoStatus.summary ?? null);
       }
-      if (wxCfg?.ok) {
+      if (wxCfg?.ok || wxCfg?.configured) {
         setWechatConfig(wxCfg);
         if (wxCfg.accountType) setWechatAccountType(wxCfg.accountType);
         if (wxCfg.defaultPublishMode) setWechatPublishMode(wxCfg.defaultPublishMode);
+      }
+      if (acctRes?.ok && acctRes.snapshot) {
+        setAccountsSnapshot(acctRes.snapshot);
       }
       setCatalog(nextCatalog);
       await loadDraftQueue();
@@ -747,9 +792,153 @@ export default function WorkspaceAgents({
     }
   }
 
+  useEffect(() => {
+    if (typeof chrome === "undefined" || !chrome.storage?.local) return;
+    let active = true;
+    void readStoredConnectedAccountsSnapshot().then((snap) => {
+      if (active && snap) setAccountsSnapshot(snap);
+    });
+    const onChanged = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+      if (areaName !== "local") return;
+      if (!Object.prototype.hasOwnProperty.call(changes, CONNECTED_ACCOUNTS_STORAGE_KEY)) return;
+      const nextSnap = parseConnectedAccountsSnapshot(changes[CONNECTED_ACCOUNTS_STORAGE_KEY]?.newValue);
+      if (nextSnap) {
+        setAccountsSnapshot(nextSnap);
+      }
+    };
+    chrome.storage.onChanged?.addListener(onChanged);
+    return () => {
+      active = false;
+      chrome.storage.onChanged?.removeListener(onChanged);
+    };
+  }, []);
+
+  async function handleProbeConnectedAccounts() {
+    setProbingAccounts(true);
+    setAccountsNotice(null);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        snapshot?: ConnectedAccountsSnapshot;
+        error?: string;
+      }>({ action: "POSTPILOT_PROBE_CONNECTED_ACCOUNTS" });
+      if (resp?.ok && resp.snapshot) {
+        setAccountsSnapshot(resp.snapshot);
+        const liveCount = resp.snapshot.records.filter((r) => r.state !== "needs_reauth").length;
+        const platCount = resp.snapshot.connectedPlatforms.filter((g) =>
+          g.accounts.some((a) => a.state !== "needs_reauth"),
+        ).length;
+        setAccountsNotice({
+          ok: true,
+          text: isZh
+            ? `连接态核验完成：当前已连接 ${platCount} 个平台、共 ${liveCount} 个可用账号。`
+            : `Account check finished: ${liveCount} active account(s) across ${platCount} platform(s).`,
+        });
+      } else {
+        setAccountsNotice({
+          ok: false,
+          text: isZh
+            ? "未能完成全平台检测，请确认浏览器网络连接正常后重试。"
+            : "Could not complete account scan. Check browser network and retry.",
+        });
+      }
+    } finally {
+      setProbingAccounts(false);
+    }
+  }
+
+  function openAddAccountModal(platformKey = "bilibili", existingProfileId?: string) {
+    setAddPlatformKey(platformKey);
+    setAddProfileMode(existingProfileId || "new");
+    setAddProfileLabel("");
+    setAccountsNotice(null);
+    setAddAccountOpen(true);
+    requestAnimationFrame(() => {
+      if (addDialogRef.current && !addDialogRef.current.open) {
+        addDialogRef.current.showModal();
+      }
+    });
+  }
+
+  async function handleLaunchAccountProfile(
+    event?: React.FormEvent,
+    directOverride?: { accountKey: string; profileId?: string; profileLabel?: string },
+  ) {
+    if (event) event.preventDefault();
+    const accountKey = directOverride?.accountKey || addPlatformKey;
+    const profileId = directOverride?.profileId ?? (addProfileMode !== "new" ? addProfileMode : undefined);
+    const profileLabel =
+      directOverride?.profileLabel ?? (addProfileMode === "new" ? addProfileLabel.trim() || undefined : undefined);
+
+    setOpeningProfile(true);
+    setAccountsNotice(null);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        result?: { ok?: boolean; profileId?: string; profileLabel?: string };
+        error?: string;
+      }>({
+        action: "POSTPILOT_OPEN_ACCOUNT_PROFILE_LOGIN",
+        accountKey,
+        ...(profileId ? { profileId } : {}),
+        ...(profileLabel ? { profileLabel } : {}),
+      });
+      if (resp?.ok) {
+        addDialogRef.current?.close();
+        setAddAccountOpen(false);
+        const label = resp.result?.profileLabel || profileLabel || (isZh ? "独立账号空间" : "Isolated Account Space");
+        setAccountsNotice({
+          ok: true,
+          text: isZh
+            ? `已打开「${label}」独立浏览器窗口。在该窗口完成登录后，点「刷新连接状态」即可在对应平台后看到新账号名。`
+            : `Opened isolated browser window "${label}". Sign in there and click "Refresh Connections" to see the new account listed under the platform.`,
+        });
+      } else {
+        const meta = CORE_ACCOUNT_PLATFORMS.find((p) => p.accountKey === accountKey);
+        if (meta?.homeUrl) {
+          window.open(meta.homeUrl, "_blank", "noopener,noreferrer");
+        }
+        setAccountsNotice({
+          ok: false,
+          text: isZh
+            ? "未连接到本地多账号守护服务，已为你直接打开平台登录页（需多号并存时请先确保后台守护服务运行）。"
+            : "Local multi-account daemon is offline; opened the platform login page directly.",
+        });
+      }
+    } finally {
+      setOpeningProfile(false);
+    }
+  }
+
+  async function handleRemoveAccountRecord(accountId: string, username: string) {
+    if (
+      !window.confirm(
+        isZh
+          ? `确认从已连接列表中移除账号「${username}」？这不会注销你浏览器里已登录的平台网站。`
+          : `Remove "${username}" from the connected account list? This does not sign out your browser session.`,
+      )
+    ) {
+      return;
+    }
+    const resp = await sendRuntimeMessage<{
+      ok?: boolean;
+      snapshot?: ConnectedAccountsSnapshot;
+    }>({
+      action: "POSTPILOT_REMOVE_CONNECTED_ACCOUNT",
+      accountId,
+    });
+    if (resp?.ok && resp.snapshot) {
+      setAccountsSnapshot(resp.snapshot);
+      setAccountsNotice({
+        ok: true,
+        text: isZh ? `已移除账号「${username}」。` : `Removed "${username}".`,
+      });
+    }
+  }
+
   async function handleSaveWeChatMpConfig(event: React.FormEvent) {
     event.preventDefault();
-    if (!wechatConfig?.configured && (!wechatAppId.trim() || !wechatAppSecret.trim())) {
+    if (!wechatAppId.trim() || !wechatAppSecret.trim()) {
       setWechatNotice({
         ok: false,
         text: isZh
@@ -765,8 +954,9 @@ export default function WorkspaceAgents({
       const resp = await sendRuntimeMessage<WeChatMpConfigResponse>({
         action: "POSTPILOT_WECHAT_MP_SAVE_CONFIG",
         preferredOrigin: targetOrigin,
-        appId: wechatAppId.trim() || undefined,
-        appSecret: wechatAppSecret.trim() || undefined,
+        label: wechatLabel.trim() || undefined,
+        appId: wechatAppId.trim(),
+        appSecret: wechatAppSecret.trim(),
         accountType: wechatAccountType,
         defaultPublishMode: wechatPublishMode,
         verify: true,
@@ -780,7 +970,13 @@ export default function WorkspaceAgents({
         return;
       }
       if (resp.ok) {
-        setWechatConfig({ ...resp, configured: true });
+        setWechatConfig((prev) => ({
+          ...prev,
+          ...resp,
+          configured: true,
+          accounts: resp.accounts ?? prev?.accounts,
+        }));
+        setWechatLabel("");
         setWechatAppId("");
         setWechatNotice({
           ok: true,
@@ -789,7 +985,12 @@ export default function WorkspaceAgents({
             : `WeChat Official Account API verified and saved (${resp.appIdMasked || "bound"}).`,
         });
       } else if (resp.code === "WECHAT_IP_NOT_WHITELISTED") {
-        setWechatConfig({ ...resp, configured: Boolean(resp.saved) });
+        setWechatConfig((prev) => ({
+          ...prev,
+          ...resp,
+          configured: Boolean(resp.saved),
+          accounts: resp.accounts ?? prev?.accounts,
+        }));
         setWechatNotice({
           ok: false,
           text: isZh
@@ -810,7 +1011,7 @@ export default function WorkspaceAgents({
     }
   }
 
-  async function handleDeleteWeChatMpConfig() {
+  async function handleDeleteWeChatMpConfig(accountId?: string) {
     setSavingWechat(true);
     setWechatNotice(null);
     const targetOrigin = cloudSession?.origin || activeOrigin;
@@ -818,8 +1019,22 @@ export default function WorkspaceAgents({
       await sendRuntimeMessage({
         action: "POSTPILOT_WECHAT_MP_DELETE_CONFIG",
         preferredOrigin: targetOrigin,
+        ...(accountId ? { accountId } : {}),
       });
-      setWechatConfig({ ok: true, configured: false });
+      if (accountId) {
+        setWechatConfig((prev) => {
+          const remaining = (prev?.accounts ?? []).filter((a) => a.id !== accountId);
+          return {
+            ...(prev ?? {}),
+            ok: true,
+            configured: remaining.length > 0,
+            accounts: remaining,
+          };
+        });
+      } else {
+        setWechatConfig({ ok: true, configured: false, accounts: [] });
+      }
+      setWechatLabel("");
       setWechatAppId("");
       setWechatAppSecret("");
       setWechatNotice({
@@ -883,6 +1098,25 @@ export default function WorkspaceAgents({
   const auditList = extStatus?.audit ?? [];
   const connectedAgentName = cloudRelay?.agentClientName || cloudProfile?.connectedAgents?.latestClientName || null;
   const agentConnected = Boolean(cloudRelay?.connected || (cloudProfile?.connectedAgents?.count ?? 0) > 0);
+  const connectedGroups = accountsSnapshot?.connectedPlatforms ?? [];
+  const allConnectedRecords = accountsSnapshot?.records ?? [];
+  const activeConnectedRecords = allConnectedRecords.filter((r) => r.state !== "needs_reauth");
+  const needsReauthRecords = allConnectedRecords.filter((r) => r.state === "needs_reauth");
+  const activeConnectedPlatformCount = connectedGroups.filter((g) =>
+    g.accounts.some((a) => a.state !== "needs_reauth"),
+  ).length;
+  const accountsByKey = new Map<string, ConnectedAccountRecord[]>();
+  for (const group of connectedGroups) {
+    accountsByKey.set(group.accountKey, group.accounts);
+  }
+  const visibleGroups = connectedGroups.filter((g) => {
+    if (accountFilter === "connected") return g.accounts.some((a) => a.state !== "needs_reauth");
+    if (accountFilter === "needs_reauth") return g.accounts.some((a) => a.state === "needs_reauth");
+    return true;
+  });
+  const connectedKeysSet = new Set(connectedGroups.map((g) => g.accountKey));
+  const unconnectedCorePlatforms = CORE_ACCOUNT_PLATFORMS.filter((p) => !connectedKeysSet.has(p.accountKey));
+  const secondaryProfiles = (accountsSnapshot?.profiles ?? []).filter((p) => !p.isDefault);
 
   return (
     <section className="pp-settings" data-view="agents">
@@ -953,6 +1187,349 @@ export default function WorkspaceAgents({
         )}
       </div>
 
+      {/* Connected Platforms & Multi-Account Matrix */}
+      <div className="pp-panel pp-settings-panel" data-panel="connected-accounts-matrix">
+        <div className="pp-agent-hero-head">
+          <h2>
+            <Link2 size={16} aria-hidden="true" />
+            <span>{isZh ? "已连接平台与多账号矩阵" : "Connected Platforms & Accounts"}</span>
+          </h2>
+          <span
+            className={`pp-pill-badge ${activeConnectedRecords.length > 0 ? "pp-pill-ok" : "pp-pill-warn"}`}
+            style={{ fontVariantNumeric: "tabular-nums" }}
+            data-connected-accounts-summary>
+            {isZh
+              ? `已连接 ${activeConnectedPlatformCount} 个平台 · ${activeConnectedRecords.length} 个账号`
+              : `${activeConnectedPlatformCount} Platform(s) · ${activeConnectedRecords.length} Account(s) Connected`}
+          </span>
+        </div>
+
+        <p className="pp-muted">
+          {isZh
+            ? "实时展示当前保持连接态的平台与全部账号名。每个平台均可通过独立浏览器账号空间或官方 API 同时连接多个账号，互不挤下线，排期限额按单账号独立计算。"
+            : "Live view of every connected platform and its signed-in account name(s). Connect multiple accounts per platform in isolated browser profile spaces or via official APIs without kicking out your primary session."}
+        </p>
+
+        <div className="pp-connected-toolbar">
+          <fieldset className="pp-connected-filters" aria-label={isZh ? "筛选连接状态" : "Filter connection state"}>
+            <button
+              type="button"
+              aria-pressed={accountFilter === "connected"}
+              onClick={() => setAccountFilter("connected")}>
+              {isZh ? `已连接 (${activeConnectedPlatformCount})` : `Connected (${activeConnectedPlatformCount})`}
+            </button>
+            <button
+              type="button"
+              aria-pressed={accountFilter === "needs_reauth"}
+              onClick={() => setAccountFilter("needs_reauth")}>
+              {isZh ? `需重登 (${needsReauthRecords.length})` : `Needs Login (${needsReauthRecords.length})`}
+            </button>
+            <button type="button" aria-pressed={accountFilter === "all"} onClick={() => setAccountFilter("all")}>
+              {isZh ? `全部记录 (${connectedGroups.length})` : `All (${connectedGroups.length})`}
+            </button>
+          </fieldset>
+          <div className="pp-backup-actions" style={{ gap: 8 }}>
+            <button
+              type="button"
+              data-action="probe-connected-accounts"
+              disabled={probingAccounts}
+              onClick={() => void handleProbeConnectedAccounts()}>
+              <RefreshCw size={14} aria-hidden="true" />
+              {probingAccounts
+                ? isZh
+                  ? "刷新连接状态…"
+                  : "Refreshing…"
+                : isZh
+                  ? "刷新连接状态"
+                  : "Refresh Connections"}
+            </button>
+            <button
+              type="button"
+              className="pp-primary"
+              data-action="open-add-account-dialog"
+              onClick={() => openAddAccountModal("bilibili")}>
+              <Plus size={14} aria-hidden="true" />
+              {isZh ? "添加账号" : "Add Account"}
+            </button>
+          </div>
+        </div>
+
+        {accountsNotice && (
+          <output className={accountsNotice.ok ? "pp-check-ok" : "pp-check-error"} style={{ marginBottom: 10 }}>
+            {accountsNotice.text}
+          </output>
+        )}
+
+        {connectedGroups.length === 0 ? (
+          <div className="pp-connected-empty" data-connected-accounts-empty="initial">
+            <p>
+              {isZh
+                ? "尚未扫描到已登录的创作者账号。点右侧按钮立即检测当前浏览器已登录的 15 个核心平台。"
+                : "No connected creator accounts detected yet. Scan your signed-in browser sessions across 15 core platforms."}
+            </p>
+            <button
+              type="button"
+              className="pp-primary"
+              disabled={probingAccounts}
+              onClick={() => void handleProbeConnectedAccounts()}>
+              {isZh ? "立即扫描当前浏览器已登录账号" : "Scan Signed-In Browser Accounts"}
+            </button>
+          </div>
+        ) : visibleGroups.length === 0 ? (
+          <div className="pp-connected-empty" data-connected-accounts-empty="filtered">
+            <p>{isZh ? "当前筛选条件下暂无平台记录。" : "No platforms match the selected connection filter."}</p>
+            <button type="button" onClick={() => setAccountFilter("all")}>
+              {isZh ? "清除筛选条件" : "Clear Filter"}
+            </button>
+          </div>
+        ) : (
+          <ul className="pp-connected-list" data-connected-accounts-list>
+            {visibleGroups.map((group) => {
+              const platName = isZh ? group.platformNameZh : group.platformNameEn;
+              const filteredAccounts =
+                accountFilter === "needs_reauth"
+                  ? group.accounts.filter((a) => a.state === "needs_reauth")
+                  : accountFilter === "connected"
+                    ? group.accounts.filter((a) => a.state !== "needs_reauth")
+                    : group.accounts;
+              return (
+                <li className="pp-connected-row" key={group.accountKey} data-connected-platform={group.accountKey}>
+                  <div className="pp-connected-row-main">
+                    <span className="pp-connected-platform-title">
+                      <PlatformLogo id={group.iconPlatformId} name={platName} />
+                      <span>{platName}</span>
+                    </span>
+                    <div className="pp-account-chips">
+                      {filteredAccounts.map((acct) => {
+                        const dotClass =
+                          acct.state === "connected"
+                            ? "pp-dot-ok"
+                            : acct.state === "standby"
+                              ? "pp-dot-warn"
+                              : "pp-dot-error";
+                        const stateTitle =
+                          acct.state === "connected"
+                            ? isZh
+                              ? "在线已连接"
+                              : "Connected"
+                            : acct.state === "standby"
+                              ? isZh
+                                ? "已绑定 · 后台自动唤醒"
+                                : "Bound · Auto-Wake"
+                              : isZh
+                                ? "会话已过期，需重新登录"
+                                : "Session Expired";
+                        const showSpaceBadge =
+                          acct.source === "official_api" ||
+                          group.accounts.length > 1 ||
+                          acct.profileId !== "profile-default";
+                        const statText =
+                          acct.stats && (acct.stats.publishedCount > 0 || acct.stats.queuedCount > 0)
+                            ? isZh
+                              ? `已发 ${acct.stats.publishedCount} · 待发 ${acct.stats.queuedCount}`
+                              : `${acct.stats.publishedCount} sent · ${acct.stats.queuedCount} queued`
+                            : "";
+                        return (
+                          <span
+                            key={acct.id}
+                            className={`pp-account-chip ${acct.state === "needs_reauth" ? "pp-account-chip-warn" : ""}`}
+                            data-connected-account={acct.id}
+                            title={`${platName} · ${acct.username} (${stateTitle})`}>
+                            <span className={`pp-dot ${dotClass}`} aria-hidden="true" />
+                            {acct.avatarUrl ? (
+                              <img
+                                className="pp-account-avatar"
+                                src={acct.avatarUrl}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                              />
+                            ) : (
+                              <span className="pp-account-initial" aria-hidden="true">
+                                {acct.username.slice(0, 1).toUpperCase()}
+                              </span>
+                            )}
+                            <span className="pp-account-name">{acct.username}</span>
+                            {showSpaceBadge && <span className="pp-account-meta">{acct.profileLabel}</span>}
+                            {statText && <span className="pp-account-meta">{statText}</span>}
+                            {acct.state === "needs_reauth" ? (
+                              <button
+                                type="button"
+                                className="pp-account-chip-action"
+                                onClick={() =>
+                                  void handleLaunchAccountProfile(undefined, {
+                                    accountKey: group.accountKey,
+                                    profileId: acct.profileId !== "profile-default" ? acct.profileId : undefined,
+                                    profileLabel: acct.profileLabel,
+                                  })
+                                }>
+                                {isZh ? "去重登 ↗" : "Sign In ↗"}
+                              </button>
+                            ) : acct.profileUrl ? (
+                              <a
+                                className="pp-account-link"
+                                href={acct.profileUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={isZh ? `打开 ${acct.username} 主页` : `Open ${acct.username} profile`}>
+                                <ExternalLink size={12} aria-hidden="true" />
+                              </a>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="pp-account-chip-action"
+                              aria-label={isZh ? `移除账号 ${acct.username}` : `Remove account ${acct.username}`}
+                              onClick={() => void handleRemoveAccountRecord(acct.id, acct.username)}>
+                              <Trash2 size={12} aria-hidden="true" />
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-action="add-platform-account"
+                    data-platform-key={group.accountKey}
+                    aria-label={isZh ? `为 ${platName} 添加另一个账号` : `Add another ${platName} account`}
+                    onClick={() => openAddAccountModal(group.accountKey)}>
+                    <Plus size={13} aria-hidden="true" />
+                    {isZh ? "添加账号" : "Add"}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {unconnectedCorePlatforms.length > 0 && (
+          <details className="pp-quick-connect-bar">
+            <summary>
+              {isZh
+                ? `尚未连接的核心平台（${unconnectedCorePlatforms.length} 个）· 点击一键打开登录`
+                : `Unconnected Core Platforms (${unconnectedCorePlatforms.length}) · Quick Connect`}
+            </summary>
+            <div className="pp-quick-connect-chips">
+              {unconnectedCorePlatforms.map((meta) => {
+                const name = isZh ? meta.platformNameZh : meta.platformNameEn;
+                return (
+                  <button key={meta.accountKey} type="button" onClick={() => openAddAccountModal(meta.accountKey)}>
+                    <Plus size={12} aria-hidden="true" />
+                    <span>{name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </details>
+        )}
+      </div>
+
+      {/* Native <dialog> for adding a 2nd/Nth account in an isolated browser profile space */}
+      <dialog
+        ref={addDialogRef}
+        className="pp-dialog"
+        data-dialog="add-connected-account"
+        aria-labelledby="pp-add-account-title"
+        onClose={() => setAddAccountOpen(false)}>
+        {addAccountOpen && (
+          <form onSubmit={(e) => void handleLaunchAccountProfile(e)}>
+            <div className="pp-dialog-head">
+              <div>
+                <h2 id="pp-add-account-title">
+                  {isZh ? "添加平台账号（支持同平台多账号并存）" : "Connect Additional Platform Account"}
+                </h2>
+                <p>
+                  {isZh
+                    ? "系统将打开一个独立的隔离浏览器账号空间窗口供你登录新账号，与主浏览器登录态完全隔离、互不挤下线。"
+                    : "Launches an isolated browser profile window so your additional account stays signed in alongside your primary account without session conflicts."}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={isZh ? "关闭弹窗" : "Close dialog"}
+                onClick={() => addDialogRef.current?.close()}>
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="pp-dialog-body pp-settings-fields">
+              <label className="pp-field">
+                {isZh ? "目标平台" : "Platform"}
+                <select
+                  data-field="add-account-platform"
+                  style={{ fontSize: 16 }}
+                  value={addPlatformKey}
+                  onChange={(e) => setAddPlatformKey(e.target.value)}>
+                  {CORE_ACCOUNT_PLATFORMS.map((meta) => (
+                    <option key={meta.accountKey} value={meta.accountKey}>
+                      {isZh ? meta.platformNameZh : meta.platformNameEn}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="pp-field">
+                {isZh ? "浏览器账号空间" : "Isolated Browser Space"}
+                <select
+                  data-field="add-account-profile-mode"
+                  style={{ fontSize: 16 }}
+                  value={addProfileMode}
+                  onChange={(e) => setAddProfileMode(e.target.value)}>
+                  <option value="new">
+                    {isZh
+                      ? "新建独立浏览器账号空间（推荐，完全隔离防互踢）"
+                      : "Create New Isolated Profile Space (Recommended)"}
+                  </option>
+                  {secondaryProfiles.map((slot) => (
+                    <option key={slot.profileId} value={slot.profileId}>
+                      {isZh ? `复用已有空间：${slot.profileLabel}` : `Reuse Space: ${slot.profileLabel}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {addProfileMode === "new" && (
+                <label className="pp-field">
+                  {isZh ? "空间备注名称（可选，便于区分主号与矩阵号）" : "Space Label (Optional)"}
+                  <input
+                    type="text"
+                    data-field="add-account-profile-label"
+                    style={{ fontSize: 16 }}
+                    value={addProfileLabel}
+                    onChange={(e) => setAddProfileLabel(e.target.value)}
+                    placeholder={isZh ? "例如：矩阵二号 / 英文出海号" : "e.g. Brand Account 2 / Global Channel"}
+                  />
+                </label>
+              )}
+
+              {addPlatformKey === "weixin" && (
+                <p className="pp-muted">
+                  {isZh
+                    ? "提示：微信公众号除浏览器独立空间外，还可在下方「微信公众号官方 API」直接绑定多个已认证公众号 AppID 实现永久免扫码。"
+                    : "Tip: For WeChat Official Accounts, you can also bind multiple certified AppIDs directly in the WeChat Official API section below."}
+                </p>
+              )}
+            </div>
+            <div className="pp-dialog-foot">
+              <button type="button" onClick={() => addDialogRef.current?.close()}>
+                {isZh ? "取消" : "Cancel"}
+              </button>
+              <button
+                type="submit"
+                className="pp-primary"
+                disabled={openingProfile}
+                data-action="confirm-open-account-profile">
+                {openingProfile
+                  ? isZh
+                    ? "正在打开独立登录窗口…"
+                    : "Opening Login Window…"
+                  : isZh
+                    ? "打开独立登录窗口"
+                    : "Open Isolated Login Window"}
+              </button>
+            </div>
+          </form>
+        )}
+      </dialog>
+
       {/* Panel 2: 24/7 Autonomous Drip Queue + Human-in-the-Loop Review Queue */}
       <div className="pp-panel pp-settings-panel" data-panel="agent-review-queue">
         <h2>
@@ -974,6 +1551,11 @@ export default function WorkspaceAgents({
             <input
               type="checkbox"
               data-action="toggle-autonomous-publish"
+              aria-label={
+                isZh
+                  ? "允许 AI 助手直接按排期自动投递（已验证渠道 0 点击）"
+                  : "Allow AI assistant to auto-schedule & publish verified channels"
+              }
               checked={autonomousEnabled}
               onChange={(e) => void handleToggleAutonomousMode(e.target.checked)}
             />
@@ -1071,9 +1653,19 @@ export default function WorkspaceAgents({
               )
               .map((row) => {
                 const queuedCount = row.pending + row.running;
+                const rowAccountKey = resolveAccountKeyForPlatformName(row.platform);
+                const rowAccounts = accountsByKey.get(rowAccountKey) ?? [];
+                const accountSuffix = formatPlatformAccountSuffix(rowAccounts, 2);
                 return (
                   <li key={row.platform}>
-                    <strong>{getPlainPlatformName(row.platform, isZh)}</strong>
+                    <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                      <strong>{getPlainPlatformName(row.platform, isZh)}</strong>
+                      {accountSuffix && (
+                        <span className="pp-account-meta" data-queue-platform-accounts={row.platform}>
+                          · {accountSuffix}
+                        </span>
+                      )}
+                    </div>
                     <div
                       style={{
                         display: "flex",
@@ -1362,10 +1954,37 @@ export default function WorkspaceAgents({
         </div>
         <p className="pp-muted">
           {isZh
-            ? "填入公众号 AppID 与 AppSecret 后，文章将通过云端固定出口 IP 加密直连微信官方接口：已认证订阅号/服务号支持 0 扫码自动发表，个人未认证号自动降级至草稿箱。密钥全程加密存储，保存后永不回显。"
-            : "Connect your WeChat Official Account AppID and AppSecret through our fixed-IP cloud gateway. Certified accounts support zero-QR auto-publish; uncertified accounts automatically fall back to drafts. Secrets are encrypted at rest and never echoed back."}
+            ? "填入公众号 AppID 与 AppSecret 后，文章将通过云端固定出口 IP 加密直连微信官方接口：支持同时绑定多个公众号，已认证订阅号/服务号支持 0 扫码自动发表，个人未认证号自动降级至草稿箱。密钥全程加密存储，保存后永不回显。"
+            : "Connect one or more WeChat Official Accounts via AppID and AppSecret through our fixed-IP cloud gateway. Certified accounts support zero-QR auto-publish; uncertified accounts automatically fall back to drafts. Secrets are encrypted at rest and never echoed back."}
         </p>
+        {Array.isArray(wechatConfig?.accounts) && wechatConfig.accounts.length > 0 && (
+          <ul className="pp-auto-matrix" style={{ marginBottom: 12 }} data-wechat-mp-account-list>
+            {wechatConfig.accounts.map((wx) => (
+              <li key={wx.id}>
+                <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                  <span className={`pp-dot ${wx.lastError ? "pp-dot-warn" : "pp-dot-ok"}`} aria-hidden="true" />
+                  <strong>{wx.label}</strong>
+                  {wx.appIdMasked && <span className="pp-account-meta">{wx.appIdMasked}</span>}
+                </div>
+                <button type="button" disabled={savingWechat} onClick={() => void handleDeleteWeChatMpConfig(wx.id)}>
+                  {isZh ? "解绑" : "Disconnect"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
         <form onSubmit={(e) => void handleSaveWeChatMpConfig(e)} className="pp-settings-fields">
+          <label className="pp-field">
+            {isZh ? "公众号名称 / 备注（多号区分用，可选）" : "Official Account Name / Label (Optional)"}
+            <input
+              type="text"
+              data-field="wechat-mp-label"
+              style={{ fontSize: 16 }}
+              value={wechatLabel}
+              onChange={(e) => setWechatLabel(e.target.value)}
+              placeholder={isZh ? "例如：沐言 AI 主号" : "e.g. Main Official Account"}
+            />
+          </label>
           <label className="pp-field">
             {isZh ? "公众号 AppID" : "WeChat AppID"}
             <input

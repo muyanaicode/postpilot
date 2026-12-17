@@ -6,6 +6,7 @@ export async function getLinkedinAccountInfo(): Promise<AccountInfo | null> {
   const response = await fetch("https://www.linkedin.com/notifications/?filter=jobs_all", {
     credentials: "include",
     headers: { Accept: "text/html" },
+    signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error(`LinkedIn account request failed: HTTP ${response.status}`);
   const hostname = new URL(response.url).hostname;
@@ -17,12 +18,15 @@ export async function getLinkedinAccountInfo(): Promise<AccountInfo | null> {
   if (!identifierMatch) return null;
   const publicIdentifier: string = JSON.parse(`"${identifierMatch[1]}"`);
   const firstNameMatch = html.match(/firstName"\s*:\s*"((?:\\.|[^"\\])+)"/);
-  const firstName: string = firstNameMatch ? JSON.parse(`"${firstNameMatch[1]}"`) : publicIdentifier;
+  const lastNameMatch = html.match(/lastName"\s*:\s*"((?:\\.|[^"\\])+)"/);
+  const firstName: string = firstNameMatch ? JSON.parse(`"${firstNameMatch[1]}"`) : "";
+  const lastName: string = lastNameMatch ? JSON.parse(`"${lastNameMatch[1]}"`) : "";
+  const fullName = [firstName, lastName].filter(Boolean).join(" ").trim() || publicIdentifier;
   return {
     provider: "linkedin",
     accountId: publicIdentifier,
-    username: firstName,
-    profileUrl: LINKEDIN_PUBLISH_URL,
+    username: fullName,
+    profileUrl: `https://www.linkedin.com/in/${encodeURIComponent(publicIdentifier)}/`,
     extraData: { publicIdentifier },
   };
 }

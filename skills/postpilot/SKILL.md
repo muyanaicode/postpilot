@@ -64,4 +64,6 @@ node agent/dist/cli.js extension-reload
   1. **Long-Lived Rolling (Months to 6+ Months)**: YouTube, X, LinkedIn, Bilibili, Zhihu, Weibo, Instagram, Threads, Facebook (keep a stable egress IP).
   2. **Medium-Cycle Creator Portals (~7–30 Days)**: Douyin, Xiaohongshu, Kuaishou, TikTok Studio.
   3. **Short-Lived Strict Security (~1–3 Days)**: WeChat Channels (`channels.weixin.qq.com`) enforces short server-side web sessions with no official passwordless video API — **best practice**: batch-schedule upcoming videos into WeChat Channels' native scheduler while signed in so Tencent servers publish on time even after the web tab expires. **Verified WeChat Official Account Articles** configured with Official `AppID/AppSecret` + IP whitelist achieve **permanent QR-free API publishing**.
+- Check live connected platforms & multi-account matrix: `node agent/dist/cli.js accounts`
+- Connect a 2nd/Nth account on any platform in an isolated browser profile space: `node agent/dist/cli.js account-connect --platform bilibili --label "矩阵二号"`
 - See full bilingual guide: [docs/USER-GUIDE.md](../../docs/USER-GUIDE.md).

@@ -14,6 +14,7 @@ import {
   bridgeDraftVersions,
   bridgeDrafts,
   bridgeEngineExecute,
+  bridgeOpenAccountProfile,
   bridgePlatforms,
   bridgePublish,
   bridgeQueueCancel,
@@ -21,6 +22,7 @@ import {
   bridgeQueueResume,
   bridgeQueueStatus,
   bridgeRecipes,
+  bridgeRemoveConnectedAccount,
   bridgeSyncRecipes,
   bridgeTask,
   bridgeWeChatMpPublish,
@@ -88,6 +90,8 @@ const TOOLS = [
           items: { type: "string" },
           description: "平台 ID，例如 DYNAMIC_X / VIDEO_KUAISHOU / VIDEO_BILIBILI / ARTICLE_WEIXIN",
         },
+        accountId: { type: "string", description: "可选：指定已连接账号 ID（同平台多账号时使用）" },
+        profileId: { type: "string", description: "可选：指定目标独立浏览器账号空间 ID（如 slot-2）" },
         autoPublish: { type: "boolean", default: false },
         sourceWindowId: { type: "integer", description: "可选：目标窗口 ID；省略时用最后聚焦窗口" },
         data: {
@@ -135,8 +139,35 @@ const TOOLS = [
   },
   {
     name: "postpilot_check_accounts",
-    description: "通过本机 bridge 读取扩展缓存的平台账号信息。",
+    description: "通过本机 bridge 读取所有已连接平台与各平台下的多个账号（含在线态、独立账号空间、主页与按号统计）。",
     inputSchema: { type: "object" as const, properties: {} },
+  },
+  {
+    name: "postpilot_connect_account",
+    description: "为指定平台拉起独立隔离浏览器账号空间窗口，支持同平台连接第 2、第 N 个账号而不挤掉主账号登录态。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        platform: {
+          type: "string",
+          description: "平台 key，例如 bilibili / douyin / rednote / weixinchannel / youtube / x",
+        },
+        profileLabel: { type: "string", description: "可选：独立账号空间备注名，如「矩阵二号」「英文出海号」" },
+        profileId: { type: "string", description: "可选：复用已有账号空间 ID" },
+      },
+      required: ["platform"],
+    },
+  },
+  {
+    name: "postpilot_remove_account",
+    description: "从本地多账号注册表中移除指定账号槽位。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        accountId: { type: "string", description: "由 postpilot_check_accounts 返回的账号 ID" },
+      },
+      required: ["accountId"],
+    },
   },
   {
     name: "postpilot_get_profile",
@@ -446,12 +477,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       try {
         const result = await bridgePublish(
           {
-            platforms: platformIds.map((name) => ({ name })),
+            platforms: platformIds.map((name) => ({
+              name,
+              ...(typeof a.accountId === "string" && a.accountId ? { accountId: a.accountId } : {}),
+              ...(typeof a.profileId === "string" && a.profileId ? { profileId: a.profileId } : {}),
+            })),
             isAutoPublish: a.autoPublish === true,
             data,
             ...(variants ? { variants } : {}),
           },
           Number.isInteger(a.sourceWindowId) ? a.sourceWindowId : undefined,
+          typeof a.profileId === "string" && a.profileId ? a.profileId : undefined,
         );
         return jsonResult({
           ...result,
@@ -497,7 +533,33 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     case "postpilot_check_accounts": {
       try {
-        return jsonResult({ accounts: await bridgeAccounts() });
+        return jsonResult(await bridgeAccounts());
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_connect_account": {
+      if (typeof a.platform !== "string" || !a.platform.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+      try {
+        return jsonResult(
+          await bridgeOpenAccountProfile({
+            accountKey: a.platform.trim(),
+            ...(typeof a.profileLabel === "string" && a.profileLabel.trim()
+              ? { profileLabel: a.profileLabel.trim() }
+              : {}),
+            ...(typeof a.profileId === "string" && a.profileId.trim() ? { profileId: a.profileId.trim() } : {}),
+          }),
+        );
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_remove_account": {
+      if (typeof a.accountId !== "string" || !a.accountId.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+      try {
+        return jsonResult(await bridgeRemoveConnectedAccount(a.accountId.trim()));
       } catch (error) {
         return bridgeFailure(error);
       }

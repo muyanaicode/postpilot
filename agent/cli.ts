@@ -11,6 +11,7 @@ import {
   bridgeDraftSave,
   bridgeDrafts,
   bridgeEngineExecute,
+  bridgeOpenAccountProfile,
   bridgePlatforms,
   bridgePublish,
   bridgeQueueCancel,
@@ -20,6 +21,7 @@ import {
   bridgeQueueTick,
   bridgeRecipes,
   bridgeReloadExtension,
+  bridgeRemoveConnectedAccount,
   bridgeSyncRecipes,
   bridgeTask,
   bridgeWeChatMpDeleteConfig,
@@ -84,6 +86,10 @@ async function main() {
     options: {
       input: { type: "string" },
       brand: { type: "string" },
+      platform: { type: "string" },
+      label: { type: "string" },
+      profile: { type: "string" },
+      id: { type: "string" },
       help: { type: "boolean" },
     },
   });
@@ -95,6 +101,8 @@ async function main() {
         "whoami",
         "platforms",
         "accounts",
+        "account-connect",
+        "account-remove",
         "matrix",
         "drafts",
         "draft",
@@ -242,7 +250,34 @@ async function main() {
       };
     }
   }
-  if (command === "accounts") return { accounts: await bridgeAccounts() };
+  if (command === "accounts") return await bridgeAccounts();
+  if (command === "account-connect") {
+    const data = await readOptionalInput(values);
+    const accountKey =
+      (typeof values.platform === "string" && values.platform.trim()) ||
+      (typeof data.platform === "string" && data.platform.trim()) ||
+      (typeof data.accountKey === "string" && data.accountKey.trim()) ||
+      "";
+    if (!accountKey) fail("INVALID_INPUT");
+    return await bridgeOpenAccountProfile({
+      accountKey,
+      ...(values.label || typeof data.profileLabel === "string"
+        ? { profileLabel: String(values.label || data.profileLabel).trim() }
+        : {}),
+      ...(values.profile || typeof data.profileId === "string"
+        ? { profileId: String(values.profile || data.profileId).trim() }
+        : {}),
+    });
+  }
+  if (command === "account-remove") {
+    const data = await readOptionalInput(values);
+    const accountId =
+      (typeof values.id === "string" && values.id.trim()) ||
+      (typeof data.accountId === "string" && data.accountId.trim()) ||
+      "";
+    if (!accountId) fail("INVALID_INPUT");
+    return await bridgeRemoveConnectedAccount(accountId);
+  }
   if (command === "matrix") return { capabilities: await bridgeCapabilities() };
   if (command === "queue") {
     const filter = await readOptionalInput(values);
@@ -287,7 +322,9 @@ async function main() {
       return await bridgeWeChatMpGetConfig();
     }
     if (data.delete === true) {
-      return await bridgeWeChatMpDeleteConfig();
+      return await bridgeWeChatMpDeleteConfig(
+        typeof data.accountId === "string" ? data.accountId : typeof data.appId === "string" ? data.appId : undefined,
+      );
     }
     return await bridgeWeChatMpSaveConfig(data);
   }

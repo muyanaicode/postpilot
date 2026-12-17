@@ -15,6 +15,8 @@ export type WeChatMpAccountType = "service" | "subscription_verified" | "subscri
 export type WeChatMpPublishMode = "draft_only" | "freepublish";
 
 export interface WeChatMpLocalConfig {
+  id?: string;
+  label?: string;
   mode: "direct" | "console_proxy";
   appId?: string;
   appSecret?: string;
@@ -27,8 +29,23 @@ export interface WeChatMpLocalConfig {
   updatedAt: string;
 }
 
+export interface WeChatMpAccountSummary {
+  id: string;
+  label: string;
+  mode: "direct" | "console_proxy";
+  appIdMasked?: string;
+  consoleOrigin?: string;
+  accountType: WeChatMpAccountType;
+  defaultPublishMode: WeChatMpPublishMode;
+  verifiedAt?: string | null;
+  lastError?: string | null;
+  updatedAt: string;
+}
+
 export interface WeChatMpConfigSummary {
   configured: boolean;
+  id?: string;
+  label?: string;
   mode?: "direct" | "console_proxy";
   appIdMasked?: string;
   consoleOrigin?: string;
@@ -37,9 +54,12 @@ export interface WeChatMpConfigSummary {
   verifiedAt?: string | null;
   lastError?: string | null;
   updatedAt?: string;
+  accounts?: WeChatMpAccountSummary[];
 }
 
 export interface WeChatMpPublishParams {
+  accountId?: string;
+  appId?: string;
   title: string;
   contentHtml: string;
   author?: string;
@@ -151,35 +171,74 @@ function sanitizePublishMode(raw: unknown): WeChatMpPublishMode {
   return raw === "draft_only" ? "draft_only" : "freepublish";
 }
 
-export async function readLocalWeChatMpConfig(): Promise<WeChatMpLocalConfig | null> {
+function normalizeWeChatEntry(raw: Partial<WeChatMpLocalConfig>, idx: number): WeChatMpLocalConfig | null {
+  if (!raw || typeof raw !== "object") return null;
+  const mode = raw.mode === "console_proxy" ? "console_proxy" : "direct";
+  if (mode === "direct" && (!raw.appId || !raw.appSecret)) return null;
+  if (mode === "console_proxy" && (!raw.consoleOrigin || !raw.pairKey)) return null;
+  const appId = typeof raw.appId === "string" && raw.appId.trim() ? raw.appId.trim() : undefined;
+  const id =
+    typeof raw.id === "string" && raw.id.trim()
+      ? raw.id.trim()
+      : appId
+        ? `weixin:api:${appId}`
+        : `weixin:api:account-${idx + 1}`;
+  const label =
+    typeof raw.label === "string" && raw.label.trim()
+      ? raw.label.trim()
+      : appId
+        ? `微信公众号 (${maskWeChatAppId(appId)})`
+        : "微信公众号 (官方 API)";
+  return {
+    id,
+    label,
+    mode,
+    appId,
+    appSecret: typeof raw.appSecret === "string" ? raw.appSecret.trim() : undefined,
+    consoleOrigin: typeof raw.consoleOrigin === "string" ? raw.consoleOrigin.trim().replace(/\/+$/, "") : undefined,
+    pairKey: typeof raw.pairKey === "string" ? raw.pairKey.trim() : undefined,
+    accountType: sanitizeAccountType(raw.accountType),
+    defaultPublishMode: sanitizePublishMode(raw.defaultPublishMode),
+    verifiedAt: typeof raw.verifiedAt === "string" ? raw.verifiedAt : null,
+    lastError: typeof raw.lastError === "string" ? raw.lastError : null,
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : new Date().toISOString(),
+  };
+}
+
+export async function readAllLocalWeChatMpConfigs(): Promise<WeChatMpLocalConfig[]> {
   try {
-    const raw = JSON.parse(await readFile(wechatConfigFilePath(), "utf8")) as Partial<WeChatMpLocalConfig>;
-    if (!raw || typeof raw !== "object") return null;
-    const mode = raw.mode === "console_proxy" ? "console_proxy" : "direct";
-    if (mode === "direct" && (!raw.appId || !raw.appSecret)) return null;
-    if (mode === "console_proxy" && (!raw.consoleOrigin || !raw.pairKey)) return null;
-    return {
-      mode,
-      appId: typeof raw.appId === "string" ? raw.appId.trim() : undefined,
-      appSecret: typeof raw.appSecret === "string" ? raw.appSecret.trim() : undefined,
-      consoleOrigin: typeof raw.consoleOrigin === "string" ? raw.consoleOrigin.trim().replace(/\/+$/, "") : undefined,
-      pairKey: typeof raw.pairKey === "string" ? raw.pairKey.trim() : undefined,
-      accountType: sanitizeAccountType(raw.accountType),
-      defaultPublishMode: sanitizePublishMode(raw.defaultPublishMode),
-      verifiedAt: typeof raw.verifiedAt === "string" ? raw.verifiedAt : null,
-      lastError: typeof raw.lastError === "string" ? raw.lastError : null,
-      updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : new Date().toISOString(),
-    };
+    const raw = JSON.parse(await readFile(wechatConfigFilePath(), "utf8")) as
+      | (Partial<WeChatMpLocalConfig> & { accounts?: Partial<WeChatMpLocalConfig>[] })
+      | null;
+    if (!raw || typeof raw !== "object") return [];
+    if (Array.isArray(raw.accounts)) {
+      return raw.accounts
+        .map((entry, idx) => normalizeWeChatEntry(entry, idx))
+        .filter((entry): entry is WeChatMpLocalConfig => Boolean(entry));
+    }
+    const single = normalizeWeChatEntry(raw, 0);
+    return single ? [single] : [];
   } catch {
-    return null;
+    return [];
   }
 }
 
-export async function getLocalWeChatMpConfigSummary(): Promise<WeChatMpConfigSummary> {
-  const cfg = await readLocalWeChatMpConfig();
-  if (!cfg) return { configured: false };
+export async function readLocalWeChatMpConfig(accountIdOrAppId?: string): Promise<WeChatMpLocalConfig | null> {
+  const all = await readAllLocalWeChatMpConfigs();
+  if (!all.length) return null;
+  const target = (accountIdOrAppId || "").trim();
+  if (target) {
+    const matched = all.find((c) => c.id === target || c.appId === target || `weixin:api:${c.appId}` === target);
+    if (matched) return matched;
+  }
+  return all[0] ?? null;
+}
+
+function summarizeWeChatEntry(cfg: WeChatMpLocalConfig): WeChatMpAccountSummary {
+  const id = cfg.id || (cfg.appId ? `weixin:api:${cfg.appId}` : "weixin:api:default");
   return {
-    configured: true,
+    id,
+    label: cfg.label || (cfg.appId ? `微信公众号 (${maskWeChatAppId(cfg.appId)})` : "微信公众号 (官方 API)"),
     mode: cfg.mode,
     ...(cfg.appId ? { appIdMasked: maskWeChatAppId(cfg.appId) } : {}),
     ...(cfg.consoleOrigin ? { consoleOrigin: cfg.consoleOrigin } : {}),
@@ -191,9 +250,58 @@ export async function getLocalWeChatMpConfigSummary(): Promise<WeChatMpConfigSum
   };
 }
 
-export async function deleteLocalWeChatMpConfig(): Promise<boolean> {
+export async function getLocalWeChatMpConfigSummary(): Promise<WeChatMpConfigSummary> {
+  const all = await readAllLocalWeChatMpConfigs();
+  if (!all.length) return { configured: false, accounts: [] };
+  const accounts = all.map(summarizeWeChatEntry);
+  const primary = accounts[0];
+  return {
+    configured: true,
+    id: primary.id,
+    label: primary.label,
+    mode: primary.mode,
+    ...(primary.appIdMasked ? { appIdMasked: primary.appIdMasked } : {}),
+    ...(primary.consoleOrigin ? { consoleOrigin: primary.consoleOrigin } : {}),
+    accountType: primary.accountType,
+    defaultPublishMode: primary.defaultPublishMode,
+    verifiedAt: primary.verifiedAt ?? null,
+    lastError: primary.lastError ?? null,
+    updatedAt: primary.updatedAt,
+    accounts,
+  };
+}
+
+async function persistWeChatAccounts(accounts: WeChatMpLocalConfig[]): Promise<void> {
+  if (!accounts.length) {
+    await unlink(wechatConfigFilePath()).catch(() => undefined);
+    clearLocalWeChatTokenCache();
+    return;
+  }
+  const home = resolvePostPilotHome();
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  const target = wechatConfigFilePath();
+  // Write backward-compatible primary fields alongside the full multi-account `accounts` array
+  const primary = accounts[0];
+  const payload = {
+    ...primary,
+    accounts,
+  };
+  await writeFile(target, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+  await chmod(target, 0o600);
+}
+
+export async function deleteLocalWeChatMpConfig(accountIdOrAppId?: string): Promise<boolean> {
   try {
-    await unlink(wechatConfigFilePath());
+    const target = (accountIdOrAppId || "").trim();
+    if (!target) {
+      await unlink(wechatConfigFilePath());
+      clearLocalWeChatTokenCache();
+      return true;
+    }
+    const all = await readAllLocalWeChatMpConfigs();
+    const filtered = all.filter((c) => c.id !== target && c.appId !== target && `weixin:api:${c.appId}` !== target);
+    if (filtered.length === all.length) return false;
+    await persistWeChatAccounts(filtered);
     clearLocalWeChatTokenCache();
     return true;
   } catch {
@@ -294,6 +402,8 @@ export async function verifyLocalWeChatMpCredentials(
 }
 
 export async function saveLocalWeChatMpConfig(input: {
+  id?: string;
+  label?: string;
   mode?: "direct" | "console_proxy";
   appId?: string;
   appSecret?: string;
@@ -309,7 +419,14 @@ export async function saveLocalWeChatMpConfig(input: {
   summary: WeChatMpConfigSummary;
   verifyError?: { code: string; errcode?: number; errmsg: string; egressIp?: string };
 }> {
-  const existing = await readLocalWeChatMpConfig();
+  const allExisting = await readAllLocalWeChatMpConfigs();
+  const matchKey = (input.id || input.appId || "").trim();
+  const existing = matchKey
+    ? (allExisting.find((c) => c.id === matchKey || c.appId === matchKey || `weixin:api:${c.appId}` === matchKey) ??
+      null)
+    : input.appId
+      ? null
+      : (allExisting[0] ?? null);
   const mode = input.mode ?? existing?.mode ?? (input.consoleOrigin && input.pairKey ? "console_proxy" : "direct");
   const accountType = sanitizeAccountType(input.accountType ?? existing?.accountType);
   const defaultPublishMode = sanitizePublishMode(input.defaultPublishMode ?? existing?.defaultPublishMode);
@@ -324,9 +441,20 @@ export async function saveLocalWeChatMpConfig(input: {
     if (!consoleOrigin || !pairKey) {
       throw new Error("WECHAT_PROXY_CONFIG_INCOMPLETE");
     }
+    const appId = input.appId?.trim() || existing?.appId;
+    const id =
+      input.id?.trim() ||
+      existing?.id ||
+      (appId ? `weixin:api:${appId}` : `weixin:api:proxy-${allExisting.length + 1}`);
+    const label =
+      input.label?.trim() ||
+      existing?.label ||
+      (appId ? `微信公众号 (${maskWeChatAppId(appId)})` : "微信公众号 (官方 API)");
     nextCfg = {
+      id,
+      label,
       mode: "console_proxy",
-      appId: input.appId?.trim() || existing?.appId,
+      appId,
       consoleOrigin,
       pairKey,
       accountType,
@@ -362,7 +490,11 @@ export async function saveLocalWeChatMpConfig(input: {
         }
       }
     }
+    const id = input.id?.trim() || existing?.id || `weixin:api:${appId}`;
+    const label = input.label?.trim() || existing?.label || `微信公众号 (${maskWeChatAppId(appId)})`;
     nextCfg = {
+      id,
+      label,
       mode: "direct",
       appId,
       appSecret,
@@ -374,11 +506,9 @@ export async function saveLocalWeChatMpConfig(input: {
     };
   }
 
-  const home = resolvePostPilotHome();
-  await mkdir(home, { recursive: true, mode: 0o700 });
-  const target = wechatConfigFilePath();
-  await writeFile(target, `${JSON.stringify(nextCfg, null, 2)}\n`, { mode: 0o600 });
-  await chmod(target, 0o600);
+  const nextList = allExisting.filter((c) => c.id !== nextCfg.id && !(nextCfg.appId && c.appId === nextCfg.appId));
+  nextList.push(nextCfg);
+  await persistWeChatAccounts(nextList);
   const summary = await getLocalWeChatMpConfigSummary();
   return { ok: !verifyError, summary, ...(verifyError ? { verifyError } : {}) };
 }
@@ -472,7 +602,7 @@ export async function executeLocalWeChatMpPublish(
   params: WeChatMpPublishParams,
   overrideConfig?: WeChatMpLocalConfig,
 ): Promise<WeChatMpPublishReceipt> {
-  const cfg = overrideConfig ?? (await readLocalWeChatMpConfig());
+  const cfg = overrideConfig ?? (await readLocalWeChatMpConfig(params.accountId || params.appId));
   if (!cfg) {
     return {
       ok: false,

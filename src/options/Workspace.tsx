@@ -34,6 +34,16 @@ import { type Variant, hasPublishableContent, lint } from "~postpilot/adapt";
 import { AI_CONFIG_KEY, type AiConfig, aiAdapt, ruleAdaptAll } from "~postpilot/ai";
 import { DIRECTORY_CHANNELS } from "~postpilot/channel-directory";
 import {
+  CONNECTED_ACCOUNTS_STORAGE_KEY,
+  type ConnectedAccountRecord,
+  type ConnectedAccountsSnapshot,
+  formatPlatformAccountSuffix,
+  parseConnectedAccountsSnapshot,
+  readStoredConnectedAccountsSnapshot,
+  resolveAccountKeyForPlatformName,
+  resolveSelectedAccountsForPlatform,
+} from "~postpilot/connected-accounts";
+import {
   CONSOLE_BRAND_STORAGE_KEY,
   type ConsoleBrandPreference,
   GTM_SUITE_CTA_LABEL,
@@ -163,7 +173,26 @@ export default function Workspace() {
   const modeApplied = useRef(false);
   const storage = useMemo(() => new Storage({ area: "local" }), []);
   const [accountCache] = useStorage({ key: ACCOUNT_INFO_STORAGE_KEY, instance: storage });
+  const [connectedSnapshot, setConnectedSnapshot] = useState<ConnectedAccountsSnapshot | null>(null);
   const [extraConfigCache] = useStorage({ key: EXTRA_CONFIG_STORAGE_KEY, instance: storage });
+  useEffect(() => {
+    if (typeof chrome === "undefined" || !chrome.storage?.local) return;
+    let active = true;
+    void readStoredConnectedAccountsSnapshot().then((snap) => {
+      if (active && snap) setConnectedSnapshot(snap);
+    });
+    const onChanged = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+      if (areaName !== "local") return;
+      if (!Object.prototype.hasOwnProperty.call(changes, CONNECTED_ACCOUNTS_STORAGE_KEY)) return;
+      const nextSnap = parseConnectedAccountsSnapshot(changes[CONNECTED_ACCOUNTS_STORAGE_KEY]?.newValue);
+      if (nextSnap) setConnectedSnapshot(nextSnap);
+    };
+    chrome.storage.onChanged?.addListener(onChanged);
+    return () => {
+      active = false;
+      chrome.storage.onChanged?.removeListener(onChanged);
+    };
+  }, []);
   const [aiConfig, setAiConfig] = useState<AiConfig>({ url: "", token: "" });
   const [aiConfigReady, setAiConfigReady] = useState(false);
   const [bridgeOnline, setBridgeOnline] = useState(false);
@@ -239,7 +268,7 @@ export default function Workspace() {
 
   useEffect(() => {
     getPlatformInfos().then(setPlatforms).catch(report);
-  }, [accountCache, extraConfigCache]);
+  }, [accountCache, connectedSnapshot, extraConfigCache]);
   useEffect(() => {
     if (nav !== "drafts") return;
     let active = true;
@@ -441,16 +470,73 @@ export default function Workspace() {
       ? Math.max(0, knownProfile.bodyMax - currentTags.reduce((sum, tag) => sum + [...tag].length + 2, 0))
       : undefined;
   const tagLimit = view === "version" ? knownProfile?.tagMax : undefined;
+  const allConnectedRecords: ConnectedAccountRecord[] = connectedSnapshot?.records ?? [];
+  const connectedRecordsForPlatform = (platform: PlatformInfo | undefined): ConnectedAccountRecord[] => {
+    if (!platform) return [];
+    if (Array.isArray(platform.connectedAccounts) && platform.connectedAccounts.length > 0) {
+      return platform.connectedAccounts;
+    }
+    const key = resolveAccountKeyForPlatformName(platform.accountKey || platform.name);
+    const matched = allConnectedRecords.filter((r) => resolveAccountKeyForPlatformName(r.accountKey) === key);
+    if (matched.length > 0) return matched;
+    if (platform.accountInfo?.username) {
+      return [
+        {
+          id: `${key}:profile-default:${String(platform.accountInfo.accountId || platform.accountInfo.username)}`,
+          accountKey: key,
+          providerAccountId: String(platform.accountInfo.accountId || platform.accountInfo.username),
+          username: platform.accountInfo.username,
+          avatarUrl: platform.accountInfo.avatarUrl,
+          profileUrl: platform.accountInfo.profileUrl,
+          source: "browser_profile",
+          profileId: "profile-default",
+          profileLabel: locale.toLowerCase().startsWith("zh") ? "默认空间" : "Default",
+          state: "connected",
+          isDefaultForPlatform: true,
+          lastVerifiedAt: Date.now(),
+        },
+      ];
+    }
+    return [];
+  };
+  const togglePlatformAccount = (platformName: string, accountId: string, allForPlatform: ConnectedAccountRecord[]) => {
+    if (!draft) return;
+    const current = draft.platformAccounts?.[platformName];
+    const currentIds =
+      Array.isArray(current) && current.length > 0
+        ? current
+        : [(allForPlatform.find((a) => a.state === "connected") ?? allForPlatform[0])?.id].filter((x): x is string =>
+            Boolean(x),
+          );
+    const exists = currentIds.includes(accountId);
+    const nextIds = exists ? currentIds.filter((id) => id !== accountId) : [...currentIds, accountId];
+    const nextMap = { ...(draft.platformAccounts ?? {}) };
+    if (nextIds.length > 0) {
+      nextMap[platformName] = nextIds;
+    } else {
+      delete nextMap[platformName];
+    }
+    const nextPlatforms =
+      nextIds.length > 0 && !selected.includes(platformName) ? [...selected, platformName] : selected;
+    editor.update({ platforms: nextPlatforms, platformAccounts: nextMap });
+    setChecked(false);
+  };
   const matchingAdapters = localized.filter(
     (platform) =>
       availability !== "directory" &&
+      (availability !== "connected" || connectedRecordsForPlatform(platform).some((a) => a.state !== "needs_reauth")) &&
       (catalogKind === "all" || platform.type.toLowerCase() === catalogKind) &&
       (region === "all" || (region === "cn") === Boolean(platform.tags?.includes("CN"))) &&
-      `${platform.platformName} ${platform.homeUrl}`.toLowerCase().includes(query.toLowerCase()),
+      `${platform.platformName} ${platform.homeUrl} ${connectedRecordsForPlatform(platform)
+        .map((a) => a.username)
+        .join(" ")}`
+        .toLowerCase()
+        .includes(query.toLowerCase()),
   );
   const matchingDirectory = DIRECTORY_CHANNELS.filter(
     (channel) =>
       availability !== "adapter" &&
+      availability !== "connected" &&
       region !== "cn" &&
       (catalogKind === "all" || channel.kinds.includes(catalogKind as Draft["contentType"])) &&
       `${channel.name} ${channel.homeUrl}`.toLowerCase().includes(query.toLowerCase()),
@@ -855,15 +941,27 @@ export default function Workspace() {
           },
         ]),
       );
+      const expandedPlatforms = snapshot.platforms.flatMap((id) => {
+        const platform = targets.find((item) => item.name === id);
+        if (!platform || platform.type.toLowerCase() !== snapshot.contentType) throw uiError("wsWrongChannel");
+        const chosenAccounts = resolveSelectedAccountsForPlatform(id, snapshot.platformAccounts, allConnectedRecords);
+        if (chosenAccounts.length > 0) {
+          return chosenAccounts.map((acct) => ({
+            name: id,
+            accountId: acct.id,
+            accountName: acct.username,
+            profileId: acct.profileId,
+            injectUrl: platform.injectUrl,
+            extraConfig: platform.extraConfig,
+          }));
+        }
+        return [{ name: id, injectUrl: platform.injectUrl, extraConfig: platform.extraConfig }];
+      });
       const request: SyncData = {
         data,
         variants,
         isAutoPublish: snapshot.autoPublish ?? false,
-        platforms: snapshot.platforms.map((id) => {
-          const platform = targets.find((item) => item.name === id);
-          if (!platform || platform.type.toLowerCase() !== snapshot.contentType) throw uiError("wsWrongChannel");
-          return { name: id, injectUrl: platform.injectUrl, extraConfig: platform.extraConfig };
-        }),
+        platforms: expandedPlatforms,
       };
       const destinations = getPublishTargets(request).map(({ platform, url }) => ({
         platform,
@@ -1059,6 +1157,12 @@ export default function Workspace() {
   function platformRow(platform: PlatformInfo, configurable = true) {
     const compatible = platform.type.toLowerCase() === draft?.contentType;
     const openUrl = [platform.injectUrl, platform.homeUrl].find((url) => /^https?:\/\//.test(url ?? ""));
+    const platAccounts = connectedRecordsForPlatform(platform);
+    const activePlatAccounts = platAccounts.filter((a) => a.state !== "needs_reauth");
+    const chosenIds = resolveSelectedAccountsForPlatform(platform.name, draft?.platformAccounts, platAccounts).map(
+      (a) => a.id,
+    );
+    const accountSummary = formatPlatformAccountSuffix(activePlatAccounts, 2);
     return (
       <div className="pp-channel" key={platform.name}>
         <label className="pp-channel-select">
@@ -1071,18 +1175,76 @@ export default function Workspace() {
           />
           <PlatformLogo id={platform.name} name={platform.platformName} />
           <span className="pp-channel-copy">
-            <strong>{platform.platformName}</strong>
+            <strong style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+              <span>{platform.platformName}</span>
+              {activePlatAccounts.length > 0 && <span className="pp-dot pp-dot-ok" aria-hidden="true" />}
+              {accountSummary && (
+                <span className="pp-account-meta" data-channel-connected-accounts={platform.name}>
+                  {accountSummary}
+                </span>
+              )}
+            </strong>
             <small>{domain(platform.homeUrl)}</small>
-            <small>{t("wsAdapter")}</small>
             <small>
-              {platform.accountInfo?.username
-                ? t("wsCachedAccount", platform.accountInfo.username)
-                : t("wsAccountUnknown")}
+              {activePlatAccounts.length > 0
+                ? t("wsCachedAccount", accountSummary)
+                : platAccounts.length > 0
+                  ? locale.toLowerCase().startsWith("zh")
+                    ? `需重新登录 · ${platAccounts[0].username}`
+                    : `Needs login · ${platAccounts[0].username}`
+                  : t("wsAccountUnknown")}
             </small>
+            {platAccounts.length > 1 && compatible && (
+              <div
+                className="pp-channel-multi-accounts"
+                onClick={(event) => event.stopPropagation()}
+                onKeyDown={(event) => event.stopPropagation()}>
+                {platAccounts.map((acct) => {
+                  const checkedAcct = chosenIds.includes(acct.id);
+                  return (
+                    <label key={acct.id} className="pp-channel-account-toggle" data-channel-account-option={acct.id}>
+                      <input
+                        type="checkbox"
+                        aria-label={`${platform.platformName} · ${acct.username}`}
+                        checked={checkedAcct}
+                        onChange={() => togglePlatformAccount(platform.name, acct.id, platAccounts)}
+                      />
+                      <span
+                        className={`pp-dot ${acct.state === "connected" ? "pp-dot-ok" : acct.state === "standby" ? "pp-dot-warn" : "pp-dot-error"}`}
+                        aria-hidden="true"
+                      />
+                      <span>{acct.username}</span>
+                      <span className="pp-account-meta">{acct.profileLabel}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
             {!compatible && <small>{t("wsWrongChannel")}</small>}
           </span>
         </label>
         <span className="pp-channel-actions">
+          <button
+            type="button"
+            data-action="channel-add-account"
+            data-platform-key={resolveAccountKeyForPlatformName(platform.accountKey || platform.name)}
+            onClick={() => {
+              void chrome.runtime
+                .sendMessage({
+                  action: "POSTPILOT_OPEN_ACCOUNT_PROFILE_LOGIN",
+                  accountKey: resolveAccountKeyForPlatformName(platform.accountKey || platform.name),
+                  targetUrl: openUrl,
+                })
+                .then((res) => {
+                  if (!res?.ok && openUrl) window.open(openUrl, "_blank", "noopener,noreferrer");
+                })
+                .catch(() => {
+                  if (openUrl) window.open(openUrl, "_blank", "noopener,noreferrer");
+                });
+            }}>
+            <Plus size={12} aria-hidden="true" />
+            {t("wsAddAccount")}
+          </button>
           {openUrl && (
             <a
               className="pp-channel-open"
@@ -1130,6 +1292,7 @@ export default function Workspace() {
             value={availability}
             onChange={(event) => setAvailability(event.target.value)}>
             <option value="all">{t("wsAllAvailability")}</option>
+            <option value="connected">{t("wsConnectedOnly")}</option>
             <option value="adapter">{t("wsAdapterOnly")}</option>
             <option value="directory">{t("wsDirectoryOnly")}</option>
           </select>
@@ -1421,6 +1584,13 @@ export default function Workspace() {
                             const platform = byId.get(id);
                             const entry = issues.find((item) => item.key === id);
                             const active = view !== "master" && targetId === id;
+                            const chosenAccts = resolveSelectedAccountsForPlatform(
+                              id,
+                              draft?.platformAccounts,
+                              connectedRecordsForPlatform(platform),
+                            );
+                            const recipientAcctLabel = formatPlatformAccountSuffix(chosenAccts, 1);
+                            const hasLiveAccount = chosenAccts.some((a) => a.state !== "needs_reauth");
                             return (
                               <div className={`pp-recipient ${active ? "is-active" : ""}`} key={id}>
                                 <button
@@ -1435,6 +1605,17 @@ export default function Workspace() {
                                   }}>
                                   <PlatformLogo id={id} name={platform?.platformName ?? id} />
                                   <span>{platform?.platformName ?? id}</span>
+                                  {recipientAcctLabel && (
+                                    <>
+                                      <span
+                                        className={`pp-dot ${hasLiveAccount ? "pp-dot-ok" : "pp-dot-warn"}`}
+                                        aria-hidden="true"
+                                      />
+                                      <span className="pp-recipient-account" data-recipient-account={id}>
+                                        {recipientAcctLabel}
+                                      </span>
+                                    </>
+                                  )}
                                   {checked && <span className={`pp-dot pp-dot-${checkLevel(entry)}`} />}
                                 </button>
                                 <button
@@ -2238,7 +2419,16 @@ export default function Workspace() {
                     data-action="refresh-accounts"
                     onClick={() =>
                       void chrome.runtime
-                        .sendMessage({ action: "MULTIPOST_EXTENSION_REFRESH_ACCOUNT_INFOS", data: { isFocused: true } })
+                        .sendMessage({ action: "POSTPILOT_PROBE_CONNECTED_ACCOUNTS" })
+                        .then((res) => {
+                          if (!res?.ok) {
+                            return chrome.runtime.sendMessage({
+                              action: "MULTIPOST_EXTENSION_REFRESH_ACCOUNT_INFOS",
+                              data: { isFocused: true },
+                            });
+                          }
+                          return getPlatformInfos().then(setPlatforms);
+                        })
                         .catch(report)
                     }>
                     {t("wsRefreshAccounts")}
@@ -2337,23 +2527,33 @@ export default function Workspace() {
               </div>
             )}
             <div className="pp-channel-list">
-              {publication.request.platforms.map((item) => (
-                <div className="pp-channel" key={item.name}>
-                  <span className="pp-channel-copy">
-                    <strong>{byId.get(item.name)?.platformName ?? item.name}</strong>
-                    <small>
-                      {byId.get(item.name)?.accountInfo?.username
-                        ? t("wsCachedAccount", byId.get(item.name)!.accountInfo!.username)
-                        : t("wsAccountUnknown")}
-                    </small>
-                    {publication.targets
-                      .filter((target) => target.platform === item.name && target.url)
-                      .map((target) => (
-                        <small key={target.url}>{t("wsTargetWillOpen", target.url!)}</small>
-                      ))}
-                  </span>
-                </div>
-              ))}
+              {publication.request.platforms.map((item, idx) => {
+                const targetPlatform = byId.get(item.name);
+                const acctDisplay = item.accountName || targetPlatform?.accountInfo?.username;
+                const matchedAcct = item.accountId
+                  ? allConnectedRecords.find((r) => r.id === item.accountId)
+                  : undefined;
+                return (
+                  <div className="pp-channel" key={`${item.name}-${item.accountId ?? idx}`}>
+                    <span className="pp-channel-copy">
+                      <strong>
+                        {targetPlatform?.platformName ?? item.name}
+                        {acctDisplay ? ` · ${acctDisplay}` : ""}
+                      </strong>
+                      <small>
+                        {acctDisplay
+                          ? `${t("wsCachedAccount", acctDisplay)}${matchedAcct?.profileLabel ? ` (${matchedAcct.profileLabel})` : ""}`
+                          : t("wsAccountUnknown")}
+                      </small>
+                      {publication.targets
+                        .filter((target) => target.platform === item.name && target.url)
+                        .map((target) => (
+                          <small key={target.url}>{t("wsTargetWillOpen", target.url!)}</small>
+                        ))}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
             <p className="pp-muted">{t("wsPublishDisclaimer")}</p>
           </div>

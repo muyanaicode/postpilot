@@ -9,6 +9,7 @@ export async function getDouyinAccountInfo(): Promise<AccountInfo> {
       "Content-Type": "application/json",
     },
     credentials: "include", // 包含cookie以确保认证
+    signal: AbortSignal.timeout(10_000),
   });
 
   if (!response.ok) {
@@ -27,7 +28,8 @@ export async function getDouyinAccountInfo(): Promise<AccountInfo> {
     username: responseData.user.nickname,
     description: responseData.user.signature,
     profileUrl: `https://www.douyin.com/user/${responseData.user.sec_uid}`,
-    avatarUrl: responseData.user.avatar_larger.url_list[0],
+    avatarUrl: responseData.user.avatar_larger?.url_list?.[0],
+    followerCount: typeof responseData.user.follower_count === "number" ? responseData.user.follower_count : undefined,
     extraData: responseData,
   };
 

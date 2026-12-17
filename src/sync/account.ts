@@ -1,4 +1,11 @@
 import { Storage } from "@plasmohq/storage";
+import {
+  CORE_ACCOUNT_KEYS,
+  type ConnectedAccountRecord,
+  readStoredConnectedAccountsSnapshot,
+  resolveAccountKeyForPlatformName,
+  sortConnectedAccounts,
+} from "~postpilot/connected-accounts";
 import { uiError } from "~postpilot/i18n";
 import { getAlipayAccountInfo } from "./account/alipay";
 import { getBilibiliAccountInfo } from "./account/bilibili";
@@ -6,17 +13,26 @@ import { getChejiahaoAccountInfo } from "./account/chejiahao";
 import { getDayuAccountInfo } from "./account/dayu";
 import { getDewuAccountInfo } from "./account/dewu";
 import { getDouyinAccountInfo } from "./account/douyin";
+import { getFacebookAccountInfo } from "./account/facebook";
+import { getInstagramAccountInfo } from "./account/instagram";
+import { getKuaishouAccountInfo } from "./account/kuaishou";
 import { LINKEDIN_PUBLISH_URL, getLinkedinAccountInfo } from "./account/linkedin";
 import { getNeteaseAccountInfo } from "./account/netease";
 import { getPinduoduoAccountInfo } from "./account/pinduoduo";
 import { getQiEAccountInfo } from "./account/qie";
 import { getRednoteAccountInfo } from "./account/rednote";
 import { getSohuAccountInfo } from "./account/sohu";
+import { getThreadsAccountInfo } from "./account/threads";
 import { getTiktokAccountInfo } from "./account/tiktok";
 import { getVivoVideoAccountInfo } from "./account/vivovideo";
+import { getWeiboAccountInfo } from "./account/weibo";
+import { getWeixinAccountInfo } from "./account/weixin";
+import { getWeixinChannelAccountInfo } from "./account/weixinchannel";
 import { getXAccountInfo } from "./account/x";
 import { getYicheAccountInfo } from "./account/yiche";
 import { getYidianAccountInfo } from "./account/yidian";
+import { getYoutubeAccountInfo } from "./account/youtube";
+import { getZhihuAccountInfo } from "./account/zhihu";
 import type { AccountInfo, PlatformInfo } from "./common";
 
 // 存储账号信息的键名
@@ -35,50 +51,113 @@ export const refreshAccountInfoMap: Record<
     accountKey: string;
     homeUrl: string;
     faviconUrl: string;
-    getAccountInfo: () => Promise<AccountInfo>;
+    getAccountInfo: () => Promise<AccountInfo | null>;
   }
 > = {
-  linkedin: {
-    platformName: chrome.i18n.getMessage("platformLinkedin"),
-    accountKey: "linkedin",
-    homeUrl: LINKEDIN_PUBLISH_URL,
-    faviconUrl: "https://static.licdn.com/aero-v1/sc/h/eahiplrwoq61f4uan012ia17i",
-    getAccountInfo: getLinkedinAccountInfo,
-  },
-  x: {
-    platformName: chrome.i18n.getMessage("platformX"),
-    accountKey: "x",
-    homeUrl: "https://x.com",
-    faviconUrl: "https://x.com/favicon.ico",
-    getAccountInfo: getXAccountInfo,
-  },
-  tiktok: {
-    platformName: chrome.i18n.getMessage("platformTiktok"),
-    accountKey: "tiktok",
-    homeUrl: "https://www.tiktok.com",
-    faviconUrl: "https://pic1.zhimg.com/80/v2-9ad49e8e52b473e4c366b69bc9653a45_1440w.png",
-    getAccountInfo: getTiktokAccountInfo,
+  bilibili: {
+    platformName: chrome.i18n.getMessage("platformBilibili") || "哔哩哔哩",
+    accountKey: "bilibili",
+    homeUrl: "https://member.bilibili.com/platform/home",
+    faviconUrl: "https://static.hdslb.com/images/favicon.ico",
+    getAccountInfo: getBilibiliAccountInfo,
   },
   douyin: {
-    platformName: chrome.i18n.getMessage("platformDouyin"),
+    platformName: chrome.i18n.getMessage("platformDouyin") || "抖音",
     accountKey: "douyin",
     homeUrl: "https://creator.douyin.com",
     faviconUrl: "https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico",
     getAccountInfo: getDouyinAccountInfo,
   },
   rednote: {
-    platformName: chrome.i18n.getMessage("platformRednote"),
+    platformName: chrome.i18n.getMessage("platformRednote") || "小红书",
     accountKey: "rednote",
     homeUrl: "https://creator.xiaohongshu.com",
     faviconUrl: "https://fe-video-qc.xhscdn.com/fe-platform/ed8fe781ce9e16c1bfac2cd962f0721edabe2e49.ico",
     getAccountInfo: getRednoteAccountInfo,
   },
-  bilibili: {
-    platformName: chrome.i18n.getMessage("platformBilibili"),
-    accountKey: "bilibili",
-    homeUrl: "https://t.bilibili.com",
-    faviconUrl: "https://static.hdslb.com/images/favicon.ico",
-    getAccountInfo: getBilibiliAccountInfo,
+  weixinchannel: {
+    platformName: chrome.i18n.getMessage("platformWeixinChannel") || "微信视频号",
+    accountKey: "weixinchannel",
+    homeUrl: "https://channels.weixin.qq.com/platform",
+    faviconUrl: "https://res.wx.qq.com/t/wx_fed/finder/helper/finder-helper-web/res/favicon-v2.ico",
+    getAccountInfo: getWeixinChannelAccountInfo,
+  },
+  weixin: {
+    platformName: chrome.i18n.getMessage("platformWeixin") || "微信公众号",
+    accountKey: "weixin",
+    homeUrl: "https://mp.weixin.qq.com/",
+    faviconUrl: "https://res.wx.qq.com/a/wx_fed/assets/res/NTI4MWU5.ico",
+    getAccountInfo: getWeixinAccountInfo,
+  },
+  kuaishou: {
+    platformName: chrome.i18n.getMessage("platformKuaishou") || "快手",
+    accountKey: "kuaishou",
+    homeUrl: "https://cp.kuaishou.com/article/publish/video",
+    faviconUrl: "https://static.yximgs.com/udata/pkg/fe/favicon.ico",
+    getAccountInfo: getKuaishouAccountInfo,
+  },
+  zhihu: {
+    platformName: chrome.i18n.getMessage("platformZhihu") || "知乎",
+    accountKey: "zhihu",
+    homeUrl: "https://www.zhihu.com/creator",
+    faviconUrl: "https://static.zhihu.com/heifetz/favicon.ico",
+    getAccountInfo: getZhihuAccountInfo,
+  },
+  weibo: {
+    platformName: chrome.i18n.getMessage("platformWeibo") || "微博",
+    accountKey: "weibo",
+    homeUrl: "https://weibo.com/",
+    faviconUrl: "https://weibo.com/favicon.ico",
+    getAccountInfo: getWeiboAccountInfo,
+  },
+  youtube: {
+    platformName: chrome.i18n.getMessage("platformYoutube") || "YouTube",
+    accountKey: "youtube",
+    homeUrl: "https://studio.youtube.com/",
+    faviconUrl: "https://www.youtube.com/favicon.ico",
+    getAccountInfo: getYoutubeAccountInfo,
+  },
+  x: {
+    platformName: chrome.i18n.getMessage("platformX") || "X",
+    accountKey: "x",
+    homeUrl: "https://x.com",
+    faviconUrl: "https://x.com/favicon.ico",
+    getAccountInfo: getXAccountInfo,
+  },
+  linkedin: {
+    platformName: chrome.i18n.getMessage("platformLinkedin") || "LinkedIn",
+    accountKey: "linkedin",
+    homeUrl: LINKEDIN_PUBLISH_URL,
+    faviconUrl: "https://static.licdn.com/aero-v1/sc/h/eahiplrwoq61f4uan012ia17i",
+    getAccountInfo: getLinkedinAccountInfo,
+  },
+  tiktok: {
+    platformName: chrome.i18n.getMessage("platformTiktok") || "TikTok",
+    accountKey: "tiktok",
+    homeUrl: "https://www.tiktok.com",
+    faviconUrl: "https://pic1.zhimg.com/80/v2-9ad49e8e52b473e4c366b69bc9653a45_1440w.png",
+    getAccountInfo: getTiktokAccountInfo,
+  },
+  facebook: {
+    platformName: chrome.i18n.getMessage("platformFacebook") || "Facebook",
+    accountKey: "facebook",
+    homeUrl: "https://www.facebook.com/",
+    faviconUrl: "https://www.facebook.com/favicon.ico",
+    getAccountInfo: getFacebookAccountInfo,
+  },
+  instagram: {
+    platformName: chrome.i18n.getMessage("platformInstagram") || "Instagram",
+    accountKey: "instagram",
+    homeUrl: "https://www.instagram.com/",
+    faviconUrl: "https://www.instagram.com/favicon.ico",
+    getAccountInfo: getInstagramAccountInfo,
+  },
+  threads: {
+    platformName: chrome.i18n.getMessage("platformThreads") || "Threads",
+    accountKey: "threads",
+    homeUrl: "https://www.threads.com/",
+    faviconUrl: "https://www.threads.com/favicon.ico",
+    getAccountInfo: getThreadsAccountInfo,
   },
   qie: {
     platformName: chrome.i18n.getMessage("platformQiE"),
@@ -250,27 +329,21 @@ export interface RefreshResult {
   unconfirmed: string[];
 }
 
-/**
- * 刷新所有平台的账号信息
- * @returns 所有账号信息的映射表和错误信息
- */
-export async function refreshAllAccountInfo(): Promise<RefreshResult> {
+async function refreshAccountKeyList(keys: readonly string[]): Promise<RefreshResult> {
   const results: Record<string, AccountInfo> = {};
   const errors: Record<string, string> = {};
   const unconfirmed: string[] = [];
 
-  // 并行刷新所有账号信息
   await Promise.allSettled(
-    Object.entries(refreshAccountInfoMap).map(async ([accountKey]) => {
+    keys.map(async (accountKey) => {
+      if (!accountKey || !Object.prototype.hasOwnProperty.call(refreshAccountInfoMap, accountKey)) return;
       try {
-        if (accountKey) {
-          const accountInfo = await refreshAccountInfo(accountKey);
-          if (accountInfo) {
-            results[accountKey] = accountInfo;
-          } else {
-            unconfirmed.push(accountKey);
-            errors[accountKey] = chrome.i18n.getMessage("wsAccountNotConfirmed");
-          }
+        const accountInfo = await refreshAccountInfo(accountKey);
+        if (accountInfo) {
+          results[accountKey] = accountInfo;
+        } else {
+          unconfirmed.push(accountKey);
+          errors[accountKey] = chrome.i18n.getMessage("wsAccountNotConfirmed");
         }
       } catch (error) {
         console.error("PostPilot account check unavailable", accountKey, error instanceof Error ? error.name : "Error");
@@ -286,16 +359,78 @@ export async function refreshAllAccountInfo(): Promise<RefreshResult> {
   };
 }
 
-export async function getAccountInfoFromPlatformInfos(platformInfos: PlatformInfo[]): Promise<PlatformInfo[]> {
-  const accountInfoMap: Record<string, AccountInfo> = (await storage.get(ACCOUNT_INFO_STORAGE_KEY)) || {};
+/**
+ * 仅探测 15 个核心创作者平台的实时登录态（2–4s 快速返回，避免长尾渠道阻塞）
+ */
+export async function refreshCoreAccountInfos(): Promise<RefreshResult> {
+  return refreshAccountKeyList(CORE_ACCOUNT_KEYS);
+}
 
-  return platformInfos.map((platformInfo) => ({
-    ...platformInfo,
-    accountInfo: accountInfoMap[platformInfo.accountKey],
-  }));
+/**
+ * 刷新所有平台的账号信息
+ * @returns 所有账号信息的映射表和错误信息
+ */
+export async function refreshAllAccountInfo(): Promise<RefreshResult> {
+  return refreshAccountKeyList(Object.keys(refreshAccountInfoMap));
+}
+
+function recordToLegacyAccountInfo(record: ConnectedAccountRecord): AccountInfo {
+  return {
+    provider: record.accountKey,
+    accountId: record.providerAccountId,
+    username: record.username,
+    description: record.description,
+    profileUrl: record.profileUrl,
+    avatarUrl: record.avatarUrl,
+    followerCount: record.followerCount,
+    extraData: {
+      connectedAccountId: record.id,
+      profileId: record.profileId,
+      profileLabel: record.profileLabel,
+      source: record.source,
+      state: record.state,
+    },
+  };
+}
+
+async function readConnectedAccountGroups(): Promise<Map<string, ConnectedAccountRecord[]>> {
+  const raw = await readStoredConnectedAccountsSnapshot();
+  const byKey = new Map<string, ConnectedAccountRecord[]>();
+  const records = Array.isArray(raw?.records) ? raw.records : [];
+  for (const record of records) {
+    if (!record?.accountKey || !record?.username) continue;
+    const key = resolveAccountKeyForPlatformName(record.accountKey);
+    const list = byKey.get(key) ?? [];
+    list.push(record);
+    byKey.set(key, list);
+  }
+  for (const [key, list] of byKey.entries()) {
+    byKey.set(key, sortConnectedAccounts(list));
+  }
+  return byKey;
+}
+
+export async function getAccountInfoFromPlatformInfos(platformInfos: PlatformInfo[]): Promise<PlatformInfo[]> {
+  const [accountInfoMap, connectedByKey] = await Promise.all([
+    storage.get<Record<string, AccountInfo>>(ACCOUNT_INFO_STORAGE_KEY).then((v) => v || {}),
+    readConnectedAccountGroups(),
+  ]);
+
+  return platformInfos.map((platformInfo) => {
+    const key = resolveAccountKeyForPlatformName(platformInfo.accountKey);
+    const connectedAccounts = connectedByKey.get(key) ?? [];
+    const primaryConnected = connectedAccounts.find((a) => a.state === "connected") ?? connectedAccounts[0];
+    return {
+      ...platformInfo,
+      accountInfo: primaryConnected
+        ? recordToLegacyAccountInfo(primaryConnected)
+        : accountInfoMap[platformInfo.accountKey],
+      connectedAccounts,
+    };
+  });
 }
 
 export async function getAccountInfoFromPlatformInfo(platformInfo: PlatformInfo): Promise<PlatformInfo> {
-  const accountInfoMap: Record<string, AccountInfo> = (await storage.get(ACCOUNT_INFO_STORAGE_KEY)) || {};
-  return { ...platformInfo, accountInfo: accountInfoMap[platformInfo.accountKey] };
+  const [result] = await getAccountInfoFromPlatformInfos([platformInfo]);
+  return result ?? platformInfo;
 }

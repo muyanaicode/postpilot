@@ -22,6 +22,9 @@ import { VideoInfoMap } from "./video";
 export interface SyncDataPlatform {
   name: string;
   publicationTargetId?: string;
+  accountId?: string;
+  accountName?: string;
+  profileId?: string;
   injectUrl?: string;
   extraConfig?:
     | {
@@ -110,6 +113,7 @@ export interface PlatformInfo {
   tags?: string[];
   accountKey: string;
   accountInfo?: AccountInfo;
+  connectedAccounts?: import("~postpilot/connected-accounts").ConnectedAccountRecord[];
   extraConfig?: unknown;
 }
 
@@ -120,6 +124,7 @@ export interface AccountInfo {
   description?: string;
   profileUrl?: string;
   avatarUrl?: string;
+  followerCount?: number;
   extraData: unknown;
 }
 
@@ -181,11 +186,19 @@ async function waitForTabLoad(tabId: number): Promise<void> {
 }
 
 export function getPublishTargets(data: SyncData) {
-  return data.platforms.flatMap((info) => {
+  const counts = new Map<string, number>();
+  for (const item of data.platforms) {
+    counts.set(item.name, (counts.get(item.name) ?? 0) + 1);
+  }
+  return data.platforms.flatMap((info, itemIndex) => {
     const platform = Object.prototype.hasOwnProperty.call(infoMap, info.name) ? infoMap[info.name] : undefined;
     if (!platform) throw uiError("wsWrongChannel");
+    const isMultiForPlatform = (counts.get(info.name) ?? 0) > 1;
+    const accountSuffix = isMultiForPlatform ? `#${info.accountId || info.profileId || String(itemIndex)}` : "";
     if (platform.runInBackground)
-      return [{ id: `${info.name}:0`, platform: info.name, url: undefined as string | undefined, info }];
+      return [
+        { id: `${info.name}:0${accountSuffix}`, platform: info.name, url: undefined as string | undefined, info },
+      ];
     const extra = info.extraConfig as { customInjectUrls?: string[] } | undefined;
     if (REQUIRED_PUBLISH_TARGETS.has(info.name) && !extra?.customInjectUrls?.length)
       throw uiError("wsTargetRequired", platform.platformName);
@@ -201,7 +214,12 @@ export function getPublishTargets(data: SyncData) {
     } catch {
       throw uiError("wsTargetInvalid");
     }
-    return validUrls.map((url, index) => ({ id: `${info.name}:${index}`, platform: info.name, url, info }));
+    return validUrls.map((url, index) => ({
+      id: `${info.name}:${index}${accountSuffix}`,
+      platform: info.name,
+      url,
+      info,
+    }));
   });
 }
 

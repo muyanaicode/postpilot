@@ -386,17 +386,40 @@ export async function bridgeAccounts(): Promise<unknown> {
   return request<unknown>(await ensureBridge(), "/v1/accounts");
 }
 
+export async function bridgeOpenAccountProfile(input: {
+  accountKey: string;
+  profileId?: string;
+  profileLabel?: string;
+  targetUrl?: string;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/accounts/open-profile", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function bridgeRemoveConnectedAccount(accountId: string): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/accounts/${encodeURIComponent(accountId)}`, {
+    method: "DELETE",
+  });
+}
+
 export async function bridgeCapabilities(): Promise<Record<string, BridgeCapability>> {
   return request<Record<string, BridgeCapability>>(await ensureBridge(), "/v1/capabilities");
 }
 
-export async function bridgePublish(data: unknown, sourceWindowId?: number): Promise<BridgePublishResult> {
+export async function bridgePublish(
+  data: unknown,
+  sourceWindowId?: number,
+  profileId?: string,
+): Promise<BridgePublishResult> {
   const stagedData = await stageSyncDataLocalMedia(data);
   return request<BridgePublishResult>(await ensureBridge(), "/v1/publish", {
     method: "POST",
     body: JSON.stringify({
       data: stagedData,
       ...(sourceWindowId === undefined ? {} : { sourceWindowId }),
+      ...(profileId ? { profileId } : {}),
     }),
   });
 }
@@ -618,8 +641,9 @@ export async function bridgeWeChatMpSaveConfig(payload: Record<string, unknown>)
   });
 }
 
-export async function bridgeWeChatMpDeleteConfig(): Promise<Record<string, unknown>> {
-  return request<Record<string, unknown>>(await ensureBridge(), "/v1/wechat-mp/config", {
+export async function bridgeWeChatMpDeleteConfig(accountId?: string): Promise<Record<string, unknown>> {
+  const qs = accountId ? `?accountId=${encodeURIComponent(accountId)}` : "";
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/wechat-mp/config${qs}`, {
     method: "DELETE",
   });
 }

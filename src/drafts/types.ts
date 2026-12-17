@@ -24,6 +24,8 @@ export interface DraftVariant {
 
 export interface PublishResult {
   platform: string;
+  accountId?: string;
+  accountName?: string;
   status: "success" | "draft" | "failed" | "skipped" | PublicationState;
   taskId?: string;
   targetId?: string;
@@ -40,6 +42,8 @@ export interface Draft {
   tags?: string[];
   contentType: "dynamic" | "article" | "video" | "podcast";
   platforms: string[];
+  /** Optional multi-account selection per platform (platformName -> ConnectedAccountRecord.id[]) */
+  platformAccounts?: Record<string, string[]>;
   variants: Record<string, DraftVariant>;
   status: DraftStatus;
   createdAt: number;

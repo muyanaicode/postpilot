@@ -127,7 +127,8 @@ async function handleTask(task: any): Promise<any> {
 
     case "check-accounts":
       try {
-        return { accounts: await bridgeAccounts() };
+        const snapshot = await bridgeAccounts();
+        return typeof snapshot === "object" && snapshot !== null ? snapshot : { accounts: snapshot };
       } catch (error) {
         return bridgeError(error);
       }
