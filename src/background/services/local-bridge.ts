@@ -119,7 +119,8 @@ type BridgeCommand = {
     | "drafts.save"
     | "drafts.versions"
     | "drafts.restore"
-    | "drafts.delete";
+    | "drafts.delete"
+    | "workspace.ui";
   payload?: {
     data?: SyncData;
     sourceWindowId?: number;
@@ -130,6 +131,12 @@ type BridgeCommand = {
     version?: number;
     envelope?: unknown;
     sourceUrl?: string;
+    subAction?: "open" | "inspect" | "trigger";
+    hash?: string;
+    active?: boolean;
+    uiAction?: "heal" | "probe-accounts" | "resume" | "retry-failed" | "reload-extension";
+    platform?: string;
+    jobId?: string;
   };
 };
 
@@ -786,6 +793,67 @@ async function execute(command: BridgeCommand): Promise<unknown> {
         }
       }, 150);
       return { reloading: true };
+    case "workspace.ui": {
+      const subAction = command.payload?.subAction ?? "inspect";
+      const rawHash =
+        typeof command.payload?.hash === "string" && command.payload.hash.trim()
+          ? command.payload.hash.trim()
+          : "#view=agents&tab=dynamic";
+      const normalizedHash = rawHash.startsWith("#") ? rawHash : `#${rawHash}`;
+      const optionsBase = chrome.runtime.getURL("options.html");
+      const targetUrl = `${optionsBase}${normalizedHash}`;
+      const shouldActivate = command.payload?.active !== false;
+
+      const existingTabs = await chrome.tabs.query({ url: `${optionsBase}*` }).catch(() => [] as chrome.tabs.Tab[]);
+      let targetTab = existingTabs.find((t) => typeof t.id === "number");
+      if (targetTab && typeof targetTab.id === "number") {
+        if (targetTab.url !== targetUrl) {
+          targetTab = await chrome.tabs.update(targetTab.id, { url: targetUrl, active: shouldActivate });
+        } else if (shouldActivate) {
+          targetTab = await chrome.tabs.update(targetTab.id, { active: true });
+        }
+        if (shouldActivate && typeof targetTab?.windowId === "number") {
+          await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => undefined);
+        }
+      } else {
+        targetTab = await chrome.tabs.create({ url: targetUrl, active: shouldActivate });
+      }
+      if (!targetTab || typeof targetTab.id !== "number") {
+        throw new Error("WORKSPACE_TAB_UNAVAILABLE");
+      }
+      const tabId = targetTab.id;
+      const loadDeadline = Date.now() + 8000;
+      while (Date.now() < loadDeadline) {
+        const latest = await chrome.tabs.get(tabId).catch(() => null);
+        if (latest?.status === "complete") break;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      await new Promise((r) => setTimeout(r, 350));
+
+      if (subAction === "open") {
+        return { ok: true, tabId, windowId: targetTab.windowId, url: targetUrl };
+      }
+
+      let lastErr = "WORKSPACE_UI_NO_RESPONSE";
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        try {
+          const response = await chrome.tabs.sendMessage(tabId, {
+            action: "POSTPILOT_WORKSPACE_UI_BRIDGE",
+            subAction,
+            uiAction: command.payload?.uiAction,
+            platform: command.payload?.platform,
+            jobId: command.payload?.jobId,
+          });
+          if (response && typeof response === "object") {
+            return { ok: true, tabId, url: targetUrl, ...(response as Record<string, unknown>) };
+          }
+        } catch (err) {
+          lastErr = err instanceof Error ? err.message : String(err);
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      throw new Error(lastErr);
+    }
     case "recipes.get":
       return getStoredRecipes();
     case "recipes.reload": {
@@ -995,6 +1063,7 @@ async function loop(): Promise<void> {
             "cdp",
             "media-chunk-v1",
             "multi-profile-v1",
+            "workspace-ui-v1",
           ],
         }),
         signal: AbortSignal.timeout(5000),
@@ -1032,26 +1101,34 @@ async function loop(): Promise<void> {
       }
       if (!response.ok) throw new Error(`BRIDGE_HTTP_${response.status}`);
       const command = (await response.json()) as BridgeCommand;
-      try {
-        const result = await execute(command);
-        await postResult(command.id, true, result);
-        await appendAudit({
-          id: command.id,
-          action: command.action,
-          at: Date.now(),
-          ok: true,
-          summary: `${command.action} succeeded`,
-        });
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        await postResult(command.id, false, msg);
-        await appendAudit({
-          id: command.id,
-          action: command.action,
-          at: Date.now(),
-          ok: false,
-          summary: msg.slice(0, 120),
-        });
+      const runCommand = async (cmd: BridgeCommand) => {
+        try {
+          const result = await execute(cmd);
+          await postResult(cmd.id, true, result);
+          await appendAudit({
+            id: cmd.id,
+            action: cmd.action,
+            at: Date.now(),
+            ok: true,
+            summary: `${cmd.action} succeeded`,
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          await postResult(cmd.id, false, msg);
+          await appendAudit({
+            id: cmd.id,
+            action: cmd.action,
+            at: Date.now(),
+            ok: false,
+            summary: msg.slice(0, 120),
+          });
+        }
+      };
+      if (command.action === "reload") {
+        await runCommand(command);
+      } else {
+        // Dispatch concurrently so long account probes or publish prep never head-of-line block subsequent polls.
+        void runCommand(command);
       }
     } catch (err) {
       paired = false;
@@ -1230,6 +1307,7 @@ export function startLocalBridge(next: BridgeHandlers): void {
           platform?: unknown;
           status?: unknown;
           intervalMinutes?: unknown;
+          connectedOnly?: unknown;
         };
         const queueAction = reqObj.queueAction;
         const jobId = typeof reqObj.jobId === "string" ? reqObj.jobId : undefined;
@@ -1239,14 +1317,23 @@ export function startLocalBridge(next: BridgeHandlers): void {
           typeof reqObj.intervalMinutes === "number" && Number.isFinite(reqObj.intervalMinutes)
             ? reqObj.intervalMinutes
             : undefined;
+        const connectedOnly = reqObj.connectedOnly === true;
         void (async () => {
           if (!paired) return { ok: false, error: "LOCAL_BRIDGE_OFFLINE" };
           const secret = await key();
           const res = await fetch(`${BRIDGE_URL}/v1/extension/queue-action`, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ key: secret, action: queueAction, jobId, platform, status, intervalMinutes }),
-            signal: AbortSignal.timeout(30_000),
+            body: JSON.stringify({
+              key: secret,
+              action: queueAction,
+              jobId,
+              platform,
+              status,
+              intervalMinutes,
+              connectedOnly,
+            }),
+            signal: AbortSignal.timeout(queueAction === "heal" ? 60_000 : 30_000),
           });
           return (await res.json().catch(() => ({ ok: false, error: `HTTP_${res.status}` }))) as Record<
             string,

@@ -366,19 +366,71 @@ export async function VideoKuaishou(data: SyncData) {
     }
 
     await sleep(2000);
-    const publishButton = Array.from(document.querySelectorAll<HTMLElement>("button, div")).find(
-      (el) => el.textContent?.trim() === "发布" && !(el as HTMLButtonElement).disabled,
-    );
+    const findPublishButton = (): HTMLElement | null => {
+      const isVisible = (el: HTMLElement) => {
+        if (el.offsetParent === null) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width >= 32 && rect.height >= 24;
+      };
+      const isEnabled = (el: HTMLElement) =>
+        !(el as HTMLButtonElement).disabled && el.getAttribute("aria-disabled") !== "true";
+      const labelRe = /^(?:发布|定时发布|发布作品|确认发布)$/;
+
+      const primaryBtns = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          'button.ant-btn-primary, button[class*="primary"], div[class*="button-primary"], div[class*="btn-primary"]',
+        ),
+      ).filter((el) => isVisible(el) && isEnabled(el) && labelRe.test((el.textContent || "").trim()));
+      if (primaryBtns.length > 0) return primaryBtns[primaryBtns.length - 1];
+
+      const regularBtns = Array.from(document.querySelectorAll<HTMLElement>('button, [role="button"]')).filter(
+        (el) => isVisible(el) && isEnabled(el) && labelRe.test((el.textContent || "").trim()),
+      );
+      if (regularBtns.length > 0) return regularBtns[regularBtns.length - 1];
+
+      const divBtns = Array.from(
+        document.querySelectorAll<HTMLElement>('div[class*="btn"], div[class*="button"]'),
+      ).filter(
+        (el) =>
+          isVisible(el) && isEnabled(el) && el.children.length <= 2 && labelRe.test((el.textContent || "").trim()),
+      );
+      return divBtns.length > 0 ? divBtns[divBtns.length - 1] : null;
+    };
+
+    let publishButton: HTMLElement | null = null;
+    for (let attempt = 0; attempt < 15; attempt++) {
+      publishButton = findPublishButton();
+      if (publishButton) break;
+      await sleep(2000);
+    }
     if (!publishButton) {
       return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_unconfirmed" };
     }
 
     publishButton.click();
     let confirmed = false;
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 35; i++) {
       await sleep(1000);
+      if (hasDailyLimitReached()) {
+        return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "daily_quota_reached" };
+      }
+      if (hasRateLimitOrCaptcha()) {
+        return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "captcha_required" };
+      }
+      const confirmModalBtn = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          ".ant-modal-footer button.ant-btn-primary, .ant-modal-confirm-btns button.ant-btn-primary, [role='dialog'] button",
+        ),
+      ).find((el) => {
+        const text = (el.textContent || "").trim();
+        return /^(?:确认|确定|确认发布|继续发布)$/.test(text) && !(el as HTMLButtonElement).disabled;
+      });
+      if (confirmModalBtn) {
+        confirmModalBtn.click();
+        await sleep(1200);
+      }
       const txt = document.body?.innerText || "";
-      if (/content\/manage|发布成功|定时发布成功|作品管理/i.test(location.href + txt)) {
+      if (/article\/manage|content\/manage|发布成功|定时发布成功|已设置定时|作品管理/i.test(location.href + txt)) {
         confirmed = true;
         break;
       }

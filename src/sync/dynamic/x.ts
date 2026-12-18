@@ -101,7 +101,7 @@ export async function DynamicX(data: SyncData) {
   }
 
   function getComposerRoot(): Document | Element | null {
-    return document.querySelector('[role="dialog"]') ?? (location.pathname.startsWith("/compose/") ? null : document);
+    return document.querySelector('[role="dialog"]') ?? document;
   }
   // 辅助函数：等待元素出现
   function waitForElement(selector: string, timeout = 30_000): Promise<Element> {
@@ -226,7 +226,7 @@ export async function DynamicX(data: SyncData) {
     // 自动发布前核对媒体确实已经附着；只看到文件输入完成不等于媒体可用。
     if (expectedMedia > 0) {
       let attached = 0;
-      for (let attempt = 0; attempt < 30; attempt += 1) {
+      for (let attempt = 0; attempt < 90; attempt += 1) {
         attached = new Set([
           ...(root?.querySelectorAll(
             '[data-testid="attachments"] img, [data-testid="attachments"] video, [data-testid="videoPlayer"], [data-testid="attachments"] [aria-label="Media"]',
@@ -261,7 +261,7 @@ export async function DynamicX(data: SyncData) {
 
     let readyChecks = 0;
     let publishButton: HTMLButtonElement | undefined;
-    for (let attempt = 0; attempt < 90; attempt += 1) {
+    for (let attempt = 0; attempt < 120; attempt += 1) {
       publishButton = findPostButton();
       if (publishButton) {
         readyChecks += 1;

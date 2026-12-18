@@ -279,9 +279,22 @@ ${tags.map((tag) => `#${tag}`).join(" ")}`;
     let publishButton: HTMLButtonElement | null = null;
     const readyDeadline = Date.now() + 90_000;
     while (Date.now() < readyDeadline) {
-      const candidate = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
-        (btn) => ["發佈", "发布", "Post"].includes(btn.textContent?.trim() || "") && !btn.disabled,
-      );
+      const e2eBtn = document.querySelector<HTMLButtonElement>('button[data-e2e="post_video_button"]');
+      const candidate =
+        (e2eBtn &&
+        !e2eBtn.disabled &&
+        e2eBtn.getAttribute("aria-disabled") !== "true" &&
+        e2eBtn.getAttribute("data-loading") !== "true"
+          ? e2eBtn
+          : null) ||
+        Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+          (btn) =>
+            btn.offsetParent !== null &&
+            ["發佈", "发布", "Post"].includes(btn.textContent?.trim() || "") &&
+            !btn.disabled &&
+            btn.getAttribute("aria-disabled") !== "true" &&
+            btn.getAttribute("data-loading") !== "true",
+        );
       if (candidate) {
         publishButton = candidate;
         break;
@@ -295,12 +308,28 @@ ${tags.map((tag) => `#${tag}`).join(" ")}`;
 
     publishButton.click();
     let confirmed = false;
-    for (let i = 0; i < 25; i++) {
+    for (let i = 0; i < 40; i++) {
       await sleep(1000);
+      const modalConfirm = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button, [class*="modal"] button'),
+      ).find((btn) => {
+        const text = (btn.textContent || "").trim();
+        return (
+          /^(?:Post now|Continue to post|Post anyway|立即发布|继续发布|确认发布)$/i.test(text) &&
+          !btn.disabled &&
+          btn.getAttribute("aria-disabled") !== "true"
+        );
+      });
+      if (modalConfirm) {
+        modalConfirm.click();
+        await sleep(1500);
+      }
       const bodyText = document.body?.innerText || "";
       if (
         /\/tiktokstudio\/content|\/creator-center\/content/i.test(location.href) ||
-        /Your video is being uploaded|Video uploaded|已发布|Your video has been published/i.test(bodyText)
+        /Your video is being uploaded|Video uploaded|Your video has been published|Manage your posts|Upload another video|View profile|已发布|作品已发布|管理作品|再发一条/i.test(
+          bodyText,
+        )
       ) {
         confirmed = true;
         break;

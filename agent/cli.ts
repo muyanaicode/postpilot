@@ -18,6 +18,7 @@ import {
   bridgePublish,
   bridgeQueueCancel,
   bridgeQueueEnqueue,
+  bridgeQueueHeal,
   bridgeQueueRebalance,
   bridgeQueueResume,
   bridgeQueueStatus,
@@ -32,6 +33,7 @@ import {
   bridgeWeChatMpGetConfig,
   bridgeWeChatMpPublish,
   bridgeWeChatMpSaveConfig,
+  bridgeWorkspaceUi,
 } from "./bridge/client.js";
 import { type ContentMedia, lint, ruleAdapt } from "./core/adapt.js";
 import { getProfile, listPlatforms } from "./core/profiles.js";
@@ -94,6 +96,9 @@ async function main() {
       label: { type: "string" },
       profile: { type: "string" },
       id: { type: "string" },
+      hash: { type: "string" },
+      "ui-action": { type: "string" },
+      "job-id": { type: "string" },
       help: { type: "boolean" },
     },
   });
@@ -121,9 +126,11 @@ async function main() {
         "queue",
         "queue-enqueue",
         "queue-resume",
+        "queue-heal",
         "queue-cancel",
         "queue-rebalance",
         "queue-tick",
+        "workspace-ui",
         "extension-reload",
         "wechat-mp-config",
         "wechat-mp-publish",
@@ -341,6 +348,35 @@ async function main() {
     const data = await readOptionalInput(values);
     return await bridgeQueueRebalance({
       intervalMinutes: typeof data.intervalMinutes === "number" ? data.intervalMinutes : undefined,
+    });
+  }
+  if (command === "queue-heal") {
+    const data = await readOptionalInput(values);
+    return await bridgeQueueHeal({
+      intervalMinutes: typeof data.intervalMinutes === "number" ? data.intervalMinutes : undefined,
+    });
+  }
+  if (command === "workspace-ui") {
+    const data = await readOptionalInput(values);
+    const rawSub = positionals[1] ?? (typeof data.subAction === "string" ? data.subAction : "inspect");
+    const subAction: "open" | "inspect" | "trigger" =
+      rawSub === "open" || rawSub === "inspect" || rawSub === "trigger" ? rawSub : "inspect";
+    const uiActionRaw = values["ui-action"] ?? (typeof data.uiAction === "string" ? data.uiAction : undefined);
+    const uiAction =
+      uiActionRaw === "heal" ||
+      uiActionRaw === "probe-accounts" ||
+      uiActionRaw === "resume" ||
+      uiActionRaw === "retry-failed" ||
+      uiActionRaw === "reload-extension"
+        ? uiActionRaw
+        : undefined;
+    return await bridgeWorkspaceUi({
+      subAction,
+      hash: values.hash ?? (typeof data.hash === "string" ? data.hash : undefined),
+      active: typeof data.active === "boolean" ? data.active : undefined,
+      uiAction,
+      platform: values.platform ?? (typeof data.platform === "string" ? data.platform : undefined),
+      jobId: values["job-id"] ?? (typeof data.jobId === "string" ? data.jobId : undefined),
     });
   }
   if (command === "queue-tick") {

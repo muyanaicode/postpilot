@@ -616,6 +616,88 @@ export async function bridgeQueueCancel(jobId: string): Promise<Record<string, u
   });
 }
 
+export async function bridgeQueueHeal(input?: { intervalMinutes?: number }): Promise<Record<string, unknown>> {
+  const base = await ensureBridge();
+  const restagedMedia: Record<string, Record<string, unknown>> = {};
+  try {
+    const q = await request<{
+      jobs?: Array<{
+        id: string;
+        platform: string;
+        status: string;
+        media?: Record<string, unknown>;
+        sourceMedia?: Record<string, unknown>;
+      }>;
+    }>(base, "/v1/queue");
+    for (const job of q.jobs ?? []) {
+      if (job.status !== "paused_human_action" && job.status !== "failed") continue;
+      if (!job.sourceMedia) continue;
+      const patch: Record<string, unknown> = {};
+      let hasPatch = false;
+      for (const field of [
+        "videoPath",
+        "coverPath",
+        "verticalCoverPath",
+        "horizontalCoverPath",
+        "audioPath",
+      ] as const) {
+        const curPath = typeof job.media?.[field] === "string" ? (job.media[field] as string) : undefined;
+        const srcPath = typeof job.sourceMedia[field] === "string" ? (job.sourceMedia[field] as string) : undefined;
+        if (!srcPath) continue;
+        const curOk = curPath ? Boolean((await stat(curPath).catch(() => null))?.isFile()) : false;
+        if (!curOk) {
+          patch[field] = await stageLocalFileInDir(srcPath, AUTONOMOUS_MEDIA_DIR);
+          hasPatch = true;
+        }
+      }
+      if (Array.isArray(job.sourceMedia.imagePaths)) {
+        const curImgs = Array.isArray(job.media?.imagePaths) ? ((job.media?.imagePaths ?? []) as string[]) : [];
+        const srcImgs = job.sourceMedia.imagePaths as string[];
+        const nextImgs: string[] = [];
+        let imgChanged = false;
+        for (let i = 0; i < srcImgs.length; i += 1) {
+          const curImg = curImgs[i];
+          const curOk = curImg ? Boolean((await stat(curImg).catch(() => null))?.isFile()) : false;
+          if (curOk && curImg) {
+            nextImgs.push(curImg);
+          } else if (typeof srcImgs[i] === "string") {
+            nextImgs.push(await stageLocalFileInDir(srcImgs[i], AUTONOMOUS_MEDIA_DIR));
+            imgChanged = true;
+          }
+        }
+        if (imgChanged) {
+          patch.imagePaths = nextImgs;
+          hasPatch = true;
+        }
+      }
+      if (hasPatch) restagedMedia[job.id] = patch;
+    }
+  } catch {
+    // Fallback to scheduler-side restaging
+  }
+  return request<Record<string, unknown>>(base, "/v1/queue/heal", {
+    method: "POST",
+    body: JSON.stringify({
+      ...(input ?? {}),
+      ...(Object.keys(restagedMedia).length > 0 ? { restagedMedia } : {}),
+    }),
+  });
+}
+
+export async function bridgeWorkspaceUi(input: {
+  subAction: "open" | "inspect" | "trigger";
+  hash?: string;
+  active?: boolean;
+  uiAction?: "heal" | "probe-accounts" | "resume" | "retry-failed" | "reload-extension";
+  platform?: string;
+  jobId?: string;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/workspace/ui", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
 export async function bridgeQueueTick(): Promise<Record<string, unknown>> {
   return request<Record<string, unknown>>(await ensureBridge(), "/v1/queue/tick", {
     method: "POST",

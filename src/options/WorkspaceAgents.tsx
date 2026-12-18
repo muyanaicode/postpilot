@@ -129,6 +129,9 @@ const PLAIN_PLATFORM_NAMES: Record<string, { zh: string; en: string }> = {
   VIDEO_X: { zh: "X", en: "X" },
   VIDEO_WEIXIN: { zh: "微信公众号", en: "WeChat MP" },
   ARTICLE_WEIXIN: { zh: "微信公众号", en: "WeChat MP" },
+  ARTICLE_BAIJIAHAO: { zh: "百家号", en: "Baijiahao" },
+  ARTICLE_CSDN: { zh: "CSDN", en: "CSDN" },
+  VIDEO_BAIJIAHAO: { zh: "百家号", en: "Baijiahao" },
   DYNAMIC_WEIXIN: { zh: "微信公众号", en: "WeChat MP" },
   DYNAMIC_X: { zh: "X", en: "X" },
   DYNAMIC_LINKEDIN: { zh: "LinkedIn", en: "LinkedIn" },
@@ -150,20 +153,87 @@ function getPlainPlatformName(platform: string, isZh: boolean): string {
   return isZh ? "发布渠道" : "Channel";
 }
 
+function getPlatformLoginHref(platform: string): string {
+  const accountKey = resolveAccountKeyForPlatformName(platform);
+  const core = CORE_ACCOUNT_PLATFORMS.find((item) => item.accountKey === accountKey);
+  if (core?.homeUrl) return core.homeUrl;
+  if (/BAIJIAHAO/i.test(platform)) return "https://baijiahao.baidu.com/";
+  if (/CSDN/i.test(platform)) return "https://mp.csdn.net/";
+  return "https://www.google.com/";
+}
+
+interface AutonomousJobItem {
+  id: string;
+  platform: string;
+  title: string;
+  status: string;
+  scheduledAt: string;
+  humanActionReason?: string;
+  lastReason?: string;
+  lastError?: string;
+}
+
+function humanizeExceptionReason(job: AutonomousJobItem, isZh: boolean): string {
+  const signal = `${job.humanActionReason || ""} ${job.lastReason || ""} ${job.lastError || ""}`;
+  if (/captcha/i.test(signal)) {
+    return isZh
+      ? "平台触发安全验证，请在浏览器完成验证后恢复"
+      : "Platform security check required — verify in Chrome then resume";
+  }
+  if (/qr/i.test(signal)) {
+    return isZh
+      ? "需要扫码确认登录，完成后点击恢复即可续传"
+      : "QR login confirmation required — scan in Chrome then resume";
+  }
+  if (/sms/i.test(signal)) {
+    return isZh ? "需要短信验证身份，完成后可一键恢复" : "SMS verification required — complete in Chrome then resume";
+  }
+  if (/account_restricted/i.test(signal)) {
+    return isZh
+      ? "平台账号处于受限状态，请先在创作者后台确认状态"
+      : "Account restricted by platform — check creator studio";
+  }
+  if (/login_required|未检测到该平台登录态/i.test(signal)) {
+    return isZh
+      ? "当前浏览器登录态已过期或未登录，登录后可一键恢复"
+      : "Session expired or not signed in on Chrome — sign in then resume";
+  }
+  if (/local_media_missing/i.test(signal)) {
+    return isZh
+      ? "原视频或封面文件未找到，请确认外接硬盘或源文件已就位"
+      : "Source media file missing — check disk path before retrying";
+  }
+  if (/upload_timeout|TIMEOUT|bridge_dispatch_error|extension_offline/i.test(signal)) {
+    return isZh ? "此前浏览器响应超时，现已支持自动错峰重试" : "Browser response timed out previously — ready to retry";
+  }
+  if (/composer_not_found/i.test(signal)) {
+    return isZh
+      ? "创作者发布页加载不完整或未登录，重试或重新登录后可恢复"
+      : "Creator composer did not finish loading — retry or sign in";
+  }
+  if (/publish_unconfirmed|needs_review|wsAutoPublishUnconfirmed/i.test(signal)) {
+    return isZh
+      ? "内容已送达编辑器但未收到发布回执，请重试或核对草稿箱"
+      : "Submitted to editor without publish receipt — retry or check drafts";
+  }
+  if (/upload_failed/i.test(signal)) {
+    return isZh ? "媒体上传中断，点击重试会自动重新提交" : "Media upload interrupted — click retry to re-upload";
+  }
+  return job.status === "paused_human_action"
+    ? isZh
+      ? "等待在浏览器确认登录或安全校验"
+      : "Waiting for browser sign-in or verification"
+    : isZh
+      ? "此前投递未完成，点击重试即可按 1 小时节奏续传"
+      : "Previous delivery did not complete — retry on 1h pacing";
+}
+
 interface AutonomousStatusResponse {
   ok: boolean;
   autonomousEnabled?: boolean;
   bridgePaired?: boolean;
   summary?: AutonomousQueueSummary | null;
-  jobs?: Array<{
-    id: string;
-    platform: string;
-    title: string;
-    status: string;
-    scheduledAt: string;
-    humanActionReason?: string;
-    lastReason?: string;
-  }>;
+  jobs?: AutonomousJobItem[];
 }
 
 interface WeChatMpAccountItem {
@@ -254,9 +324,12 @@ export default function WorkspaceAgents({
 
   const [autonomousEnabled, setAutonomousEnabled] = useState<boolean>(true);
   const [autonomousSummary, setAutonomousSummary] = useState<AutonomousQueueSummary | null>(null);
+  const [autonomousJobs, setAutonomousJobs] = useState<AutonomousJobItem[]>([]);
   const [autonomousNotice, setAutonomousNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [healingQueue, setHealingQueue] = useState(false);
   const [resumingQueue, setResumingQueue] = useState(false);
   const [retryingFailed, setRetryingFailed] = useState(false);
+  const [busyPlatformAction, setBusyPlatformAction] = useState<string | null>(null);
 
   const [wechatConfig, setWechatConfig] = useState<WeChatMpConfigResponse | null>(null);
   const [wechatLabel, setWechatLabel] = useState("");
@@ -330,6 +403,7 @@ export default function WorkspaceAgents({
       if (autoStatus?.ok) {
         if (typeof autoStatus.autonomousEnabled === "boolean") setAutonomousEnabled(autoStatus.autonomousEnabled);
         setAutonomousSummary(autoStatus.summary ?? null);
+        setAutonomousJobs(Array.isArray(autoStatus.jobs) ? autoStatus.jobs : []);
       }
       if (wxCfg?.ok || wxCfg?.configured) {
         setWechatConfig(wxCfg);
@@ -738,8 +812,73 @@ export default function WorkspaceAgents({
     }
   }
 
-  async function handleResumeAutonomousQueue() {
-    setResumingQueue(true);
+  async function reloadAutonomousSnapshot() {
+    const autoStatus = await sendRuntimeMessage<AutonomousStatusResponse>({ action: "POSTPILOT_AUTONOMOUS_STATUS" });
+    if (autoStatus?.ok) {
+      if (typeof autoStatus.autonomousEnabled === "boolean") setAutonomousEnabled(autoStatus.autonomousEnabled);
+      setAutonomousSummary(autoStatus.summary ?? null);
+      setAutonomousJobs(Array.isArray(autoStatus.jobs) ? autoStatus.jobs : []);
+    }
+    return autoStatus;
+  }
+
+  async function handleHealAndPublishAutonomousQueue() {
+    setHealingQueue(true);
+    setAutonomousNotice(null);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        result?: {
+          resumed?: number;
+          retried?: number;
+          movedFailedToPaused?: number;
+          restaged?: number;
+          mediaErrors?: number;
+          keptPausedPlatforms?: string[];
+          connectedPlatforms?: string[];
+          summary?: AutonomousQueueSummary;
+          accountsSnapshot?: ConnectedAccountsSnapshot;
+        };
+        error?: string;
+      }>({
+        action: "POSTPILOT_AUTONOMOUS_QUEUE_ACTION",
+        queueAction: "heal",
+        intervalMinutes: 60,
+      });
+      if (resp?.ok && resp.result) {
+        if (resp.result.summary) setAutonomousSummary(resp.result.summary);
+        if (resp.result.accountsSnapshot) setAccountsSnapshot(resp.result.accountsSnapshot);
+        await reloadAutonomousSnapshot();
+        const resumed = resp.result.resumed ?? 0;
+        const retried = resp.result.retried ?? 0;
+        const movedPaused = resp.result.movedFailedToPaused ?? 0;
+        const keptNames = (resp.result.keptPausedPlatforms ?? [])
+          .map((p) => getPlainPlatformName(p, isZh))
+          .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
+        const mediaErrors = resp.result.mediaErrors ?? 0;
+        setAutonomousNotice({
+          ok: mediaErrors === 0,
+          text: isZh
+            ? `已完成 Chrome 登录态核验并启动修复：恢复 ${resumed} 条已登录渠道任务、重排 ${retried} 条失败任务${movedPaused > 0 ? `、将 ${movedPaused} 条未登录失败任务转为安全挂起` : ""}${keptNames.length ? `；仍需在 Chrome 登录的平台：${keptNames.join("、")}` : "，所有已登录渠道正在按 1 小时防限流节奏自动发布"}。`
+            : `Checked Chrome sessions & healed queue: resumed ${resumed} signed-in job(s), retried ${retried} failed job(s)${movedPaused > 0 ? `, parked ${movedPaused} unsigned-in job(s) safely` : ""}${keptNames.length ? `; still awaiting Chrome sign-in: ${keptNames.join(", ")}` : "; signed-in channels are now publishing on 1h pacing"}.`,
+        });
+        return { ok: true, result: resp.result };
+      }
+      setAutonomousNotice({
+        ok: false,
+        text: isZh
+          ? "未连接到本地 24/7 后台调度服务，请确认 PostPilot 后台守护已运行。"
+          : "Local 24/7 background scheduler is not reachable right now.",
+      });
+      return { ok: false, error: resp?.error || "LOCAL_BRIDGE_OFFLINE" };
+    } finally {
+      setHealingQueue(false);
+    }
+  }
+
+  async function handleResumeAutonomousQueue(platform?: string) {
+    if (platform) setBusyPlatformAction(`resume:${platform}`);
+    else setResumingQueue(true);
     setAutonomousNotice(null);
     try {
       const resp = await sendRuntimeMessage<{
@@ -749,35 +888,42 @@ export default function WorkspaceAgents({
       }>({
         action: "POSTPILOT_AUTONOMOUS_QUEUE_ACTION",
         queueAction: "resume",
+        ...(platform ? { platform } : {}),
+        status: "paused_human_action",
         intervalMinutes: 60,
       });
       if (resp?.ok && resp.result) {
         if (resp.result.summary) setAutonomousSummary(resp.result.summary);
+        await reloadAutonomousSnapshot();
         const resumed = resp.result.resumed ?? 0;
-        const pausedNames = (autonomousSummary?.pausedPlatforms || [])
-          .map((p) => getPlainPlatformName(p, isZh))
-          .filter(Boolean);
+        const pausedNames = platform
+          ? [getPlainPlatformName(platform, isZh)]
+          : (autonomousSummary?.pausedPlatforms || []).map((p) => getPlainPlatformName(p, isZh)).filter(Boolean);
         setAutonomousNotice({
           ok: true,
           text: isZh
             ? `已恢复${pausedNames.length ? ` ${pausedNames.join("、")} 的` : ""} ${resumed} 条任务（过期排期已自动按 1 小时 1 条错峰顺延），后台调度器正在继续执行。`
             : `Resumed ${resumed} paused job(s) with 1h staggered rescheduling; background scheduler is running.`,
         });
-      } else {
-        setAutonomousNotice({
-          ok: false,
-          text: isZh
-            ? "未连接到本地 24/7 后台调度服务，请确认 PostPilot 后台守护已运行。"
-            : "Local 24/7 background scheduler is not reachable right now.",
-        });
+        return { ok: true, result: resp.result };
       }
+      setAutonomousNotice({
+        ok: false,
+        text: isZh
+          ? "未连接到本地 24/7 后台调度服务，请确认 PostPilot 后台守护已运行。"
+          : "Local 24/7 background scheduler is not reachable right now.",
+      });
+      return { ok: false, error: resp?.error || "LOCAL_BRIDGE_OFFLINE" };
     } finally {
-      setResumingQueue(false);
+      if (platform) setBusyPlatformAction(null);
+      else setResumingQueue(false);
     }
   }
 
-  async function handleRetryFailedAutonomousQueue() {
-    setRetryingFailed(true);
+  async function handleRetryFailedAutonomousQueue(platform?: string, jobId?: string) {
+    if (jobId) setBusyPlatformAction(`retry:${jobId}`);
+    else if (platform) setBusyPlatformAction(`retry:${platform}`);
+    else setRetryingFailed(true);
     setAutonomousNotice(null);
     try {
       const resp = await sendRuntimeMessage<{
@@ -786,31 +932,61 @@ export default function WorkspaceAgents({
         error?: string;
       }>({
         action: "POSTPILOT_AUTONOMOUS_QUEUE_ACTION",
-        queueAction: "retry-failed",
-        status: "failed",
+        queueAction: jobId ? "resume" : "retry-failed",
+        ...(platform ? { platform } : {}),
+        ...(jobId ? { jobId } : {}),
+        status: jobId ? "all" : "failed",
         intervalMinutes: 60,
       });
       if (resp?.ok && resp.result) {
         if (resp.result.summary) setAutonomousSummary(resp.result.summary);
+        await reloadAutonomousSnapshot();
         const resumed = resp.result.resumed ?? 0;
         const restaged = resp.result.restaged ?? 0;
         const mediaErrors = resp.result.mediaErrors ?? 0;
         setAutonomousNotice({
           ok: mediaErrors === 0,
           text: isZh
-            ? `已将 ${resumed} 条失败任务按 1 小时 1 条错峰顺延重新入队${restaged > 0 ? `（已自动备妥 ${restaged} 组本地素材）` : ""}${mediaErrors > 0 ? `；另有 ${mediaErrors} 条找不到原视频或封面，请检查源文件` : "，后台调度器正在继续执行。"}`
-            : `Re-queued ${resumed} failed job(s) at 1h intervals${restaged > 0 ? ` (${restaged} local media bundle(s) re-staged)` : ""}${mediaErrors > 0 ? `; ${mediaErrors} missing source files need attention.` : "; background scheduler is running."}`,
+            ? `已将 ${resumed} 条任务按 1 小时 1 条错峰顺延重新入队${restaged > 0 ? `（已自动备妥 ${restaged} 组本地素材）` : ""}${mediaErrors > 0 ? `；另有 ${mediaErrors} 条找不到原视频或封面，请检查源文件` : "，后台调度器正在继续执行。"}`
+            : `Re-queued ${resumed} job(s) at 1h intervals${restaged > 0 ? ` (${restaged} local media bundle(s) re-staged)` : ""}${mediaErrors > 0 ? `; ${mediaErrors} missing source files need attention.` : "; background scheduler is running."}`,
         });
-      } else {
+        return { ok: true, result: resp.result };
+      }
+      setAutonomousNotice({
+        ok: false,
+        text: isZh
+          ? "未连接到本地 24/7 后台调度服务，请确认 PostPilot 后台守护已运行。"
+          : "Local 24/7 background scheduler is not reachable right now.",
+      });
+      return { ok: false, error: resp?.error || "LOCAL_BRIDGE_OFFLINE" };
+    } finally {
+      if (jobId || platform) setBusyPlatformAction(null);
+      else setRetryingFailed(false);
+    }
+  }
+
+  async function handleCancelAutonomousJob(jobId: string) {
+    setBusyPlatformAction(`cancel:${jobId}`);
+    setAutonomousNotice(null);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        result?: { cancelled?: boolean; summary?: AutonomousQueueSummary };
+      }>({
+        action: "POSTPILOT_AUTONOMOUS_QUEUE_ACTION",
+        queueAction: "cancel",
+        jobId,
+      });
+      if (resp?.ok && resp.result) {
+        if (resp.result.summary) setAutonomousSummary(resp.result.summary);
+        await reloadAutonomousSnapshot();
         setAutonomousNotice({
-          ok: false,
-          text: isZh
-            ? "未连接到本地 24/7 后台调度服务，请确认 PostPilot 后台守护已运行。"
-            : "Local 24/7 background scheduler is not reachable right now.",
+          ok: true,
+          text: isZh ? "已跳过该条排期任务。" : "Skipped scheduled job.",
         });
       }
     } finally {
-      setRetryingFailed(false);
+      setBusyPlatformAction(null);
     }
   }
 
@@ -856,18 +1032,120 @@ export default function WorkspaceAgents({
             ? `连接态核验完成：当前已连接 ${platCount} 个平台、共 ${liveCount} 个可用账号。`
             : `Account check finished: ${liveCount} active account(s) across ${platCount} platform(s).`,
         });
-      } else {
-        setAccountsNotice({
-          ok: false,
-          text: isZh
-            ? "未能完成全平台检测，请确认浏览器网络连接正常后重试。"
-            : "Could not complete account scan. Check browser network and retry.",
-        });
+        return { ok: true, snapshot: resp.snapshot };
       }
+      setAccountsNotice({
+        ok: false,
+        text: isZh
+          ? "未能完成全平台检测，请确认浏览器网络连接正常后重试。"
+          : "Could not complete account scan. Check browser network and retry.",
+      });
+      return { ok: false, error: resp?.error || "PROBE_FAILED" };
     } finally {
       setProbingAccounts(false);
     }
   }
+
+  const uiBridgeHandlersRef = useRef({
+    inspect: () => ({
+      href: typeof window !== "undefined" ? window.location.href : "",
+      bridgePaired: Boolean(extStatus?.paired),
+      autonomousEnabled,
+      summary: autonomousSummary,
+      exceptionCount: autonomousJobs.filter((j) => j.status === "failed" || j.status === "paused_human_action").length,
+      onlineConnectedPlatforms: (accountsSnapshot?.connectedPlatforms ?? [])
+        .filter((g) => g.accounts.some((a) => a.state === "connected"))
+        .map((g) => ({
+          accountKey: g.accountKey,
+          name: g.platformNameZh,
+          accounts: g.accounts.filter((a) => a.state === "connected").map((a) => a.username),
+        })),
+      hasHealButton: Boolean(autonomousSummary && (autonomousSummary.pausedHuman > 0 || autonomousSummary.failed > 0)),
+    }),
+    heal: () => handleHealAndPublishAutonomousQueue(),
+    probeAccounts: () => handleProbeConnectedAccounts(),
+    resume: (platform?: string) => handleResumeAutonomousQueue(platform),
+    retryFailed: (platform?: string, jobId?: string) => handleRetryFailedAutonomousQueue(platform, jobId),
+  });
+  uiBridgeHandlersRef.current = {
+    inspect: () => ({
+      href: typeof window !== "undefined" ? window.location.href : "",
+      bridgePaired: Boolean(extStatus?.paired),
+      autonomousEnabled,
+      summary: autonomousSummary,
+      exceptionCount: autonomousJobs.filter((j) => j.status === "failed" || j.status === "paused_human_action").length,
+      onlineConnectedPlatforms: (accountsSnapshot?.connectedPlatforms ?? [])
+        .filter((g) => g.accounts.some((a) => a.state === "connected"))
+        .map((g) => ({
+          accountKey: g.accountKey,
+          name: g.platformNameZh,
+          accounts: g.accounts.filter((a) => a.state === "connected").map((a) => a.username),
+        })),
+      hasHealButton: Boolean(autonomousSummary && (autonomousSummary.pausedHuman > 0 || autonomousSummary.failed > 0)),
+    }),
+    heal: () => handleHealAndPublishAutonomousQueue(),
+    probeAccounts: () => handleProbeConnectedAccounts(),
+    resume: (platform?: string) => handleResumeAutonomousQueue(platform),
+    retryFailed: (platform?: string, jobId?: string) => handleRetryFailedAutonomousQueue(platform, jobId),
+  };
+
+  useEffect(() => {
+    if (typeof chrome === "undefined" || !chrome.runtime?.onMessage) return;
+    const listener = (
+      message: unknown,
+      sender: chrome.runtime.MessageSender,
+      sendResponse: (resp: unknown) => void,
+    ) => {
+      if (sender.id !== chrome.runtime.id) return false;
+      const req = message as {
+        action?: string;
+        subAction?: "inspect" | "trigger";
+        uiAction?: "heal" | "probe-accounts" | "resume" | "retry-failed" | "reload-extension";
+        platform?: string;
+        jobId?: string;
+      };
+      if (req?.action !== "POSTPILOT_WORKSPACE_UI_BRIDGE") return false;
+      if (req.subAction === "inspect") {
+        sendResponse({ ok: true, state: uiBridgeHandlersRef.current.inspect() });
+        return false;
+      }
+      if (req.subAction === "trigger") {
+        void (async () => {
+          let actionResult: unknown;
+          if (req.uiAction === "reload-extension") {
+            setTimeout(() => {
+              try {
+                chrome.runtime.reload();
+              } catch {
+                // Ignore reload error
+              }
+            }, 150);
+            return { ok: true, actionResult: { reloading: true }, state: uiBridgeHandlersRef.current.inspect() };
+          }
+          if (req.uiAction === "heal") {
+            actionResult = await uiBridgeHandlersRef.current.heal();
+          } else if (req.uiAction === "probe-accounts") {
+            actionResult = await uiBridgeHandlersRef.current.probeAccounts();
+          } else if (req.uiAction === "resume") {
+            actionResult = await uiBridgeHandlersRef.current.resume(req.platform);
+          } else if (req.uiAction === "retry-failed") {
+            actionResult = await uiBridgeHandlersRef.current.retryFailed(req.platform, req.jobId);
+          } else {
+            return { ok: false, error: "UNSUPPORTED_UI_ACTION" };
+          }
+          return { ok: true, actionResult, state: uiBridgeHandlersRef.current.inspect() };
+        })()
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return true;
+      }
+      return false;
+    };
+    chrome.runtime.onMessage.addListener(listener);
+    return () => {
+      chrome.runtime.onMessage.removeListener(listener);
+    };
+  }, []);
 
   function openAddAccountModal(platformKey = "bilibili", existingProfileId?: string) {
     setAddPlatformKey(platformKey);
@@ -1650,27 +1928,43 @@ export default function WorkspaceAgents({
                   {isZh ? `失败 ${autonomousSummary.failed}` : `Failed ${autonomousSummary.failed}`}
                 </span>
               )}
-              {autonomousSummary.pausedHuman > 0 && (
+              {(autonomousSummary.pausedHuman > 0 || autonomousSummary.failed > 0) && (
                 <button
                   type="button"
                   className="pp-primary"
+                  data-action="heal-and-publish-autonomous-queue"
+                  disabled={healingQueue || resumingQueue || retryingFailed || busyPlatformAction !== null}
+                  onClick={() => void handleHealAndPublishAutonomousQueue()}>
+                  <Sparkles size={14} aria-hidden="true" />
+                  {healingQueue
+                    ? isZh
+                      ? "正在诊断并修复已登录渠道…"
+                      : "Healing signed-in channels…"
+                    : isZh
+                      ? "一键诊断修复并发布所有已登录渠道"
+                      : "Auto-heal & publish all signed-in channels"}
+                </button>
+              )}
+              {autonomousSummary.pausedHuman > 0 && (
+                <button
+                  type="button"
                   data-action="resume-autonomous-queue"
-                  disabled={resumingQueue || retryingFailed}
+                  disabled={healingQueue || resumingQueue || retryingFailed || busyPlatformAction !== null}
                   onClick={() => void handleResumeAutonomousQueue()}>
                   {resumingQueue
                     ? isZh
                       ? "正在恢复…"
                       : "Resuming…"
                     : isZh
-                      ? `已完成登录验证，恢复 ${autonomousSummary.pausedHuman} 条暂停任务`
-                      : `Resume ${autonomousSummary.pausedHuman} Paused Job(s)`}
+                      ? `恢复全部暂停 (${autonomousSummary.pausedHuman})`
+                      : `Resume All Paused (${autonomousSummary.pausedHuman})`}
                 </button>
               )}
               {autonomousSummary.failed > 0 && (
                 <button
                   type="button"
                   data-action="retry-failed-autonomous-queue"
-                  disabled={retryingFailed || resumingQueue}
+                  disabled={healingQueue || retryingFailed || resumingQueue || busyPlatformAction !== null}
                   onClick={() => void handleRetryFailedAutonomousQueue()}>
                   {retryingFailed
                     ? isZh
@@ -1686,7 +1980,10 @@ export default function WorkspaceAgents({
         </div>
 
         {autonomousNotice && (
-          <output className={autonomousNotice.ok ? "pp-check-ok" : "pp-check-error"} style={{ marginBottom: 8 }}>
+          <output
+            data-autonomous-heal-banner
+            className={autonomousNotice.ok ? "pp-check-ok" : "pp-check-error"}
+            style={{ marginBottom: 8 }}>
             {autonomousNotice.text}
           </output>
         )}
@@ -1707,13 +2004,16 @@ export default function WorkspaceAgents({
                 const queuedCount = row.pending + row.running;
                 const rowAccountKey = resolveAccountKeyForPlatformName(row.platform);
                 const rowAccounts = accountsByKey.get(rowAccountKey) ?? [];
+                const isOnlineConnected = rowAccounts.some((a) => a.state === "connected");
+                const loginHref = getPlatformLoginHref(row.platform);
                 const accountSuffix = formatPlatformAccountSuffix(rowAccounts, 2);
                 const ratePolicy = getPlatformRateLimitPolicy(row.platform);
                 const rateHint = isZh
                   ? `每小时 1 条 · 单日上限 ${ratePolicy.safeDailyMax} 条`
                   : `1/hr · Safe cap ${ratePolicy.safeDailyMax}/day`;
+                const rowBusy = busyPlatformAction !== null || healingQueue || resumingQueue || retryingFailed;
                 return (
-                  <li key={row.platform}>
+                  <li key={row.platform} data-queue-platform-row={row.platform}>
                     <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                       <strong>{getPlainPlatformName(row.platform, isZh)}</strong>
                       {accountSuffix && (
@@ -1730,6 +2030,7 @@ export default function WorkspaceAgents({
                         display: "flex",
                         flexWrap: "wrap",
                         gap: 6,
+                        alignItems: "center",
                         justifyContent: "flex-end",
                       }}>
                       {queuedCount > 0 && (
@@ -1757,12 +2058,130 @@ export default function WorkspaceAgents({
                           {isZh ? `失败 ${row.failed}` : `Failed ${row.failed}`}
                         </span>
                       )}
+                      {row.pausedHuman > 0 && isOnlineConnected && (
+                        <button
+                          type="button"
+                          data-action="resume-platform-queue"
+                          data-platform={row.platform}
+                          disabled={rowBusy}
+                          onClick={() => void handleResumeAutonomousQueue(row.platform)}>
+                          {busyPlatformAction === `resume:${row.platform}`
+                            ? isZh
+                              ? "恢复中…"
+                              : "Resuming…"
+                            : isZh
+                              ? `已登录 · 恢复 ${row.pausedHuman} 条`
+                              : `Signed in · Resume ${row.pausedHuman}`}
+                        </button>
+                      )}
+                      {row.pausedHuman > 0 && !isOnlineConnected && (
+                        <>
+                          <a
+                            href={loginHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="pp-link-button"
+                            data-action="open-platform-login"
+                            data-platform={row.platform}>
+                            {isZh ? "在 Chrome 登录" : "Sign in in Chrome"}
+                            <ExternalLink size={12} aria-hidden="true" />
+                          </a>
+                          <button
+                            type="button"
+                            data-action="resume-platform-queue"
+                            data-platform={row.platform}
+                            disabled={rowBusy}
+                            onClick={() => void handleResumeAutonomousQueue(row.platform)}>
+                            {isZh ? "登录后恢复" : "Resume"}
+                          </button>
+                        </>
+                      )}
+                      {row.failed > 0 && (
+                        <button
+                          type="button"
+                          data-action="retry-platform-failed"
+                          data-platform={row.platform}
+                          disabled={rowBusy}
+                          onClick={() => void handleRetryFailedAutonomousQueue(row.platform)}>
+                          {busyPlatformAction === `retry:${row.platform}`
+                            ? isZh
+                              ? "重排中…"
+                              : "Retrying…"
+                            : isZh
+                              ? `重试 ${row.failed} 条`
+                              : `Retry ${row.failed}`}
+                        </button>
+                      )}
                     </div>
                   </li>
                 );
               })}
           </ul>
         )}
+
+        {(() => {
+          const exceptionJobs = autonomousJobs.filter(
+            (job) => job.status === "failed" || job.status === "paused_human_action",
+          );
+          if (exceptionJobs.length === 0) return null;
+          return (
+            <details data-autonomous-exception-ledger style={{ marginBottom: 12 }}>
+              <summary style={{ cursor: "pointer", fontWeight: 500 }}>
+                {isZh
+                  ? `失败与暂停任务明细（${exceptionJobs.length} 条）· 点击查看原因并逐条处理`
+                  : `Failed & Paused Jobs (${exceptionJobs.length}) · Inspect & Fix Individually`}
+              </summary>
+              <ul className="pp-auto-matrix" style={{ marginTop: 8, fontVariantNumeric: "tabular-nums" }}>
+                {exceptionJobs.slice(0, 40).map((job) => {
+                  const rowBusy = busyPlatformAction !== null || healingQueue || resumingQueue || retryingFailed;
+                  const schedText = job.scheduledAt ? new Date(job.scheduledAt).toLocaleString(locale) : "";
+                  return (
+                    <li key={job.id} data-exception-job-id={job.id}>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                          <strong>{getPlainPlatformName(job.platform, isZh)}</strong>
+                          <span
+                            className={
+                              job.status === "failed" ? "pp-pill-badge pp-pill-error" : "pp-pill-badge pp-pill-warn"
+                            }>
+                            {job.status === "failed"
+                              ? isZh
+                                ? "发送失败"
+                                : "Failed"
+                              : isZh
+                                ? "等待人工登录"
+                                : "Needs Login"}
+                          </span>
+                          <span style={{ fontWeight: 500 }}>{job.title || (isZh ? "未命名内容" : "Untitled")}</span>
+                        </div>
+                        <small className="pp-muted">
+                          {humanizeExceptionReason(job, isZh)}
+                          {schedText ? ` · ${isZh ? "计划时间" : "Scheduled"}: ${schedText}` : ""}
+                        </small>
+                      </div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                        <button
+                          type="button"
+                          data-action="retry-single-job"
+                          disabled={rowBusy}
+                          onClick={() => void handleRetryFailedAutonomousQueue(job.platform, job.id)}>
+                          {isZh ? "立即重试" : "Retry Now"}
+                        </button>
+                        <button
+                          type="button"
+                          data-action="cancel-single-job"
+                          disabled={rowBusy}
+                          onClick={() => void handleCancelAutonomousJob(job.id)}>
+                          {isZh ? "跳过" : "Skip"}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </details>
+          );
+        })()}
 
         <ul className="pp-auto-matrix" style={{ marginBottom: 12 }}>
           <li>

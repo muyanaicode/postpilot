@@ -385,6 +385,15 @@ export default function Workspace() {
       void editor.changeKind(mode as Draft["contentType"]).catch(report);
   }, [draft, editor.changeKind]);
   useEffect(() => {
+    const syncNavFromHash = () => {
+      const params = new URLSearchParams(location.hash.slice(1));
+      const nextNav = params.get("view");
+      if (nextNav && nextNav in NAV) setNav(nextNav as Nav);
+    };
+    window.addEventListener("hashchange", syncNavFromHash);
+    return () => window.removeEventListener("hashchange", syncNavFromHash);
+  }, []);
+  useEffect(() => {
     if (draft) window.history.replaceState(null, "", `#view=${nav}&tab=${draft.contentType}`);
   }, [nav, draft?.contentType]);
   const bindCatalog = (node: HTMLDialogElement | null) => {

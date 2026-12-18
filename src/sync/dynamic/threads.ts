@@ -90,10 +90,15 @@ export async function DynamicThreads(data: SyncData) {
     if (/\/login(?:[/?#]|$)/i.test(location.href)) return true;
     if (findCreateIcon()) return false;
     if (document.querySelector('div[contenteditable="true"][aria-placeholder]')) return false;
-    const hasLoginBtn = Boolean(document.querySelector('a[href*="/login"], a[href*="instagram.com/accounts/login"]'));
+    const hasLoginBtn = Boolean(
+      document.querySelector('a[href*="/login"], a[href*="instagram.com/accounts/login"], button[type="submit"]'),
+    );
+    const bodyText = document.body?.innerText || "";
     return (
       hasLoginBtn ||
-      /Log in with Instagram|Continue with Instagram|登录|使用 Instagram 登录/i.test(document.body?.innerText || "")
+      /Log in with Instagram|Continue with Instagram|Sign up with Instagram|Log in to Threads|登录|使用 Instagram 登录|登录 Threads/i.test(
+        bodyText,
+      )
     );
   }
 
@@ -307,7 +312,7 @@ export async function DynamicThreads(data: SyncData) {
     }
 
     let confirmed = false;
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 90; i++) {
       await sleep(1000);
       const stillDialog = Boolean(document.querySelector("div[role='dialog']"));
       const txt = document.body?.innerText || "";

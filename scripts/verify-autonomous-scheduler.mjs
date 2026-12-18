@@ -539,7 +539,109 @@ try {
     );
   }
 
-  console.log("PASS verify-autonomous-scheduler (8/8 scenarios verified in isolated POSTPILOT_HOME)");
+  await rm(join(tempHome, "autonomous-queue.json"), { force: true });
+
+  // ---- Scenario 9: Smart healReadyJobs (connected-only resume/retry, park unsigned-in failed, non-fatal EXTENSION_TIMEOUT) ----
+  clockMs = Date.parse("2026-12-17T23:00:00+08:00");
+  let s9Behavior = "timeout_and_gates";
+  const sched9 = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => false,
+    nowMs: () => clockMs,
+    pacingMs: 0,
+    dispatchBrowserPublish: async (input) => {
+      if (s9Behavior === "timeout_and_gates") {
+        if (input.platform === "VIDEO_KUAISHOU" || input.platform === "VIDEO_WEIXINCHANNEL") {
+          return { ok: false, reason: "login_required", error: "wsAutoPublishLoginRequiredNote" };
+        }
+        if (input.platform === "DYNAMIC_X") {
+          return { ok: false, reason: "bridge_dispatch_error", error: "EXTENSION_TIMEOUT" };
+        }
+        if (input.platform === "DYNAMIC_THREADS") {
+          return { ok: false, reason: "composer_not_found", error: "composer_not_found" };
+        }
+      }
+      return { ok: true, taskId: `t_s9_${input.platform}`, targetStatus: "confirmed_published" };
+    },
+  });
+  await sched9.enqueue({
+    startAt: "2026-12-17T23:00:00+08:00",
+    intervalMinutes: 60,
+    items: [
+      {
+        clipId: "KS1",
+        title: "Kuaishou Signed In Later",
+        content: "Body",
+        contentType: "video",
+        platforms: ["VIDEO_KUAISHOU"],
+        scheduledPublishTime: "2026-12-17T23:00:00+08:00",
+        videoPath: sampleVideo,
+      },
+      {
+        clipId: "WX1",
+        title: "WeChat Still Signed Out",
+        content: "Body",
+        contentType: "video",
+        platforms: ["VIDEO_WEIXINCHANNEL"],
+        scheduledPublishTime: "2026-12-17T23:00:00+08:00",
+        videoPath: sampleVideo,
+      },
+      {
+        clipId: "X1",
+        title: "X Transient Timeout",
+        content: "Body",
+        contentType: "dynamic",
+        platforms: ["DYNAMIC_X"],
+        scheduledPublishTime: "2026-12-17T23:00:00+08:00",
+        videoPath: sampleVideo,
+      },
+      {
+        clipId: "TH1",
+        title: "Threads Unsigned Fail",
+        content: "Body",
+        contentType: "dynamic",
+        platforms: ["DYNAMIC_THREADS"],
+        scheduledPublishTime: "2026-12-17T23:00:00+08:00",
+        videoPath: sampleVideo,
+      },
+    ],
+  });
+  // Run ticks: KS1 & WX1 pause for login; X1 hits EXTENSION_TIMEOUT -> must NOT burn attempts!; TH1 fails after 3 attempts
+  for (let i = 0; i < 9; i++) {
+    await sched9.tick();
+    clockMs += 20 * 60_000;
+  }
+  const s9X = (await sched9.listJobs({ platform: "DYNAMIC_X" }))[0];
+  assert.equal(s9X.status, "pending", "Transient EXTENSION_TIMEOUT must stay pending without burning content attempts");
+  assert.equal(s9X.attempts, 0, "Transient EXTENSION_TIMEOUT must keep attempts at 0");
+  assert.ok((s9X.transportRetries ?? 0) >= 1, "transportRetries should increment on EXTENSION_TIMEOUT");
+  const s9Th = (await sched9.listJobs({ platform: "DYNAMIC_THREADS" }))[0];
+  assert.equal(s9Th.status, "failed", "Threads non-transport error must reach failed after 3 attempts");
+
+  // Now run smart heal with Chrome connected to kuaishou + x (but NOT weixinchannel or threads)
+  const healRes = await sched9.healReadyJobs({
+    connectedPlatformKeys: new Set(["kuaishou", "x"]),
+    intervalMinutes: 60,
+  });
+  assert.equal(healRes.resumed, 1, "Only connected paused platform (kuaishou) must resume");
+  assert.equal(healRes.movedFailedToPaused, 1, "Unsigned-in failed core platform (threads) must park in paused_human_action");
+  assert.equal(healRes.keptPausedPlatforms.includes("VIDEO_WEIXINCHANNEL"), true);
+  assert.equal(healRes.keptPausedPlatforms.includes("DYNAMIC_THREADS"), true);
+  const s9KsAfter = (await sched9.listJobs({ platform: "VIDEO_KUAISHOU" }))[0];
+  const s9WxAfter = (await sched9.listJobs({ platform: "VIDEO_WEIXINCHANNEL" }))[0];
+  const s9ThAfter = (await sched9.listJobs({ platform: "DYNAMIC_THREADS" }))[0];
+  assert.equal(s9KsAfter.status, "pending");
+  assert.equal(s9WxAfter.status, "paused_human_action");
+  assert.equal(s9ThAfter.status, "paused_human_action");
+
+  // Subsequent ticks with healthy dispatch complete kuaishou and x immediately
+  s9Behavior = "ok";
+  const t9a = await sched9.tick();
+  const t9b = await sched9.tick();
+  assert.equal(t9a.status, "completed");
+  assert.equal(t9b.status, "completed");
+
+  console.log("PASS verify-autonomous-scheduler (9/9 scenarios verified in isolated POSTPILOT_HOME)");
 } finally {
   if (mockServer) await new Promise((resolve) => mockServer.close(resolve));
   await rm(tempHome, { recursive: true, force: true });

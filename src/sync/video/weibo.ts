@@ -327,34 +327,63 @@ export async function VideoWeibo(data: SyncData) {
       return { postpilotPrepared: true, postpilotPublished: false };
     }
 
-    const sendButton = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.trim() === "发布" || button.textContent?.includes("发布"),
-    );
-    if (!sendButton) {
-      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_unconfirmed" };
-    }
+    const findSendButton = (): HTMLButtonElement | null => {
+      const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter((btn) => {
+        if (btn.offsetParent === null) return false;
+        const rect = btn.getBoundingClientRect();
+        if (rect.width < 20 || rect.height < 20) return false;
+        const text = (btn.textContent || "").trim();
+        return text === "发布" || text === "立即发布" || text === "定时发布";
+      });
+      const enabledPrimary = buttons.find(
+        (btn) =>
+          (btn.className.includes("primary") || btn.className.includes("woo-button-main")) &&
+          !btn.disabled &&
+          btn.getAttribute("aria-disabled") !== "true",
+      );
+      if (enabledPrimary) return enabledPrimary;
+      const enabledExact = buttons.find((btn) => !btn.disabled && btn.getAttribute("aria-disabled") !== "true");
+      return enabledExact ?? null;
+    };
 
+    let readyButton: HTMLButtonElement | null = null;
     for (let attempt = 0; attempt < 150; attempt++) {
       if (hasCaptcha()) {
         return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "captcha_required" };
       }
-      if (!sendButton.disabled && sendButton.getAttribute("aria-disabled") !== "true") break;
+      readyButton = findSendButton();
+      if (readyButton) break;
       await sleep(2000);
     }
 
-    if (sendButton.disabled || sendButton.getAttribute("aria-disabled") === "true") {
+    if (!readyButton) {
       return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "upload_timeout" };
     }
 
-    sendButton.click();
+    readyButton.click();
     let confirmed = false;
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 35; i++) {
       await sleep(1000);
       if (hasCaptcha()) {
         return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "captcha_required" };
       }
+      const modalConfirm = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          ".woo-dialog-ctrl button.woo-button-primary, .woo-dialog button.woo-button-main, [role='dialog'] button",
+        ),
+      ).find((btn) => {
+        const text = (btn.textContent || "").trim();
+        return (text === "确定" || text === "确认发布" || text === "继续发布") && !btn.disabled;
+      });
+      if (modalConfirm) {
+        modalConfirm.click();
+        await sleep(1000);
+      }
       const txt = document.body?.innerText || "";
-      if (/发布成功|已发送|定时发布成功/i.test(txt)) {
+      const leftUploadForm =
+        !/\/upload\/channel/i.test(location.pathname) ||
+        (!document.querySelector('input[placeholder*="填写标题"]') && /发布成功|审核中|我的视频/.test(txt));
+      if (leftUploadForm || /发布成功|已发送|定时发布成功|视频发布成功|已提交审核/i.test(txt)) {
         confirmed = true;
         break;
       }

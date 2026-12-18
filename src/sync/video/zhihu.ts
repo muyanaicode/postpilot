@@ -327,19 +327,32 @@ export async function VideoZhihu(data: SyncData) {
     }
 
     await sleep(2000);
-    const publishButton = Array.from(document.querySelectorAll<HTMLElement>("button, div")).find(
-      (el) => /^(发布|发布视频)$/.test(el.textContent?.trim() || "") && !(el as HTMLButtonElement).disabled,
+    const buttonMatches = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter(
+      (btn) =>
+        btn.offsetParent !== null &&
+        !btn.disabled &&
+        btn.getAttribute("aria-disabled") !== "true" &&
+        /^(发布|发布视频)$/.test((btn.textContent || "").trim()),
     );
+    const publishButton: HTMLElement | null =
+      buttonMatches[buttonMatches.length - 1] ??
+      Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find(
+        (el) =>
+          el.offsetParent !== null &&
+          /^(发布|发布视频)$/.test((el.textContent || "").trim()) &&
+          el.getAttribute("aria-disabled") !== "true",
+      ) ??
+      null;
     if (!publishButton) {
       return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_unconfirmed" };
     }
 
     publishButton.click();
     let confirmed = false;
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 35; i++) {
       await sleep(1000);
       const txt = document.body?.innerText || "";
-      if (/\/zvideo\/\d+|发布成功|创作中心|内容管理/i.test(location.href + txt)) {
+      if (/\/zvideo\/\d+|\/creator\/manage|发布成功|审核中|创作中心|内容管理|视频管理/i.test(location.href + txt)) {
         confirmed = true;
         break;
       }

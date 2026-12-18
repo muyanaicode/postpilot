@@ -19,6 +19,7 @@ import {
   readLocalWeChatMpConfig,
   resolvePostPilotHome,
 } from "../engines/wechat-mp.js";
+import { normalizeAccountKey } from "./accounts-registry.js";
 
 export type AutonomousJobStrategy = "cloud_wechat_mp_api" | "native_schedule" | "due_time_direct";
 
@@ -56,6 +57,7 @@ export interface AutonomousQueueJob {
   nextAttemptAtMs: number;
   attempts: number;
   maxAttempts: number;
+  transportRetries?: number;
   title: string;
   content: string;
   description?: string;
@@ -218,6 +220,28 @@ const HUMAN_GATE_REASONS = new Set([
   "qr_required",
   "sms_required",
   "account_restricted",
+  "human_review_required",
+]);
+
+const TRANSIENT_TRANSPORT_RE =
+  /EXTENSION_TIMEOUT|EXTENSION_NOT_CONNECTED|extension_offline|LOCAL_BRIDGE_OFFLINE|PROFILE_OFFLINE|BRIDGE_NOT_READY|Tabs cannot be edited right now/i;
+
+const CORE_PLATFORM_ACCOUNT_KEYS = new Set([
+  "bilibili",
+  "douyin",
+  "rednote",
+  "weixinchannel",
+  "weixin",
+  "kuaishou",
+  "zhihu",
+  "weibo",
+  "youtube",
+  "x",
+  "linkedin",
+  "tiktok",
+  "facebook",
+  "instagram",
+  "threads",
 ]);
 
 const DEFAULT_PACING_MS = 35_000;
@@ -1147,6 +1171,7 @@ export class AutonomousDripScheduler {
         job.status = "pending";
         job.humanActionReason = undefined;
         job.lastError = undefined;
+        job.transportRetries = 0;
         job.nextAttemptAtMs = job.strategy === "due_time_direct" ? Math.max(now, job.scheduledAtMs) : now;
         if (job.attempts >= job.maxAttempts || prevStatus === "failed") job.attempts = 0;
         job.updatedAt = new Date(now).toISOString();
@@ -1156,6 +1181,166 @@ export class AutonomousDripScheduler {
 
     if (resumed > 0 || restaged > 0 || mediaErrors > 0) await this.save();
     return { resumed, restaged, mediaErrors, summary: this.getSummary() };
+  }
+
+  async healReadyJobs(input: {
+    connectedPlatformKeys: ReadonlySet<string>;
+    intervalMinutes?: number;
+    restagedMedia?: Record<string, AutonomousMediaPayload>;
+  }): Promise<{
+    resumed: number;
+    retried: number;
+    movedFailedToPaused: number;
+    restaged: number;
+    mediaErrors: number;
+    keptPausedPlatforms: string[];
+    connectedPlatforms: string[];
+    summary: AutonomousQueueSummary;
+  }> {
+    await this.load();
+    const now = this.now();
+    this.prunePlatformCounters(now);
+    const intervalMinutes =
+      typeof input.intervalMinutes === "number" && Number.isFinite(input.intervalMinutes) && input.intervalMinutes >= 1
+        ? Math.min(Math.floor(input.intervalMinutes), 10_080)
+        : DEFAULT_DRIP_INTERVAL_MINUTES;
+    const intervalMs = intervalMinutes * 60_000;
+    const connectedKeys = new Set(
+      Array.from(input.connectedPlatformKeys, (k) => normalizeAccountKey(k)).filter(Boolean),
+    );
+
+    const keptPausedPlatforms = new Set<string>();
+    const toHeal: Array<{ job: AutonomousQueueJob; fromStatus: AutonomousJobStatus }> = [];
+    let movedFailedToPaused = 0;
+
+    for (const job of this.state.jobs) {
+      const accountKey = normalizeAccountKey(job.platform);
+      const isCore = CORE_PLATFORM_ACCOUNT_KEYS.has(accountKey);
+      const isConnected = connectedKeys.has(accountKey);
+
+      if (job.status === "paused_human_action") {
+        if (isConnected) {
+          toHeal.push({ job, fromStatus: "paused_human_action" });
+        } else {
+          keptPausedPlatforms.add(job.platform);
+        }
+        continue;
+      }
+
+      if (job.status === "failed") {
+        if (isConnected || !isCore) {
+          toHeal.push({ job, fromStatus: "failed" });
+        } else {
+          job.status = "paused_human_action";
+          job.humanActionReason = "login_required";
+          job.lastReason = "login_required";
+          job.lastError = "当前 Chrome 尚未检测到该平台登录态，登录后可一键恢复投递。";
+          job.attempts = 0;
+          job.transportRetries = 0;
+          job.updatedAt = new Date(now).toISOString();
+          keptPausedPlatforms.add(job.platform);
+          movedFailedToPaused += 1;
+        }
+      }
+    }
+
+    const matchedIds = new Set(toHeal.map((entry) => entry.job.id));
+    const grouped = new Map<
+      string,
+      {
+        platform: string;
+        accountId?: string;
+        entries: Array<{ job: AutonomousQueueJob; fromStatus: AutonomousJobStatus }>;
+      }
+    >();
+    for (const entry of toHeal) {
+      const scopeKey = this.quotaScopeKey(entry.job.platform, entry.job.accountId);
+      const bucket = grouped.get(scopeKey) ?? {
+        platform: entry.job.platform,
+        accountId: entry.job.accountId,
+        entries: [],
+      };
+      bucket.entries.push(entry);
+      grouped.set(scopeKey, bucket);
+    }
+
+    let resumed = 0;
+    let retried = 0;
+    let restaged = 0;
+    let mediaErrors = 0;
+
+    for (const { platform, accountId, entries } of grouped.values()) {
+      entries.sort(
+        (a, b) => a.job.scheduledAtMs - b.job.scheduledAtMs || a.job.createdAt.localeCompare(b.job.createdAt),
+      );
+      const isNative = NATIVE_SCHEDULE_PLATFORMS.has(platform);
+      const policy = getPlatformRateLimitPolicy(platform);
+      const effectiveIntervalMs = Math.max(intervalMs, policy.minIntervalMinutes * 60_000);
+      const recent24h = this.collectPlatformRecent24hTimestamps(now, platform, accountId);
+      const latestDispatch = recent24h.length > 0 ? (recent24h[recent24h.length - 1] ?? 0) : 0;
+      const firstReadyAtMs =
+        latestDispatch > 0 && now - latestDispatch < effectiveIntervalMs ? latestDispatch + effectiveIntervalMs : now;
+      const occupied = this.collectOccupiedPlatformSlots(platform, now, matchedIds, accountId);
+      const minFirstSlotMs = isNative ? ceilTo15Min(firstReadyAtMs + MIN_NATIVE_SCHEDULE_LEAD_MS) : firstReadyAtMs;
+      let cursorMs = minFirstSlotMs;
+      let readyIndex = 0;
+
+      for (const { job, fromStatus } of entries) {
+        const override = input.restagedMedia?.[job.id];
+        if (override) {
+          job.media = { ...(job.media ?? {}), ...override };
+          restaged += 1;
+        }
+        try {
+          if (await this.ensureJobMediaStaged(job)) {
+            restaged += 1;
+          }
+        } catch (err) {
+          mediaErrors += 1;
+          job.status = "failed";
+          job.lastReason = "local_media_missing";
+          job.lastError = err instanceof Error ? err.message : String(err);
+          job.updatedAt = new Date(now).toISOString();
+          continue;
+        }
+
+        const nextSlot = this.allocateFreeSlot(cursorMs, isNative, occupied, effectiveIntervalMs);
+        job.scheduledAtMs = nextSlot;
+        job.scheduledAt = new Date(nextSlot).toISOString();
+        cursorMs = nextSlot + effectiveIntervalMs;
+
+        job.status = "pending";
+        job.humanActionReason = undefined;
+        job.lastError = undefined;
+        job.lastReason = undefined;
+        job.attempts = 0;
+        job.transportRetries = 0;
+        job.nextAttemptAtMs =
+          job.strategy === "due_time_direct"
+            ? Math.max(now, job.scheduledAtMs)
+            : readyIndex === 0
+              ? firstReadyAtMs
+              : firstReadyAtMs + readyIndex * effectiveIntervalMs;
+        job.updatedAt = new Date(now).toISOString();
+        readyIndex += 1;
+        if (fromStatus === "failed") retried += 1;
+        else resumed += 1;
+      }
+    }
+
+    if (resumed > 0 || retried > 0 || movedFailedToPaused > 0 || restaged > 0 || mediaErrors > 0) {
+      await this.save();
+    }
+    return {
+      resumed,
+      retried,
+      movedFailedToPaused,
+      restaged,
+      mediaErrors,
+      keptPausedPlatforms: [...keptPausedPlatforms],
+      connectedPlatforms: [...connectedKeys],
+      summary: this.getSummary(),
+    };
   }
 
   async cancelJob(jobId: string): Promise<{ cancelled: boolean; summary: AutonomousQueueSummary }> {
@@ -1353,9 +1538,16 @@ export class AutonomousDripScheduler {
       }
 
       const candidates = rawCandidates.sort((a, b) => {
-        const lastA = lastDispatchByScope.get(this.quotaScopeKey(a.platform, a.accountId)) ?? 0;
-        const lastB = lastDispatchByScope.get(this.quotaScopeKey(b.platform, b.accountId)) ?? 0;
-        if (lastA !== lastB) return lastA - lastB;
+        const scopeA = this.quotaScopeKey(a.platform, a.accountId);
+        const scopeB = this.quotaScopeKey(b.platform, b.accountId);
+        if (scopeA !== scopeB) {
+          const triesDiff = a.attempts + (a.transportRetries ?? 0) - (b.attempts + (b.transportRetries ?? 0));
+          if (triesDiff !== 0) return triesDiff;
+          const lastA = lastDispatchByScope.get(scopeA) ?? 0;
+          const lastB = lastDispatchByScope.get(scopeB) ?? 0;
+          if (lastA !== lastB) return lastA - lastB;
+          if (a.nextAttemptAtMs !== b.nextAttemptAtMs) return a.nextAttemptAtMs - b.nextAttemptAtMs;
+        }
         return a.scheduledAtMs - b.scheduledAtMs || a.createdAt.localeCompare(b.createdAt);
       });
 
@@ -1561,6 +1753,7 @@ export class AutonomousDripScheduler {
           job.status = "completed";
           job.lastError = undefined;
           job.humanActionReason = undefined;
+          job.transportRetries = 0;
           job.resultUrl = outcome.url;
           job.completedAt = new Date(finishedNow).toISOString();
           job.updatedAt = job.completedAt;
@@ -1601,6 +1794,26 @@ export class AutonomousDripScheduler {
             status: job.status,
             reason: "interrupted_requeued",
           };
+        }
+
+        const transportSignal = `${outcome.reason || ""} ${outcome.error || ""}`;
+        if (TRANSIENT_TRANSPORT_RE.test(transportSignal)) {
+          job.attempts = Math.max(0, job.attempts - 1);
+          job.transportRetries = (job.transportRetries ?? 0) + 1;
+          job.lastError = outcome.error || outcome.reason || "bridge_transport_timeout";
+          if (job.transportRetries <= 8) {
+            job.status = "pending";
+            job.nextAttemptAtMs = finishedNow + 45_000;
+            job.updatedAt = new Date(finishedNow).toISOString();
+            await this.save();
+            return {
+              processed: 1,
+              jobId: job.id,
+              platform: job.platform,
+              status: job.status,
+              reason: "transport_requeued",
+            };
+          }
         }
 
         const mappedHumanGate =

@@ -411,20 +411,26 @@ export async function VideoYoutube(data: SyncData) {
     (doneButton.querySelector<HTMLElement>("button") || doneButton).click();
     let confirmed = false;
     let videoUrl: string | undefined;
-    for (let i = 0; i < 25; i += 1) {
+    for (let i = 0; i < 35; i += 1) {
       await sleep(1000);
       const linkEl = document.querySelector<HTMLAnchorElement>(
         'a[href*="youtu.be/"], a[href*="youtube.com/watch"], a[href*="youtube.com/shorts"]',
       );
       if (linkEl?.href) videoUrl = linkEl.href;
-      const dialogText = document.querySelector(
-        "ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog",
-      )?.textContent;
+      const dialogText = Array.from(
+        document.querySelectorAll(
+          "ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog, tp-yt-paper-dialog[opened]",
+        ),
+      )
+        .map((el) => el.textContent || "")
+        .join(" ");
+      const uploadDialogClosed = !document.querySelector("ytcp-uploads-dialog #done-button");
       if (
-        dialogText &&
-        /Video published|Video scheduled|视频已发布|已定时发布|Scheduled for|将在以下时间发布|Processing will begin shortly/i.test(
-          dialogText,
-        )
+        (dialogText &&
+          /Video published|Video scheduled|视频已发布|已定时发布|预定发布|视频正在处理|视频上传完毕|即将开始处理|Scheduled for|将在以下时间发布|Processing will begin shortly|still processing/i.test(
+            dialogText,
+          )) ||
+        (uploadDialogClosed && Boolean(videoUrl))
       ) {
         confirmed = true;
         break;

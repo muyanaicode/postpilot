@@ -48,7 +48,8 @@ type ExtensionCommand = {
     | "drafts.save"
     | "drafts.versions"
     | "drafts.restore"
-    | "drafts.delete";
+    | "drafts.delete"
+    | "workspace.ui";
   payload?: Record<string, unknown>;
 };
 
@@ -190,7 +191,7 @@ async function dispatchScheduledJobToExtension(input: {
   const pubRes = (await callExtension(
     "publish",
     { data: normalizedData },
-    30_000,
+    90_000,
     targetSession.extensionId,
     targetSession.profileId,
   )) as {
@@ -241,7 +242,7 @@ async function dispatchScheduledJobToExtension(input: {
         target.reason || "",
       );
     if (
-      !input.autoPublish &&
+      (!input.autoPublish || /^ARTICLE_(?!WEIXIN$)/i.test(input.platform)) &&
       (target.state === "confirmed_draft" || target.state === "needs_review") &&
       !blockingReason
     ) {
@@ -296,6 +297,47 @@ async function buildMergedAccountsResult() {
     perAccountStats: summary.byAccount,
     perPlatformStats,
   });
+}
+
+async function runSmartQueueHeal(input?: {
+  intervalMinutes?: number;
+  restagedMedia?: Record<string, Record<string, unknown>>;
+}) {
+  const live = activeSessions();
+  await Promise.allSettled(
+    live.map(async (session) => {
+      const resAccounts = (await callExtension(
+        "accounts",
+        undefined,
+        25_000,
+        session.extensionId,
+        session.profileId,
+      ).catch(() => null)) as Record<string, ProbedAccountInput> | null;
+      if (resAccounts && typeof resAccounts === "object") {
+        await accountsRegistry.syncProfileProbedAccounts({
+          profileId: session.profileId,
+          profileLabel: session.profileLabel,
+          probedAccounts: resAccounts,
+        });
+      }
+    }),
+  );
+  const wechatSummary = await getLocalWeChatMpConfigSummary().catch(() => ({ configured: false, accounts: [] }));
+  const connectedKeys = await accountsRegistry.getOnlineConnectedPlatformKeys(
+    live.map((s) => s.profileId),
+    wechatSummary.accounts ?? [],
+  );
+  const healResult = await autonomousScheduler.healReadyJobs({
+    connectedPlatformKeys: connectedKeys,
+    intervalMinutes: input?.intervalMinutes,
+    restagedMedia: input?.restagedMedia,
+  });
+  void autonomousScheduler.tick().catch(() => undefined);
+  const accountsSnapshot = await buildMergedAccountsResult();
+  return {
+    ...healResult,
+    accountsSnapshot,
+  };
 }
 
 const autonomousScheduler = new AutonomousDripScheduler({
@@ -1070,6 +1112,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     session.lastContact = Date.now();
     const action = typeof body.action === "string" ? body.action : "";
+    if (action === "heal") {
+      const result = await runSmartQueueHeal({
+        intervalMinutes: typeof body.intervalMinutes === "number" ? body.intervalMinutes : undefined,
+        restagedMedia:
+          body.restagedMedia && typeof body.restagedMedia === "object" && !Array.isArray(body.restagedMedia)
+            ? (body.restagedMedia as Record<string, Record<string, unknown>>)
+            : undefined,
+      });
+      json(res, 200, { ok: true, result });
+      return;
+    }
     if (action === "resume" || action === "retry-failed") {
       const requestedStatus =
         action === "retry-failed"
@@ -1225,7 +1278,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     await ensureProfileSessionOnline(targetProfileId);
     const normalizedData = await normalizeSyncDataForLocalMedia(data as Record<string, unknown>);
-    const result = await callExtension("publish", { data: normalizedData }, 30_000, undefined, targetProfileId);
+    const result = await callExtension("publish", { data: normalizedData }, 90_000, undefined, targetProfileId);
     json(res, 200, { ok: true, result });
     return;
   }
@@ -1528,6 +1581,37 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
 
+  if (req.method === "POST" && path === "/v1/queue/heal") {
+    const body = await readBody(req);
+    const result = await runSmartQueueHeal({
+      intervalMinutes: typeof body.intervalMinutes === "number" ? body.intervalMinutes : undefined,
+      restagedMedia:
+        body.restagedMedia && typeof body.restagedMedia === "object" && !Array.isArray(body.restagedMedia)
+          ? (body.restagedMedia as Record<string, Record<string, unknown>>)
+          : undefined,
+    });
+    json(res, 200, { ok: true, result });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/workspace/ui") {
+    const body = await readBody(req);
+    const payload = {
+      subAction:
+        body.subAction === "open" || body.subAction === "inspect" || body.subAction === "trigger"
+          ? body.subAction
+          : "inspect",
+      ...(typeof body.hash === "string" && body.hash.trim() ? { hash: body.hash.trim() } : {}),
+      ...(typeof body.active === "boolean" ? { active: body.active } : {}),
+      ...(typeof body.uiAction === "string" && body.uiAction.trim() ? { uiAction: body.uiAction.trim() } : {}),
+      ...(typeof body.platform === "string" && body.platform.trim() ? { platform: body.platform.trim() } : {}),
+      ...(typeof body.jobId === "string" && body.jobId.trim() ? { jobId: body.jobId.trim() } : {}),
+    };
+    const result = await callExtension("workspace.ui", payload, 65_000, targetExt, targetProfile);
+    json(res, 200, { ok: true, result });
+    return;
+  }
+
   if (req.method === "POST" && path === "/v1/queue/tick") {
     const result = await autonomousScheduler.tick();
     json(res, 200, { ok: true, result: { ...result, summary: autonomousScheduler.getSummary() } });
@@ -1711,7 +1795,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         data: normalizedData,
         ...(typeof body.sourceWindowId === "number" ? { sourceWindowId: body.sourceWindowId } : {}),
       },
-      30_000,
+      90_000,
       extOverride,
       profileOverride,
     );

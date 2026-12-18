@@ -257,10 +257,7 @@ export function resolveProfileBrowserBinary(): string | null {
   const envBin = (process.env.POSTPILOT_PROFILE_BROWSER_BIN || process.env.CHROME_BIN || "").trim();
   if (envBin && existsSync(envBin)) return envBin;
 
-  const candidates: string[] = [
-    // Prioritize ego lite first: supports --load-extension AND full H.264/AAC video codecs for creator studios
-    "/Applications/ego lite.app/Contents/MacOS/ego lite",
-  ];
+  const candidates: string[] = [];
   const pwCache = join(homedir(), "Library/Caches/ms-playwright");
   if (existsSync(pwCache)) {
     try {
@@ -287,6 +284,11 @@ export function resolveProfileBrowserBinary(): string | null {
     join(homedir(), ".local/share/lzc-ai-browser/chrome-mac/Chromium.app/Contents/MacOS/Chromium"),
     "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
   );
+  if (process.env.POSTPILOT_ALLOW_EGO_LITE === "1") {
+    candidates.unshift("/Applications/ego lite.app/Contents/MacOS/ego lite");
+  } else {
+    candidates.push("/Applications/ego lite.app/Contents/MacOS/ego lite");
+  }
   return candidates.find((p) => existsSync(p)) ?? null;
 }
 
@@ -423,6 +425,28 @@ export class ConnectedAccountsRegistry {
     };
     await this.save();
     return { profileId: slotId, profileLabel: label, isDefault: false };
+  }
+
+  async getOnlineConnectedPlatformKeys(
+    onlineProfileIds: readonly string[],
+    wechatAccounts?: WeChatMpAccountSummary[],
+  ): Promise<Set<string>> {
+    await this.load();
+    const onlineSet = new Set(onlineProfileIds.map((pid) => sanitizeProfileId(pid)));
+    const keys = new Set<string>();
+    for (const acct of this.state.accounts) {
+      if (
+        acct.source === "browser_profile" &&
+        acct.state === "connected" &&
+        onlineSet.has(sanitizeProfileId(acct.profileId))
+      ) {
+        keys.add(normalizeAccountKey(acct.accountKey));
+      }
+    }
+    for (const wx of wechatAccounts ?? []) {
+      if (!wx.lastError) keys.add("weixin");
+    }
+    return keys;
   }
 
   async resolvePreferredProfileForPlatform(

@@ -173,7 +173,18 @@ async function waitForTabLoad(tabId: number): Promise<void> {
     const onRemoved = (id: number) => {
       if (id === tabId) finish(new Error("Publishing tab was closed"));
     };
-    const timeout = setTimeout(() => finish(new Error("Publishing page did not finish loading")), 30000);
+    const timeout = setTimeout(() => {
+      chrome.tabs
+        .get(tabId)
+        .then((tab) => {
+          if (tab?.url && /^https?:\/\//i.test(tab.url)) {
+            finish();
+            return;
+          }
+          finish(new Error("Publishing page did not finish loading"));
+        })
+        .catch(() => finish(new Error("Publishing page did not finish loading")));
+    }, 35_000);
     chrome.tabs.onUpdated.addListener(onUpdated);
     chrome.tabs.onRemoved.addListener(onRemoved);
     chrome.tabs
@@ -423,10 +434,9 @@ async function executeInTab(
   const tabId = tab.id;
   await waitForTabLoad(tabId);
   const currentTab = await chrome.tabs.get(tabId).catch(() => undefined);
-  const LOGIN_URL_RE =
-    /\/login(?:\.html|[/?#]|$)|\/signin|passport\.|newlogin|accounts\.google\.com|ServiceLogin|cp\.kuaishou\.com\/profile(?:[/?#]|$)/i;
+  const LOGIN_URL_RE = /\/login(?:\.html|[/?#]|$)|\/signin|passport\.|newlogin|accounts\.google\.com|ServiceLogin/i;
   const SUCCESS_URL_RE =
-    /\/publish\/success|\/post\/list|\/content\/manage|\/upload-manager|\/note-manager|\/article\/manage/i;
+    /\/publish\/success|\/post\/list|\/content\/manage|\/upload-manager|\/note-manager|\/article\/manage|\/tiktokstudio\/content|\/creator-center\/content/i;
   if (currentTab?.url && LOGIN_URL_RE.test(currentTab.url)) {
     return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
   }
@@ -451,11 +461,31 @@ async function executeInTab(
       func: info.injectFunction,
       args: [execPayload],
     })
-    .then((results) => {
+    .then(async (results) => {
       const raw = results.find((frame) => frame.frameId === 0)?.result;
-      return raw && typeof raw === "object" && ("postpilotPrepared" in raw || "postpilotPublished" in raw)
-        ? (raw as AdapterOutcome)
-        : undefined;
+      if (raw && typeof raw === "object" && ("postpilotPrepared" in raw || "postpilotPublished" in raw)) {
+        return raw as AdapterOutcome;
+      }
+      // If clicking publish triggered a full-page redirect that aborted executeScript mid-flight,
+      // wait briefly and inspect whether the tab landed on a confirmed post-publish URL.
+      if (allowAutoSettle) {
+        await new Promise((r) => setTimeout(r, 2800));
+        const latestTab = await chrome.tabs.get(tabId).catch(() => undefined);
+        const latestUrl = latestTab?.url || "";
+        if (
+          latestUrl &&
+          (SUCCESS_URL_RE.test(latestUrl) ||
+            (platformInfo.name === "VIDEO_WEIBO" && /^https:\/\/weibo\.com\/(?:u\/\d+|profile\/)/i.test(latestUrl)))
+        ) {
+          return {
+            postpilotPrepared: true,
+            postpilotPublished: true,
+            postpilotUrl: latestUrl,
+            postpilotReason: "published_confirmed",
+          } satisfies AdapterOutcome;
+        }
+      }
+      return undefined;
     });
   // Avoid unhandled rejection in MV3 service worker if guardPromise wins Promise.race first.
   execPromise.catch(() => undefined);
@@ -653,16 +683,35 @@ export async function createTabsForPlatforms(data: SyncData, options: { windowId
       tabId = tab.id;
       const platformInfo = { ...info, injectUrl: url, publicationTargetId: id };
       tabs.push({ tab, platformInfo });
+      const runTabOpSafe = async (op: () => Promise<unknown>) => {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            return await op();
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (!/Tabs cannot be edited right now/i.test(msg) || attempt === 2) return undefined;
+            await new Promise((r) => setTimeout(r, 450));
+          }
+        }
+        return undefined;
+      };
       if (groupId === undefined) {
-        groupId = await chrome.tabs.group({ tabIds: [tab.id!], createProperties: { windowId: tab.windowId } });
-        await chrome.tabGroups.update(groupId, {
-          color: "blue",
-          title: `PostPilot-${new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}`,
-        });
+        const createdGroup = (await runTabOpSafe(() =>
+          chrome.tabs.group({ tabIds: [tab.id!], createProperties: { windowId: tab.windowId } }),
+        )) as number | undefined;
+        if (typeof createdGroup === "number") {
+          groupId = createdGroup;
+          await runTabOpSafe(() =>
+            chrome.tabGroups.update(createdGroup, {
+              color: "blue",
+              title: `PostPilot-${new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}`,
+            }),
+          );
+        }
       } else {
-        await chrome.tabs.group({ tabIds: [tab.id!], groupId });
+        await runTabOpSafe(() => chrome.tabs.group({ tabIds: [tab.id!], groupId }));
       }
-      await chrome.tabs.update(tab.id!, { active: true });
+      await runTabOpSafe(() => chrome.tabs.update(tab.id!, { active: true }));
       const outcome = await executeInTab(tab, platformInfo, targetData, () => {
         attempted = true;
       });
