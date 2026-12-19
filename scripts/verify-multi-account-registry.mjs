@@ -216,7 +216,29 @@ try {
   assert.equal(weiboRecords.length, 1, "self-healing cleanup must prune migrated duplicate needs_reauth ghost");
   assert.equal(weiboRecords[0]?.state, "connected");
 
-  console.log("PASS verify-multi-account-registry (6/6 multi-account & session-isolation scenarios verified in isolated POSTPILOT_HOME)");
+  // 7) Explicit Update CRUD: setDefaultAccount + renameProfile propagate across profiles & accounts
+  const setDefOk = await registry.setDefaultAccount("bilibili:slot-2:20002");
+  assert.equal(setDefOk, true, "setDefaultAccount must succeed for existing secondary Bilibili account");
+  const renameOk = await registry.renameProfile("slot-2", "海外增长主号空间");
+  assert.equal(renameOk, true, "renameProfile must succeed for existing profile slot");
+  const snapAfterUpdate = await registry.buildSnapshot({
+    activeSessions: [
+      { profileId: "profile-default", profileLabel: "默认空间", extensionId: "ext1", lastContact: Date.now() },
+    ],
+  });
+  const biliAfterUpdate = snapAfterUpdate.records.filter((r) => r.accountKey === "bilibili");
+  const newDefault = biliAfterUpdate.find((r) => r.id === "bilibili:slot-2:20002");
+  const oldDefault = biliAfterUpdate.find((r) => r.id === "bilibili:profile-default:10001");
+  assert.equal(newDefault?.isDefaultForPlatform, true, "Secondary account must now be default for Bilibili");
+  assert.equal(oldDefault?.isDefaultForPlatform, false, "Previous default Bilibili account must be demoted");
+  assert.equal(newDefault?.profileLabel, "海外增长主号空间", "Renamed profile label must reflect on account record");
+  assert.equal(
+    snapAfterUpdate.profiles.find((p) => p.profileId === "slot-2")?.profileLabel,
+    "海外增长主号空间",
+    "Renamed profile label must reflect in profiles snapshot",
+  );
+
+  console.log("PASS verify-multi-account-registry (7/7 multi-account, CRUD & session-isolation scenarios verified in isolated POSTPILOT_HOME)");
 } finally {
   rmSync(tempHome, { recursive: true, force: true });
 }

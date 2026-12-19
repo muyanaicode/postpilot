@@ -19,16 +19,19 @@ import {
   bridgeQueueCancel,
   bridgeQueueEnqueue,
   bridgeQueueHeal,
+  bridgeQueuePurge,
   bridgeQueueRebalance,
   bridgeQueueResume,
   bridgeQueueStatus,
   bridgeQueueTick,
+  bridgeQueueUpdate,
   bridgeRateLimits,
   bridgeRecipes,
   bridgeReloadExtension,
   bridgeRemoveConnectedAccount,
   bridgeSyncRecipes,
   bridgeTask,
+  bridgeUpdateConnectedAccount,
   bridgeWeChatMpDeleteConfig,
   bridgeWeChatMpGetConfig,
   bridgeWeChatMpPublish,
@@ -96,6 +99,14 @@ async function main() {
       label: { type: "string" },
       profile: { type: "string" },
       id: { type: "string" },
+      "account-id": { type: "string" },
+      "profile-id": { type: "string" },
+      default: { type: "boolean" },
+      title: { type: "string" },
+      content: { type: "string" },
+      tags: { type: "string" },
+      schedule: { type: "string" },
+      statuses: { type: "string" },
       hash: { type: "string" },
       "ui-action": { type: "string" },
       "job-id": { type: "string" },
@@ -113,6 +124,7 @@ async function main() {
         "platforms",
         "accounts",
         "account-connect",
+        "account-update",
         "account-remove",
         "matrix",
         "rate-limits",
@@ -125,9 +137,11 @@ async function main() {
         "status",
         "queue",
         "queue-enqueue",
+        "queue-update",
         "queue-resume",
         "queue-heal",
         "queue-cancel",
+        "queue-purge",
         "queue-rebalance",
         "queue-tick",
         "workspace-ui",
@@ -302,6 +316,32 @@ async function main() {
         : {}),
     });
   }
+  if (command === "account-update") {
+    const data = await readOptionalInput(values);
+    const accountId =
+      (typeof values["account-id"] === "string" && values["account-id"].trim()) ||
+      (typeof values.id === "string" && values.id.trim()) ||
+      (typeof data.accountId === "string" && data.accountId.trim()) ||
+      undefined;
+    const profileId =
+      (typeof values["profile-id"] === "string" && values["profile-id"].trim()) ||
+      (typeof values.profile === "string" && values.profile.trim()) ||
+      (typeof data.profileId === "string" && data.profileId.trim()) ||
+      undefined;
+    const profileLabel =
+      (typeof values.label === "string" && values.label.trim()) ||
+      (typeof data.profileLabel === "string" && data.profileLabel.trim()) ||
+      undefined;
+    const isDefaultForPlatform = values.default === true || data.isDefaultForPlatform === true || data.default === true;
+    if (!accountId && !profileId) fail("INVALID_INPUT");
+    if (!isDefaultForPlatform && !profileLabel) fail("INVALID_INPUT");
+    return await bridgeUpdateConnectedAccount({
+      ...(accountId ? { accountId } : {}),
+      ...(profileId ? { profileId } : {}),
+      ...(profileLabel ? { profileLabel } : {}),
+      ...(isDefaultForPlatform ? { isDefaultForPlatform: true } : {}),
+    });
+  }
   if (command === "account-remove") {
     const data = await readOptionalInput(values);
     const accountId =
@@ -339,10 +379,96 @@ async function main() {
       intervalMinutes: typeof data.intervalMinutes === "number" ? data.intervalMinutes : undefined,
     });
   }
+  if (command === "queue-update") {
+    const data = await readOptionalInput(values);
+    const jobId =
+      (typeof values["job-id"] === "string" && values["job-id"].trim()) ||
+      (typeof data.jobId === "string" && data.jobId.trim()) ||
+      "";
+    if (!jobId) fail("INVALID_INPUT");
+    const basePatch =
+      data.patch && typeof data.patch === "object" && !Array.isArray(data.patch)
+        ? { ...(data.patch as Record<string, unknown>) }
+        : { ...data };
+    if (typeof values.title === "string") basePatch.title = values.title;
+    if (typeof values.content === "string") basePatch.content = values.content;
+    if (typeof values.tags === "string") {
+      basePatch.tags = values.tags
+        .split(/[,，\n]+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+    }
+    if (typeof values.schedule === "string" && values.schedule.trim()) {
+      basePatch.scheduledPublishTime = values.schedule.trim();
+    }
+    if (typeof values["account-id"] === "string" && values["account-id"].trim()) {
+      basePatch.accountId = values["account-id"].trim();
+    }
+    return await bridgeQueueUpdate(jobId, basePatch);
+  }
   if (command === "queue-cancel") {
-    const data = await readInput(values);
-    if (typeof data.jobId !== "string" || !data.jobId) fail("INVALID_INPUT");
-    return await bridgeQueueCancel(data.jobId);
+    const data = await readOptionalInput(values);
+    const jobId =
+      (typeof values["job-id"] === "string" && values["job-id"].trim()) ||
+      (typeof data.jobId === "string" && data.jobId.trim()) ||
+      undefined;
+    const platform =
+      (typeof values.platform === "string" && values.platform.trim()) ||
+      (typeof data.platform === "string" && data.platform.trim()) ||
+      undefined;
+    const seriesId = typeof data.seriesId === "string" && data.seriesId.trim() ? data.seriesId.trim() : undefined;
+    const jobIds = Array.isArray(data.jobIds)
+      ? data.jobIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      : undefined;
+    const status =
+      data.status === "pending" ||
+      data.status === "waiting_quota_window" ||
+      data.status === "paused_human_action" ||
+      data.status === "failed" ||
+      data.status === "all_active"
+        ? data.status
+        : undefined;
+    if (!jobId && !jobIds?.length && !platform && !seriesId && !status) fail("INVALID_INPUT");
+    return await bridgeQueueCancel({
+      ...(jobId ? { jobId } : {}),
+      ...(jobIds?.length ? { jobIds } : {}),
+      ...(platform ? { platform } : {}),
+      ...(seriesId ? { seriesId } : {}),
+      ...(status ? { status } : {}),
+    });
+  }
+  if (command === "queue-purge") {
+    const data = await readOptionalInput(values);
+    const rawStatuses =
+      typeof values.statuses === "string" && values.statuses.trim()
+        ? values.statuses
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : Array.isArray(data.statuses)
+          ? data.statuses
+          : undefined;
+    return await bridgeQueuePurge({
+      ...(rawStatuses
+        ? {
+            statuses: rawStatuses.filter(
+              (s): s is "completed" | "cancelled" | "failed" =>
+                s === "completed" || s === "cancelled" || s === "failed",
+            ),
+          }
+        : {}),
+      ...(typeof values.platform === "string" && values.platform.trim()
+        ? { platform: values.platform.trim() }
+        : typeof data.platform === "string" && data.platform.trim()
+          ? { platform: data.platform.trim() }
+          : {}),
+      ...(typeof data.seriesId === "string" && data.seriesId.trim() ? { seriesId: data.seriesId.trim() } : {}),
+      ...(typeof values["job-id"] === "string" && values["job-id"].trim()
+        ? { jobId: values["job-id"].trim() }
+        : typeof data.jobId === "string" && data.jobId.trim()
+          ? { jobId: data.jobId.trim() }
+          : {}),
+    });
   }
   if (command === "queue-rebalance") {
     const data = await readOptionalInput(values);

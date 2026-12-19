@@ -54,7 +54,11 @@ export async function VideoWeiXinChannel(data: SyncData) {
     return "";
   }
 
-  function decodeBase64Bytes(base64: string): Uint8Array<ArrayBuffer> {
+  function decodeBase64Bytes(base64: string): Uint8Array {
+    const fromB64 = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array }).fromBase64;
+    if (typeof fromB64 === "function") {
+      return fromB64.call(Uint8Array, base64);
+    }
     const bin = atob(base64);
     const ab = new ArrayBuffer(bin.length);
     const bytes = new Uint8Array(ab);
@@ -65,7 +69,7 @@ export async function VideoWeiXinChannel(data: SyncData) {
   async function fetchBridgeChunks(url: string): Promise<{ bytes: Blob[]; type: string } | null> {
     if (!/^http:\/\/127\.0\.0\.1:\d+\/v1\/media\/[a-f0-9]{64}/i.test(url)) return null;
     if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return null;
-    const chunkSize = 2 * 1024 * 1024;
+    const chunkSize = 4 * 1024 * 1024;
     const parts: Blob[] = [];
     let offset = 0;
     let detectedType = "";
@@ -103,6 +107,19 @@ export async function VideoWeiXinChannel(data: SyncData) {
   async function readMediaAsFile(media: FileData, fallbackName: string, fallbackType: string): Promise<File | null> {
     const targetName = media.name || fallbackName;
     const targetType = media.type || fallbackType;
+    const reader = (
+      window as unknown as {
+        __ppReadBridgeFile?: (
+          item: { url?: string; originUrl?: string; name?: string; type?: string },
+          name: string,
+          type: string,
+        ) => Promise<File | null>;
+      }
+    ).__ppReadBridgeFile;
+    if (typeof reader === "function") {
+      const direct = await reader(media, targetName, targetType).catch(() => null);
+      if (direct) return direct;
+    }
     const candidates = [media.url, media.originUrl].filter(
       (u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx,
     );
@@ -227,63 +244,37 @@ export async function VideoWeiXinChannel(data: SyncData) {
     return /微信扫码登录|扫码登录|登录视频号助手|请使用微信扫一扫/.test(visibleText);
   }
 
-  function waitForElement(selector: string, timeout = 15000): Promise<Element> {
-    return new Promise((resolve, reject) => {
-      function findElementInRoot(root: Document | DocumentFragment | ShadowRoot): Element | null {
-        const element = root.querySelector(selector);
+  async function waitForElement(selector: string, timeout = 15000): Promise<Element> {
+    function findElementInRoot(root: Document | DocumentFragment | ShadowRoot): Element | null {
+      const element = root.querySelector(selector);
+      if (element) return element;
+      const allElements = root.querySelectorAll("*");
+      for (const el of allElements) {
+        if (el.shadowRoot) {
+          const found = findElementInRoot(el.shadowRoot);
+          if (found) return found;
+        }
+      }
+      return null;
+    }
+
+    function findInWujieApp(): Element | null {
+      const wujieApp = document.querySelector("wujie-app");
+      if (wujieApp?.shadowRoot) {
+        const element = wujieApp.shadowRoot.querySelector(selector);
         if (element) return element;
-        const allElements = root.querySelectorAll("*");
-        for (const el of allElements) {
-          if (el.shadowRoot) {
-            const found = findElementInRoot(el.shadowRoot);
-            if (found) return found;
-          }
-        }
-        return null;
+        return findElementInRoot(wujieApp.shadowRoot);
       }
+      return findElementInRoot(document);
+    }
 
-      function findInWujieApp(): Element | null {
-        const wujieApp = document.querySelector("wujie-app");
-        if (wujieApp?.shadowRoot) {
-          const element = wujieApp.shadowRoot.querySelector(selector);
-          if (element) return element;
-          return findElementInRoot(wujieApp.shadowRoot);
-        }
-        return findElementInRoot(document);
-      }
-
-      const initial = findInWujieApp();
-      if (initial) {
-        resolve(initial);
-        return;
-      }
-
-      let settled = false;
-      const finish = (el: Element | null, err?: Error) => {
-        if (settled) return;
-        settled = true;
-        observer.disconnect();
-        clearInterval(intervalCheck);
-        clearTimeout(timer);
-        if (el) resolve(el);
-        else reject(err ?? new Error(`Element "${selector}" not found`));
-      };
-
-      const observer = new MutationObserver(() => {
-        const el = findInWujieApp();
-        if (el) finish(el);
-      });
-      observer.observe(document.body, { childList: true, subtree: true });
-
-      const intervalCheck = setInterval(() => {
-        const el = findInWujieApp();
-        if (el) finish(el);
-      }, 600);
-
-      const timer = setTimeout(() => {
-        finish(null, new Error(`Element with selector "${selector}" not found within ${timeout}ms`));
-      }, timeout);
-    });
+    const start = Date.now();
+    while (Date.now() - start < timeout) {
+      const el = findInWujieApp();
+      if (el) return el;
+      await sleep(400);
+    }
+    throw new Error(`Element with selector "${selector}" not found within ${timeout}ms`);
   }
 
   async function waitForElementOptional(selector: string, timeout = 8000): Promise<Element | null> {
@@ -501,7 +492,7 @@ export async function VideoWeiXinChannel(data: SyncData) {
 
   async function waitForUploadComplete(
     root: Document | ShadowRoot,
-    timeout = 600000,
+    timeout = 510000,
   ): Promise<"ready" | "login_required" | "timeout"> {
     const start = Date.now();
     while (Date.now() - start < timeout) {

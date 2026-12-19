@@ -19,14 +19,18 @@ import {
   bridgePublish,
   bridgeQueueCancel,
   bridgeQueueEnqueue,
+  bridgeQueueHeal,
+  bridgeQueuePurge,
   bridgeQueueRebalance,
   bridgeQueueResume,
   bridgeQueueStatus,
+  bridgeQueueUpdate,
   bridgeRateLimits,
   bridgeRecipes,
   bridgeRemoveConnectedAccount,
   bridgeSyncRecipes,
   bridgeTask,
+  bridgeUpdateConnectedAccount,
   bridgeWeChatMpPublish,
 } from "../bridge/client.js";
 import { lint, ruleAdapt } from "../core/adapt.js";
@@ -158,6 +162,20 @@ const TOOLS = [
         profileId: { type: "string", description: "可选：复用已有账号空间 ID" },
       },
       required: ["platform"],
+    },
+  },
+  {
+    name: "postpilot_update_account",
+    description:
+      "更新已连接账号配置：切换某平台的默认主号（isDefaultForPlatform）或重命名隔离浏览器账号空间标签（profileLabel）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        accountId: { type: "string", description: "账号 ID（设为默认主号或定位其所属空间）" },
+        profileId: { type: "string", description: "可选：要重命名的空间 ID" },
+        profileLabel: { type: "string", description: "可选：新的空间备注名称（最多 40 字）" },
+        isDefaultForPlatform: { type: "boolean", description: "传 true 将 accountId 设为该平台默认主号" },
+      },
     },
   },
   {
@@ -329,14 +347,75 @@ const TOOLS = [
     },
   },
   {
+    name: "postpilot_update_queue_job",
+    description:
+      "修改在途自主排期任务的标题、文案、描述、标签、排期时间、目标账号或替换视频/封面路径（运行中与已完成任务不可修改）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        jobId: { type: "string", description: "要修改的排期任务 ID" },
+        title: { type: "string" },
+        content: { type: "string" },
+        description: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        category: { type: "string" },
+        scheduledPublishTime: { type: ["string", "number"], description: "新的排期 ISO 时间或毫秒时间戳" },
+        accountId: { type: "string" },
+        accountName: { type: "string" },
+        profileId: { type: "string" },
+        videoPath: { type: "string" },
+        coverPath: { type: "string" },
+        verticalCoverPath: { type: "string" },
+        horizontalCoverPath: { type: "string" },
+      },
+      required: ["jobId"],
+    },
+  },
+  {
+    name: "postpilot_heal_queue",
+    description:
+      "核验 Chrome 实时登录态后一键自愈所有已登录渠道的暂停、失败与上传超时顺延任务，未登录渠道自动保持安全挂起。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        intervalMinutes: { type: "number", description: "恢复后同平台错峰间隔分钟数，默认 60" },
+      },
+    },
+  },
+  {
     name: "postpilot_queue_cancel",
-    description: "取消指定 jobId 的自主排期任务并清理不再被引用的暂存媒体。",
+    description:
+      "按单条 jobId，或按 platform / seriesId / status / jobIds 批量取消在途自主排期任务并回收无用暂存媒体。",
     inputSchema: {
       type: "object" as const,
       properties: {
         jobId: { type: "string" },
+        jobIds: { type: "array", items: { type: "string" } },
+        platform: { type: "string" },
+        seriesId: { type: "string" },
+        status: {
+          type: "string",
+          enum: ["pending", "waiting_quota_window", "paused_human_action", "failed", "all_active"],
+        },
       },
-      required: ["jobId"],
+    },
+  },
+  {
+    name: "postpilot_purge_queue_history",
+    description:
+      "硬删除已完成或已取消（及可选失败）的历史队列记录，并自动清理不再被引用的暂存媒体副本；不会删除在途活跃任务。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        statuses: {
+          type: "array",
+          items: { type: "string", enum: ["completed", "cancelled", "failed"] },
+          description: "默认 ['completed', 'cancelled']",
+        },
+        platform: { type: "string" },
+        seriesId: { type: "string" },
+        jobId: { type: "string" },
+      },
     },
   },
   {
@@ -573,6 +652,29 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
     }
 
+    case "postpilot_update_account": {
+      const accountId = typeof a.accountId === "string" && a.accountId.trim() ? a.accountId.trim() : undefined;
+      const profileId = typeof a.profileId === "string" && a.profileId.trim() ? a.profileId.trim() : undefined;
+      const profileLabel =
+        typeof a.profileLabel === "string" && a.profileLabel.trim() ? a.profileLabel.trim() : undefined;
+      const isDefaultForPlatform = a.isDefaultForPlatform === true;
+      if ((!accountId && !profileId) || (!isDefaultForPlatform && !profileLabel)) {
+        return bridgeFailure(new Error("INVALID_INPUT"));
+      }
+      try {
+        return jsonResult(
+          await bridgeUpdateConnectedAccount({
+            ...(accountId ? { accountId } : {}),
+            ...(profileId ? { profileId } : {}),
+            ...(profileLabel ? { profileLabel } : {}),
+            ...(isDefaultForPlatform ? { isDefaultForPlatform: true } : {}),
+          }),
+        );
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
     case "postpilot_remove_account": {
       if (typeof a.accountId !== "string" || !a.accountId.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
       try {
@@ -720,10 +822,74 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
     }
 
-    case "postpilot_queue_cancel": {
-      if (typeof a.jobId !== "string" || !a.jobId) return bridgeFailure(new Error("INVALID_INPUT"));
+    case "postpilot_update_queue_job": {
+      if (typeof a.jobId !== "string" || !a.jobId.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+      const { jobId, ...patch } = a;
       try {
-        return jsonResult(await bridgeQueueCancel(a.jobId));
+        return jsonResult(await bridgeQueueUpdate(jobId.trim(), patch));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_heal_queue": {
+      try {
+        return jsonResult(
+          await bridgeQueueHeal({
+            intervalMinutes: typeof a.intervalMinutes === "number" ? a.intervalMinutes : undefined,
+          }),
+        );
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_queue_cancel": {
+      const hasAny =
+        (typeof a.jobId === "string" && a.jobId.trim().length > 0) ||
+        (Array.isArray(a.jobIds) && a.jobIds.length > 0) ||
+        (typeof a.platform === "string" && a.platform.trim().length > 0) ||
+        (typeof a.seriesId === "string" && a.seriesId.trim().length > 0) ||
+        typeof a.status === "string";
+      if (!hasAny) return bridgeFailure(new Error("INVALID_INPUT"));
+      try {
+        return jsonResult(
+          await bridgeQueueCancel({
+            ...(typeof a.jobId === "string" && a.jobId.trim() ? { jobId: a.jobId.trim() } : {}),
+            ...(Array.isArray(a.jobIds) ? { jobIds: a.jobIds.map(String) } : {}),
+            ...(typeof a.platform === "string" && a.platform.trim() ? { platform: a.platform.trim() } : {}),
+            ...(typeof a.seriesId === "string" && a.seriesId.trim() ? { seriesId: a.seriesId.trim() } : {}),
+            ...(a.status === "pending" ||
+            a.status === "waiting_quota_window" ||
+            a.status === "paused_human_action" ||
+            a.status === "failed" ||
+            a.status === "all_active"
+              ? { status: a.status }
+              : {}),
+          }),
+        );
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_purge_queue_history": {
+      try {
+        return jsonResult(
+          await bridgeQueuePurge({
+            ...(Array.isArray(a.statuses)
+              ? {
+                  statuses: a.statuses.filter(
+                    (s: unknown): s is "completed" | "cancelled" | "failed" =>
+                      s === "completed" || s === "cancelled" || s === "failed",
+                  ),
+                }
+              : {}),
+            ...(typeof a.platform === "string" && a.platform.trim() ? { platform: a.platform.trim() } : {}),
+            ...(typeof a.seriesId === "string" && a.seriesId.trim() ? { seriesId: a.seriesId.trim() } : {}),
+            ...(typeof a.jobId === "string" && a.jobId.trim() ? { jobId: a.jobId.trim() } : {}),
+          }),
+        );
       } catch (error) {
         return bridgeFailure(error);
       }

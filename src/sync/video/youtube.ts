@@ -15,7 +15,11 @@ export async function VideoYoutube(data: SyncData) {
       setTimeout(resolve, ms);
     });
 
-  function decodeBase64Bytes(base64: string): Uint8Array<ArrayBuffer> {
+  function decodeBase64Bytes(base64: string): Uint8Array {
+    const fromB64 = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array }).fromBase64;
+    if (typeof fromB64 === "function") {
+      return fromB64.call(Uint8Array, base64);
+    }
     const bin = atob(base64);
     const ab = new ArrayBuffer(bin.length);
     const bytes = new Uint8Array(ab);
@@ -26,7 +30,7 @@ export async function VideoYoutube(data: SyncData) {
   async function fetchBridgeChunks(url: string): Promise<{ bytes: Blob[]; type: string } | null> {
     if (!/^http:\/\/127\.0\.0\.1:\d+\/v1\/media\/[a-f0-9]{64}/i.test(url)) return null;
     if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return null;
-    const chunkSize = 2 * 1024 * 1024;
+    const chunkSize = 4 * 1024 * 1024;
     const parts: Blob[] = [];
     let offset = 0;
     let detectedType = "";
@@ -64,6 +68,19 @@ export async function VideoYoutube(data: SyncData) {
   async function readMediaAsFile(media: FileData, fallbackName: string, fallbackType: string): Promise<File | null> {
     const targetName = media.name || fallbackName;
     const targetType = media.type || fallbackType;
+    const reader = (
+      window as unknown as {
+        __ppReadBridgeFile?: (
+          item: { url?: string; originUrl?: string; name?: string; type?: string },
+          name: string,
+          type: string,
+        ) => Promise<File | null>;
+      }
+    ).__ppReadBridgeFile;
+    if (typeof reader === "function") {
+      const direct = await reader(media, targetName, targetType).catch(() => null);
+      if (direct) return direct;
+    }
     const candidates = [media.url, media.originUrl].filter(
       (u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx,
     );
@@ -95,26 +112,14 @@ export async function VideoYoutube(data: SyncData) {
     return !hasStudioShell && /Sign in|登录.*Google|使用.*Google.*账号/i.test(text);
   }
 
-  function waitForElement(selector: string, timeout = 15000): Promise<Element | null> {
-    return new Promise((resolve) => {
-      const existing = document.querySelector(selector);
-      if (existing) {
-        resolve(existing);
-        return;
-      }
-      const observer = new MutationObserver(() => {
-        const found = document.querySelector(selector);
-        if (found) {
-          observer.disconnect();
-          resolve(found);
-        }
-      });
-      observer.observe(document.body, { childList: true, subtree: true });
-      setTimeout(() => {
-        observer.disconnect();
-        resolve(null);
-      }, timeout);
-    });
+  async function waitForElement(selector: string, timeout = 15000): Promise<Element | null> {
+    const start = Date.now();
+    while (Date.now() - start < timeout) {
+      const found = document.querySelector(selector);
+      if (found) return found;
+      await sleep(400);
+    }
+    return null;
   }
 
   function setNativeInput(input: HTMLInputElement, value: string): void {
@@ -219,6 +224,9 @@ export async function VideoYoutube(data: SyncData) {
     const y = date.getFullYear();
     const m = date.getMonth() + 1;
     const d = date.getDate();
+    if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(existingValue.trim())) {
+      return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    }
     if (/^\d{4}\/\d{1,2}\/\d{1,2}$/.test(existingValue.trim())) {
       return `${y}/${m}/${d}`;
     }
@@ -335,8 +343,25 @@ export async function VideoYoutube(data: SyncData) {
       await sleep(500);
     }
 
-    // Advance 3 steps: Details -> Video elements -> Checks -> Visibility
-    for (let step = 0; step < 3; step += 1) {
+    // Altered content disclosure (YouTube Studio 2025/2026 optional required radio)
+    const alteredNo = document.querySelector<HTMLElement>(
+      'tp-yt-paper-radio-button[name="VIDEO_HAS_ALTERED_CONTENT_NO"], ytcp-altered-content-select tp-yt-paper-radio-button[name*="NO"]',
+    );
+    if (alteredNo && alteredNo.getAttribute("aria-checked") !== "true") {
+      alteredNo.scrollIntoView({ block: "center" });
+      await sleep(200);
+      alteredNo.click();
+      await sleep(350);
+    }
+
+    // Advance adaptively until Visibility step is visibly rendered (handles 3 or 4 steps including Monetization)
+    const visibilitySelector =
+      'tp-yt-paper-radio-button[name="PUBLIC"], tp-yt-paper-radio-button[name="PRIVATE"], #schedule-radio-button, tp-yt-paper-radio-button[name="SCHEDULE"], #second-container-expand-button';
+    for (let step = 0; step < 6; step += 1) {
+      const visibleVisControl = Array.from(document.querySelectorAll<HTMLElement>(visibilitySelector)).some(
+        (el) => el.offsetParent !== null,
+      );
+      if (visibleVisControl) break;
       const nextBtn = (await waitForElement("#next-button", 8000)) as HTMLElement | null;
       if (!nextBtn || nextBtn.getAttribute("aria-disabled") === "true") break;
       nextBtn.click();
@@ -347,6 +372,9 @@ export async function VideoYoutube(data: SyncData) {
     const wantsSchedule = typeof scheduledMs === "number" && scheduledMs > Date.now() + 15 * 60_000;
 
     if (wantsSchedule) {
+      const minLeadMs = Date.now() + 25 * 60_000;
+      const effectiveScheduleMs =
+        scheduledMs < minLeadMs ? Math.ceil((Date.now() + 30 * 60_000) / (15 * 60_000)) * 15 * 60_000 : scheduledMs;
       const scheduleExpand = (await waitForElement(
         "#schedule-radio-button, tp-yt-paper-radio-button[name='SCHEDULE'], #second-container-expand-button",
         8000,
@@ -357,7 +385,7 @@ export async function VideoYoutube(data: SyncData) {
         scheduleExpand.click();
         await sleep(1000);
       }
-      const targetDate = new Date(scheduledMs);
+      const targetDate = new Date(effectiveScheduleMs);
       const datePickerTrigger = document.querySelector<HTMLElement>("#datepicker-trigger");
       if (datePickerTrigger) {
         datePickerTrigger.scrollIntoView({ block: "center" });
@@ -365,7 +393,7 @@ export async function VideoYoutube(data: SyncData) {
         await sleep(600);
       }
       const dateInput = document.querySelector<HTMLInputElement>(
-        "ytcp-date-picker input, tp-yt-paper-dialog ytcp-date-picker input, tp-yt-paper-input#textbox input, input[aria-label*='Date'], input[aria-label*='日期']",
+        "ytcp-date-picker input, tp-yt-paper-dialog[opened] ytcp-date-picker input, #datepicker-trigger input, input[aria-label*='Date'], input[aria-label*='日期']",
       );
       if (dateInput) {
         setNativeInput(dateInput, formatYouTubeDate(targetDate, dateInput.value));
@@ -376,7 +404,22 @@ export async function VideoYoutube(data: SyncData) {
       );
       if (timeInput) {
         setNativeInput(timeInput, formatYouTubeTime(targetDate, timeInput.value));
+        timeInput.blur();
         await sleep(600);
+      }
+      if (document.querySelector<HTMLElement>("ytcp-date-picker tp-yt-paper-dialog[opened]")) {
+        const headerEl = document.querySelector<HTMLElement>(
+          "ytcp-uploads-dialog #header, ytcp-visibility-select #header",
+        );
+        headerEl?.click();
+        await sleep(300);
+      }
+      const schedRadio = document.querySelector<HTMLElement>(
+        "tp-yt-paper-radio-button[name='SCHEDULE'], #schedule-radio-button",
+      );
+      if (schedRadio && schedRadio.getAttribute("aria-checked") === "false") {
+        schedRadio.click();
+        await sleep(400);
       }
     } else {
       const visName = data.isAutoPublish === true ? "PUBLIC" : "PRIVATE";
@@ -411,8 +454,41 @@ export async function VideoYoutube(data: SyncData) {
     (doneButton.querySelector<HTMLElement>("button") || doneButton).click();
     let confirmed = false;
     let videoUrl: string | undefined;
-    for (let i = 0; i < 35; i += 1) {
+    for (let i = 0; i < 45; i += 1) {
       await sleep(1000);
+      const confirmLabelRe =
+        /^(?:Publish anyway|Publish|Schedule|仍然发布|仍要发布|继续发布|预定发布|定时发布|预定时间|安排发布|发布|确定|确认)$/i;
+      const secondaryConfirm = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          "ytcp-prechecks-warning-dialog #confirm-button, ytcp-confirmation-dialog #confirm-button, ytcp-dialog[opened] #confirm-button, tp-yt-paper-dialog[opened] ytcp-button#confirm-button, tp-yt-paper-dialog[opened] button",
+        ),
+      ).find((el) => {
+        if (el.closest("#done-button, #close-button")) return false;
+        if (el.offsetParent === null) return false;
+        if (
+          (el as HTMLButtonElement).disabled ||
+          el.getAttribute("aria-disabled") === "true" ||
+          Boolean(el.closest('[aria-disabled="true"]'))
+        ) {
+          return false;
+        }
+        if (
+          (el.closest("ytcp-prechecks-warning-dialog, ytcp-confirmation-dialog") ||
+            !el.closest("ytcp-uploads-dialog")) &&
+          (el.id === "confirm-button" || Boolean(el.closest("#confirm-button")))
+        ) {
+          return true;
+        }
+        if (el.closest("ytcp-uploads-dialog") && el.id !== "confirm-button") return false;
+        const text = (el.textContent || "").trim();
+        const ariaLabel = (el.getAttribute("aria-label") || "").trim();
+        return confirmLabelRe.test(text) || confirmLabelRe.test(ariaLabel);
+      });
+      if (secondaryConfirm) {
+        (secondaryConfirm.querySelector<HTMLElement>("button") || secondaryConfirm).click();
+        await sleep(1200);
+        continue;
+      }
       const linkEl = document.querySelector<HTMLAnchorElement>(
         'a[href*="youtu.be/"], a[href*="youtube.com/watch"], a[href*="youtube.com/shorts"]',
       );
@@ -425,12 +501,15 @@ export async function VideoYoutube(data: SyncData) {
         .map((el) => el.textContent || "")
         .join(" ");
       const uploadDialogClosed = !document.querySelector("ytcp-uploads-dialog #done-button");
+      const hasErrorBanner = Boolean(
+        document.querySelector("ytcp-uploads-dialog .error-short, ytcp-uploads-dialog [error]"),
+      );
       if (
         (dialogText &&
           /Video published|Video scheduled|视频已发布|已定时发布|预定发布|视频正在处理|视频上传完毕|即将开始处理|Scheduled for|将在以下时间发布|Processing will begin shortly|still processing/i.test(
             dialogText,
           )) ||
-        (uploadDialogClosed && Boolean(videoUrl))
+        (uploadDialogClosed && (Boolean(videoUrl) || (i >= 3 && !hasErrorBanner)))
       ) {
         confirmed = true;
         break;

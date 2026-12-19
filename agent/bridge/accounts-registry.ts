@@ -642,6 +642,47 @@ export class ConnectedAccountsRegistry {
     return true;
   }
 
+  async setDefaultAccount(accountId: string): Promise<boolean> {
+    await this.load();
+    const target = this.state.accounts.find((a) => a.id === accountId);
+    if (!target) return false;
+    for (const acct of this.state.accounts) {
+      if (acct.accountKey === target.accountKey) {
+        acct.isDefaultForPlatform = acct.id === accountId;
+      }
+    }
+    await this.save();
+    return true;
+  }
+
+  async renameProfile(profileId: string, profileLabel: string): Promise<boolean> {
+    if (typeof profileId !== "string" || !profileId.trim()) return false;
+    await this.load();
+    const pid = sanitizeProfileId(profileId);
+    const cleanLabel = String(profileLabel || "")
+      .trim()
+      .slice(0, 40);
+    if (!pid || !cleanLabel) return false;
+    const now = Date.now();
+    const existing = this.state.profiles[pid];
+    this.state.profiles[pid] = {
+      profileId: pid,
+      profileLabel: cleanLabel,
+      isDefault: existing?.isDefault ?? pid === "profile-default",
+      ...(existing?.bridgeKeyTag ? { bridgeKeyTag: existing.bridgeKeyTag } : {}),
+      ...(existing?.userDataDir ? { userDataDir: existing.userDataDir } : {}),
+      createdAt: existing?.createdAt ?? now,
+      lastSeenAt: existing?.lastSeenAt ?? now,
+    };
+    for (const acct of this.state.accounts) {
+      if (acct.source === "browser_profile" && sanitizeProfileId(acct.profileId) === pid) {
+        acct.profileLabel = cleanLabel;
+      }
+    }
+    await this.save();
+    return true;
+  }
+
   async findAccountById(accountId: string): Promise<ConnectedAccountRecord | undefined> {
     await this.load();
     return this.state.accounts.find((a) => a.id === accountId);

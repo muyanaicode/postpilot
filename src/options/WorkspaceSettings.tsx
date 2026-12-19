@@ -79,6 +79,9 @@ export default function WorkspaceSettings({
   const [consoleBrand, setConsoleBrand] = useState<ConsoleBrandPreference>("auto");
   const [cloudSession, setCloudSession] = useState<CloudSessionState | null>(null);
   const [cloudProfile, setCloudProfile] = useState<CloudAccountProfile | null>(null);
+  const [trustedDomains, setTrustedDomains] = useState<Array<{ id: string; domain: string }>>([]);
+  const [trustedDomainsBusyId, setTrustedDomainsBusyId] = useState<string | null>(null);
+  const [trustedDomainsNotice, setTrustedDomainsNotice] = useState("");
   const backupFile = useRef<HTMLInputElement>(null);
   const locale = getLocale();
   const isZh = locale.toLowerCase().startsWith("zh");
@@ -137,6 +140,51 @@ export default function WorkspaceSettings({
       .then(setPreferredSource)
       .catch(() => undefined);
   }, []);
+  useEffect(() => {
+    if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return;
+    let active = true;
+    chrome.runtime.sendMessage({ action: "MULTIPOST_EXTENSION_GET_TRUSTED_DOMAINS" }, (resp) => {
+      if (!active || chrome.runtime.lastError) return;
+      const list = Array.isArray(resp?.trustedDomains)
+        ? (resp.trustedDomains as Array<{ id: string; domain: string }>)
+        : [];
+      setTrustedDomains(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+  const revokeTrustedDomain = async (item: { id: string; domain: string }) => {
+    if (
+      !window.confirm(
+        isZh
+          ? `确认撤销「${item.domain}」的授权？撤销后该网站将无法直接向扩展发送草稿。`
+          : `Revoke trust for "${item.domain}"? That website will no longer be able to send drafts directly to PostPilot.`,
+      )
+    ) {
+      return;
+    }
+    if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return;
+    setTrustedDomainsBusyId(item.id);
+    setTrustedDomainsNotice("");
+    chrome.runtime.sendMessage(
+      { action: "MULTIPOST_EXTENSION_DELETE_TRUSTED_DOMAIN", data: { domainId: item.id } },
+      (resp) => {
+        setTrustedDomainsBusyId(null);
+        if (chrome.runtime.lastError || !resp?.success) {
+          setTrustedDomainsNotice(
+            isZh ? "撤销授权失败，请刷新后重试。" : "Failed to revoke trusted domain. Please retry.",
+          );
+          return;
+        }
+        const nextList = Array.isArray(resp.trustedDomains)
+          ? (resp.trustedDomains as Array<{ id: string; domain: string }>)
+          : trustedDomains.filter((d) => d.id !== item.id);
+        setTrustedDomains(nextList);
+        setTrustedDomainsNotice(isZh ? `已撤销「${item.domain}」的访问授权。` : `Revoked access for "${item.domain}".`);
+      },
+    );
+  };
   const patchByok = (value: Partial<ByokKeyConfig>) => {
     setByok((previous) => ({ ...previous, ...value }));
     setByokSaved(false);
@@ -333,6 +381,40 @@ export default function WorkspaceSettings({
         <button type="button" className="pp-danger" data-action="clear-draft" onClick={onClearDraft}>
           {t("wsClearDraft")}
         </button>
+      </div>
+      <div className="pp-panel pp-settings-panel" data-panel="trusted-domains">
+        <h2>{isZh ? "已信任的网页域名" : "Trusted Web Domains"}</h2>
+        <p className="pp-muted">
+          {isZh
+            ? "曾授权可直接向 PostPilot 发送内容的外部网站会列在这里，可随时一键撤销访问权限。"
+            : "External web apps you previously authorized to send content to PostPilot appear here. Revoke access at any time."}
+        </p>
+        {trustedDomains.length === 0 ? (
+          <p className="pp-muted" data-trusted-domains-empty>
+            {isZh ? "当前没有已授权的第三方网页域名。" : "No trusted third-party web domains authorized yet."}
+          </p>
+        ) : (
+          <ul className="pp-auto-matrix" data-trusted-domains-list>
+            {trustedDomains.map((item) => (
+              <li key={item.id} data-trusted-domain-id={item.id}>
+                <strong>{item.domain}</strong>
+                <button
+                  type="button"
+                  data-action="revoke-trusted-domain"
+                  data-domain-id={item.id}
+                  disabled={trustedDomainsBusyId === item.id}
+                  onClick={() => void revokeTrustedDomain(item)}>
+                  {trustedDomainsBusyId === item.id ? (isZh ? "撤销中…" : "Revoking…") : isZh ? "撤销授权" : "Revoke"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {trustedDomainsNotice && (
+          <output className="pp-check-ok" data-trusted-domains-notice>
+            {trustedDomainsNotice}
+          </output>
+        )}
       </div>
       <div className="pp-panel pp-settings-panel">
         <details>

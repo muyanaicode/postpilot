@@ -652,6 +652,7 @@
 }
 .pp-settings-fields .pp-field input,
 .pp-settings-fields .pp-field select,
+.pp-settings-fields .pp-field textarea,
 .pp-details-fields .pp-field input,
 .pp-details-fields .pp-field select,
 .pp-details-fields .pp-field textarea,
@@ -1551,6 +1552,42 @@
 .pp-publications {
   min-width: 0;
   margin-top: 18px;
+}
+.pp-publications-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.pp-publications-head h1,
+.pp-publications-head h2 {
+  margin: 0;
+}
+.pp-queue-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.pp-queue-search select,
+.pp-queue-search input {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 10px;
+  background: var(--paper);
+  color: var(--ink);
+  min-height: 38px;
+}
+.pp-queue-search input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.pp-field-error {
+  color: var(--danger);
+  font-size: 12px;
+  margin: 4px 0 0;
 }
 .pp-publication-task {
   margin-top: 12px;

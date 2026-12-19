@@ -641,7 +641,146 @@ try {
   assert.equal(t9a.status, "completed");
   assert.equal(t9b.status, "completed");
 
-  console.log("PASS verify-autonomous-scheduler (9/9 scenarios verified in isolated POSTPILOT_HOME)");
+  await rm(join(tempHome, "autonomous-queue.json"), { force: true });
+
+  // ---- Scenario 10: healReadyJobs recovers waiting_quota_window jobs stalled on upload_timeout ----
+  clockMs = Date.parse("2026-12-19T10:00:00+08:00");
+  let s10Mode = "timeout";
+  const sched10 = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => false,
+    nowMs: () => clockMs,
+    pacingMs: 0,
+    dispatchBrowserPublish: async (input) => {
+      if (s10Mode === "timeout") {
+        return { ok: false, reason: "upload_timeout", error: "wsPublicationMediaFailed" };
+      }
+      return { ok: true, taskId: `t_s10_${input.platform}`, targetStatus: "confirmed_published" };
+    },
+  });
+  await sched10.enqueue({
+    startAt: "2026-12-19T10:00:00+08:00",
+    intervalMinutes: 60,
+    items: [
+      {
+        clipId: "ZH_A",
+        title: "Zhihu Timeout A",
+        content: "Body A",
+        contentType: "video",
+        platforms: ["VIDEO_ZHIHU"],
+        scheduledPublishTime: "2026-12-19T10:00:00+08:00",
+        videoPath: sampleVideo,
+      },
+      {
+        clipId: "ZH_B",
+        title: "Zhihu Timeout Sibling B",
+        content: "Body B",
+        contentType: "video",
+        platforms: ["VIDEO_ZHIHU"],
+        scheduledPublishTime: "2026-12-19T11:00:00+08:00",
+        videoPath: sampleVideo,
+      },
+    ],
+  });
+  const t10Timeout = await sched10.tick();
+  assert.equal(t10Timeout.reason, "upload_timeout");
+  const zhBeforeHeal = await sched10.listJobs({ platform: "VIDEO_ZHIHU" });
+  assert.equal(zhBeforeHeal.every((j) => j.status === "waiting_quota_window" && j.lastReason === "upload_timeout"), true);
+
+  const heal10 = await sched10.healReadyJobs({
+    connectedPlatformKeys: new Set(["zhihu"]),
+    intervalMinutes: 60,
+  });
+  assert.equal(heal10.resumed, 2, "Both upload_timeout stalled Zhihu jobs must recover via healReadyJobs");
+  const zhAfterHeal = await sched10.listJobs({ platform: "VIDEO_ZHIHU" });
+  assert.equal(zhAfterHeal.every((j) => j.status === "pending"), true);
+  s10Mode = "ok";
+  const t10Done = await sched10.tick();
+  assert.equal(t10Done.status, "completed");
+
+  // ---- Scenario 11: updateJob edits queued title/tags/schedule/account & sanitizes WeixinChannel short title ----
+  await rm(join(tempHome, "autonomous-queue.json"), { force: true });
+  clockMs = Date.parse("2026-12-19T12:00:00+08:00");
+  const sched11 = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => false,
+    nowMs: () => clockMs,
+    pacingMs: 0,
+    dispatchBrowserPublish: async () => ({ ok: true, taskId: "t_s11", targetStatus: "confirmed_published" }),
+  });
+  const enq11 = await sched11.enqueue({
+    seriesId: "series-crud-11",
+    startAt: "2026-12-19T15:00:00+08:00",
+    intervalMinutes: 60,
+    items: [
+      {
+        clipId: "W1",
+        title: "初始标题测试",
+        content: "原始内容",
+        contentType: "video",
+        platforms: ["VIDEO_WEIXINCHANNEL", "VIDEO_ZHIHU"],
+        videoPath: sampleVideo,
+      },
+    ],
+  });
+  const wxJob11 = enq11.jobs.find((j) => j.platform === "VIDEO_WEIXINCHANNEL");
+  const zhJob11 = enq11.jobs.find((j) => j.platform === "VIDEO_ZHIHU");
+  assert.ok(wxJob11 && zhJob11);
+
+  const updWx = await sched11.updateJob(wxJob11.id, {
+    title: "净利率 50.7%！软硬一体",
+    tags: ["#出海#", "SaaS"],
+    accountId: "weixinchannel:slot-2:acct2",
+    accountName: "矩阵二号",
+    profileId: "slot-2",
+    scheduledPublishTime: "2026-12-19T18:30:00+08:00",
+  });
+  assert.equal(updWx.updated, true);
+  assert.equal(/[%！!]/.test(updWx.job.title), false, "WeixinChannel edited short title must stay punctuation-free");
+  assert.deepEqual(updWx.job.tags, ["出海", "SaaS"]);
+  assert.equal(updWx.job.accountId, "weixinchannel:slot-2:acct2");
+  assert.equal(updWx.job.profileId, "slot-2");
+  assert.equal(updWx.job.scheduledAtMs, Date.parse("2026-12-19T18:30:00+08:00"));
+
+  // Complete zhJob11 then verify completed job cannot be edited
+  const updZhDue = await sched11.updateJob(zhJob11.id, {
+    title: "知乎改后标题",
+    scheduledPublishTime: clockMs,
+  });
+  assert.equal(updZhDue.updated, true);
+  assert.equal(updZhDue.job.status, "pending");
+  const t11 = await sched11.tick();
+  assert.equal(t11.status, "completed");
+  const completedJob11 = (await sched11.listJobs({ status: "completed" }))[0];
+  const editDone = await sched11.updateJob(completedJob11.id, { title: "Should Fail" });
+  assert.equal(editDone.updated, false);
+  assert.equal(editDone.error, "JOB_NOT_EDITABLE");
+
+  // ---- Scenario 12: cancelJobs batch by platform/seriesId & purgeHistoryJobs keeps active jobs intact ----
+  await sched11.enqueue({
+    seriesId: "series-batch-12",
+    startAt: "2026-12-20T10:00:00+08:00",
+    intervalMinutes: 60,
+    items: [
+      { clipId: "K1", title: "KS 1", content: "B1", contentType: "video", platforms: ["VIDEO_KUAISHOU"], videoPath: sampleVideo },
+      { clipId: "K2", title: "KS 2", content: "B2", contentType: "video", platforms: ["VIDEO_KUAISHOU"], videoPath: sampleVideo },
+      { clipId: "B1", title: "Bili Keep", content: "B3", contentType: "video", platforms: ["VIDEO_BILIBILI"], videoPath: sampleVideo },
+    ],
+  });
+  const batchCancelled = await sched11.cancelJobs({ platform: "VIDEO_KUAISHOU", seriesId: "series-batch-12" });
+  assert.equal(batchCancelled.cancelled, true);
+  assert.equal(batchCancelled.cancelledCount, 2, "Must cancel both matching Kuaishou jobs in batch");
+  const purged = await sched11.purgeHistoryJobs({ statuses: ["completed", "cancelled"] });
+  assert.equal(purged.purgedCount, 3, "Must purge 1 completed + 2 cancelled jobs");
+  const remaining12 = await sched11.listJobs();
+  assert.equal(
+    remaining12.every((j) => j.status !== "completed" && j.status !== "cancelled"),
+    true,
+    "Purge must remove only terminal jobs while preserving active Bilibili/WeixinChannel jobs",
+  );
+  assert.equal(remaining12.some((j) => j.platform === "VIDEO_BILIBILI"), true);
+
+  console.log("PASS verify-autonomous-scheduler (12/12 scenarios verified in isolated POSTPILOT_HOME)");
 } finally {
   if (mockServer) await new Promise((resolve) => mockServer.close(resolve));
   await rm(tempHome, { recursive: true, force: true });

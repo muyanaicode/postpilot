@@ -1037,4 +1037,20 @@ export const workspaceMessages: Record<string, { zh_CN: string; en: string }> = 
     zh_CN: "按平台合并展示支持的内容形式与已连接账号；切换内容形式可查看对应发布入口。",
     en: "Grouped by platform with supported formats and connected accounts; filter by format to inspect individual publishing entries.",
   },
+  wsPublicationDelete: {
+    zh_CN: "删除记录",
+    en: "Delete record",
+  },
+  wsPublicationClearFinished: {
+    zh_CN: "清理已完成记录",
+    en: "Clear finished records",
+  },
+  wsPublicationDeleteConfirm: {
+    zh_CN: "确认删除这条投递记录？不会撤销平台已发布或已保存的内容。",
+    en: "Delete this delivery record? Content already saved or published on platforms is not affected.",
+  },
+  wsPublicationClearConfirm: {
+    zh_CN: "确认清理 $1 条已结束的投递记录？进行中的任务会保留，平台内容不受影响。",
+    en: "Clear $1 finished delivery record(s)? Active tasks are kept, and platform content is not affected.",
+  },
 };

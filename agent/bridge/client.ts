@@ -609,10 +609,56 @@ export async function bridgeQueueResume(filter?: {
   });
 }
 
-export async function bridgeQueueCancel(jobId: string): Promise<Record<string, unknown>> {
+export async function bridgeUpdateConnectedAccount(input: {
+  accountId?: string;
+  profileId?: string;
+  profileLabel?: string;
+  isDefaultForPlatform?: boolean;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/accounts/update", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function bridgeQueueUpdate(
+  jobId: string,
+  patch: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const staged = await stageDurableEnqueueItem(patch);
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/queue/${encodeURIComponent(jobId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(staged),
+  });
+}
+
+export async function bridgeQueueCancel(
+  input:
+    | string
+    | {
+        jobId?: string;
+        jobIds?: string[];
+        platform?: string;
+        seriesId?: string;
+        status?: "pending" | "waiting_quota_window" | "paused_human_action" | "failed" | "all_active";
+      },
+): Promise<Record<string, unknown>> {
+  const payload = typeof input === "string" ? { jobId: input } : input;
   return request<Record<string, unknown>>(await ensureBridge(), "/v1/queue/cancel", {
     method: "POST",
-    body: JSON.stringify({ jobId }),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeQueuePurge(filter?: {
+  statuses?: Array<"completed" | "cancelled" | "failed">;
+  platform?: string;
+  seriesId?: string;
+  jobId?: string;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/queue/purge", {
+    method: "POST",
+    body: JSON.stringify(filter ?? {}),
   });
 }
 

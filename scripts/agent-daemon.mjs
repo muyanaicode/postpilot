@@ -176,6 +176,12 @@ async function installLaunchd() {
   <true/>
   <key>KeepAlive</key>
   <true/>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
   <key>StandardOutPath</key>
   <string>${LOG_PATH}</string>
   <key>StandardErrorPath</key>
@@ -218,10 +224,12 @@ async function installLaunchd() {
   if (killedAny) {
     await new Promise((r) => setTimeout(r, 400));
   }
+  spawnSync("launchctl", ["enable", `gui/${uid}/${LABEL}`], { stdio: "ignore" });
   const boot = spawnSync("launchctl", ["bootstrap", `gui/${uid}`, LAUNCH_AGENT_PATH], { encoding: "utf8" });
   if (boot.status !== 0) {
     throw new Error(`launchctl bootstrap failed: ${boot.stderr || boot.stdout}`);
   }
+  spawnSync("launchctl", ["kickstart", "-kp", `gui/${uid}/${LABEL}`], { stdio: "ignore" });
   for (let i = 0; i < 20; i += 1) {
     const st = await getStatus();
     if (st.bridgeOnline && st.a2aOnline) {

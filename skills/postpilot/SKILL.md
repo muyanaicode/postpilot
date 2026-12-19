@@ -37,12 +37,19 @@ node agent/dist/cli.js accounts
 node agent/dist/cli.js matrix
 node agent/dist/cli.js rate-limits
 
-# Enqueue a multi-clip 1-hour-per-platform drip series (survives restarts; APFS durable media clone)
+# Enqueue, inspect, update, cancel, heal, or purge autonomous queue jobs (APFS durable media clone)
 node agent/dist/cli.js queue-enqueue --input series.json
 node agent/dist/cli.js queue
+node agent/dist/cli.js queue-update --job-id <id> --title "Updated Title" --schedule "2026-12-21T10:00:00+08:00"
+node agent/dist/cli.js queue-cancel --platform VIDEO_DOUYIN
+node agent/dist/cli.js queue-purge --statuses completed,cancelled
 node agent/dist/cli.js queue-rebalance
 node agent/dist/cli.js queue-resume
 node agent/dist/cli.js queue-tick
+
+# Multi-account management (list, connect isolated space, set default / rename space, remove)
+node agent/dist/cli.js account-update --account-id <id> --default
+node agent/dist/cli.js account-update --profile-id <profileId> --label "Brand Account 2"
 
 # Certified WeChat Official Account API (direct or fixed-IP Cloud proxy)
 node agent/dist/cli.js wechat-mp-config

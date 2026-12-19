@@ -12,7 +12,13 @@ import {
   bridgeEngineExecute,
   bridgePlatforms,
   bridgePublish,
+  bridgeQueueCancel,
+  bridgeQueueEnqueue,
+  bridgeQueueHeal,
+  bridgeQueuePurge,
   bridgeQueueRebalance,
+  bridgeQueueStatus,
+  bridgeQueueUpdate,
   bridgeRateLimits,
   bridgeRecipes,
   bridgeSyncRecipes,
@@ -43,6 +49,7 @@ const AGENT_CARD = {
     { id: "list-platforms", name: "平台列表", description: "列出扩展平台与本地内容画像" },
     { id: "get-rate-limits", name: "频率与限流上限", description: "查询 15 大平台每小时 1 条与单日防限流安全上限策略" },
     { id: "rebalance-queue", name: "重排自主队列", description: "按跨平台公平轮转与单日安全上限重排在途任务" },
+    { id: "queue-management", name: "自主队列管理", description: "列出/入队/编辑/自愈/批量取消/清理历史排期任务" },
     { id: "draft-management", name: "草稿管理", description: "通过本机 bridge 列出/读取/保存/恢复/删除草稿" },
   ],
 };
@@ -204,6 +211,45 @@ async function handleTask(task: any): Promise<any> {
       }
     }
 
+    case "queue-management": {
+      try {
+        const op = typeof data.action === "string" ? data.action : "status";
+        if (op === "enqueue") return await bridgeQueueEnqueue(data);
+        if (op === "update" && typeof data.jobId === "string") {
+          const patch = data.patch && typeof data.patch === "object" ? data.patch : data;
+          return await bridgeQueueUpdate(data.jobId, patch);
+        }
+        if (op === "heal") {
+          return await bridgeQueueHeal({
+            intervalMinutes: typeof data.intervalMinutes === "number" ? data.intervalMinutes : undefined,
+          });
+        }
+        if (op === "cancel") {
+          return await bridgeQueueCancel({
+            ...(typeof data.jobId === "string" ? { jobId: data.jobId } : {}),
+            ...(Array.isArray(data.jobIds) ? { jobIds: data.jobIds.map(String) } : {}),
+            ...(typeof data.platform === "string" ? { platform: data.platform } : {}),
+            ...(typeof data.seriesId === "string" ? { seriesId: data.seriesId } : {}),
+            ...(typeof data.status === "string" ? { status: data.status } : {}),
+          });
+        }
+        if (op === "purge") {
+          return await bridgeQueuePurge({
+            ...(Array.isArray(data.statuses) ? { statuses: data.statuses } : {}),
+            ...(typeof data.platform === "string" ? { platform: data.platform } : {}),
+            ...(typeof data.seriesId === "string" ? { seriesId: data.seriesId } : {}),
+            ...(typeof data.jobId === "string" ? { jobId: data.jobId } : {}),
+          });
+        }
+        return await bridgeQueueStatus({
+          status: typeof data.status === "string" ? data.status : undefined,
+          platform: typeof data.platform === "string" ? data.platform : undefined,
+        });
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
     case "dual-engine-publish": {
       if ((data.engine !== "biliup" && data.engine !== "cdp") || !data.params || typeof data.params !== "object") {
         return { error: "engine (biliup|cdp) and params are required" };
@@ -223,6 +269,7 @@ async function handleTask(task: any): Promise<any> {
 function detectSkill(message: string): string {
   const lower = message.toLowerCase();
   if (lower.includes("重排") || lower.includes("rebalance")) return "rebalance-queue";
+  if (lower.includes("队列") || lower.includes("排期") || lower.includes("queue")) return "queue-management";
   if (lower.includes("频率") || lower.includes("限流") || lower.includes("rate limit") || lower.includes("上限"))
     return "get-rate-limits";
   if (lower.includes("配方") || lower.includes("recipe"))

@@ -3,7 +3,9 @@ import { errorMessage, getLocale, t, uiError } from "~postpilot/i18n";
 import {
   PUBLICATIONS_CHANNEL,
   type PublicationTask,
+  clearPublications,
   confirmPublicationTarget,
+  deletePublication,
   listPublications,
   publicationState,
 } from "~publications/storage";
@@ -36,7 +38,7 @@ export default function WorkspacePublications({
     };
     const channel = new BroadcastChannel(PUBLICATIONS_CHANNEL);
     channel.onmessage = (event) => {
-      if (!draftId || event.data?.draftId === draftId) refresh();
+      if (!draftId || event.data?.draftId === draftId || event.data?.draftId === "*") refresh();
     };
     window.addEventListener("focus", refresh);
     refresh();
@@ -74,10 +76,48 @@ export default function WorkspacePublications({
       await chrome.tabs.create({ url, active: index === 0 });
     }
   }
+  const isFinishedTask = (task: PublicationTask) =>
+    !task.targets.some((target) => target.state === "queued" || target.state === "running");
+  const finishedCount = tasks.filter(isFinishedTask).length;
+  async function handleDeleteTask(task: PublicationTask) {
+    if (!isFinishedTask(task)) return;
+    if (!window.confirm(t("wsPublicationDeleteConfirm"))) return;
+    try {
+      const removed = await deletePublication(task.id);
+      if (removed) {
+        setTasks((prev) => prev.filter((item) => item.id !== task.id));
+        setError(null);
+      }
+    } catch (cause) {
+      console.error("PostPilot publication delete failed", cause instanceof Error ? cause.name : "Error");
+      setError(cause);
+    }
+  }
+  async function handleClearFinished() {
+    if (finishedCount === 0) return;
+    if (!window.confirm(t("wsPublicationClearConfirm", finishedCount))) return;
+    try {
+      const deleted = await clearPublications(draftId);
+      if (deleted > 0) {
+        setTasks((prev) => prev.filter((item) => !isFinishedTask(item)));
+        setError(null);
+      }
+    } catch (cause) {
+      console.error("PostPilot publication clear failed", cause instanceof Error ? cause.name : "Error");
+      setError(cause);
+    }
+  }
   if (compact && !tasks.length && !error) return null;
   return (
     <section className="pp-publications" aria-label={t("wsPublicationHistory")}>
-      {compact ? <h2>{t("wsPublicationHistory")}</h2> : <h1>{t("wsPublicationHistory")}</h1>}
+      <div className="pp-publications-head">
+        {compact ? <h2>{t("wsPublicationHistory")}</h2> : <h1>{t("wsPublicationHistory")}</h1>}
+        {!compact && finishedCount > 0 && (
+          <button type="button" data-action="clear-publications" onClick={() => void handleClearFinished()}>
+            {t("wsPublicationClearFinished")} ({finishedCount})
+          </button>
+        )}
+      </div>
       <p className="pp-muted">{t("wsPublicationBoundary")}</p>
       {Boolean(error) && <p role="alert">{errorMessage(error)}</p>}
       {!tasks.length && <p className="pp-muted">{t("wsPublicationEmpty")}</p>}
@@ -89,6 +129,7 @@ export default function WorkspacePublications({
               .filter((url): url is string => Boolean(url)),
           ),
         ];
+        const canDelete = isFinishedTask(task);
         return (
           <article className="pp-publication-task" key={task.id} data-publication-id={task.id}>
             <header>
@@ -97,6 +138,11 @@ export default function WorkspacePublications({
               {openable.length > 0 && (
                 <button type="button" data-action="open-all-targets" onClick={() => void openAll(task)}>
                   {t("wsPublicationOpenAll", openable.length)}
+                </button>
+              )}
+              {canDelete && (
+                <button type="button" data-action="delete-publication" onClick={() => void handleDeleteTask(task)}>
+                  {t("wsPublicationDelete")}
                 </button>
               )}
             </header>

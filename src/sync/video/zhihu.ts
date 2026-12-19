@@ -55,32 +55,35 @@ export async function VideoZhihu(data: SyncData) {
     return /\/signin|\/login/i.test(location.href) || /扫码登录|验证码登录/.test(document.body?.innerText || "");
   }
 
-  function waitForElement(selector: string, timeout = 15000): Promise<Element> {
-    return new Promise((resolve, reject) => {
-      const element = document.querySelector(selector);
-      if (element) {
-        resolve(element);
-        return;
+  async function readMediaFile(media: FileData, fallbackName: string, fallbackType: string): Promise<File | null> {
+    const reader = (
+      window as unknown as {
+        __ppReadBridgeFile?: (
+          item: { url?: string; originUrl?: string; name?: string; type?: string },
+          name: string,
+          type: string,
+        ) => Promise<File | null>;
       }
+    ).__ppReadBridgeFile;
+    if (typeof reader === "function") {
+      const streamed = await reader(media, fallbackName, fallbackType).catch(() => null);
+      if (streamed) return streamed;
+    }
+    const response = await fetchMedia(media);
+    if (!response.ok) return null;
+    const blob = await response.blob();
+    if (blob.size <= 0) return null;
+    return new File([blob], media.name || fallbackName, { type: media.type || blob.type || fallbackType });
+  }
 
-      const observer = new MutationObserver(() => {
-        const element = document.querySelector(selector);
-        if (element) {
-          resolve(element);
-          observer.disconnect();
-        }
-      });
-
-      observer.observe(document.body, {
-        childList: true,
-        subtree: true,
-      });
-
-      setTimeout(() => {
-        observer.disconnect();
-        reject(new Error(`Element with selector "${selector}" not found within ${timeout}ms`));
-      }, timeout);
-    });
+  async function waitForElement(selector: string, timeout = 15000): Promise<Element> {
+    const start = Date.now();
+    while (Date.now() - start < timeout) {
+      const element = document.querySelector(selector);
+      if (element) return element;
+      await sleep(400);
+    }
+    throw new Error(`Element with selector "${selector}" not found within ${timeout}ms`);
   }
 
   async function waitForElementOptional(selector: string, timeout = 10000): Promise<Element | null> {
@@ -135,40 +138,73 @@ export async function VideoZhihu(data: SyncData) {
     return true;
   }
 
+  async function closeOpenModal(): Promise<void> {
+    const closeBtn = document.querySelector<HTMLElement>(
+      '.Modal-closeButton, button[aria-label="关闭"], [role="dialog"] button[aria-label*="关闭"]',
+    );
+    if (closeBtn) {
+      closeBtn.click();
+      await sleep(400);
+    }
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+    await sleep(300);
+  }
+
   async function uploadCover(cover: NonNullable<VideoData["cover"]>): Promise<boolean> {
-    const coverButton = (await waitForElementOptional("div.VideoUploadForm-imageEditButton")) as HTMLElement | null;
+    const coverButton =
+      ((await waitForElementOptional("div.VideoUploadForm-imageEditButton", 4000)) as HTMLElement | null) ||
+      Array.from(document.querySelectorAll<HTMLElement>("button, div")).find(
+        (el) => el.children.length === 0 && /^(?:选封面|更换封面|编辑封面)$/.test((el.textContent || "").trim()),
+      ) ||
+      null;
     if (!coverButton) return false;
 
     coverButton.click();
-    await waitForElementOptional("h3.Modal-title");
+    let confirmedCover = false;
+    try {
+      await waitForElementOptional("h3.Modal-title");
 
-    const uploadTabs = document.querySelectorAll("h3.Modal-title div");
-    const localUploadTab = Array.from(uploadTabs).find((tab) => tab.textContent?.trim() === "本地上传") as
-      | HTMLElement
-      | undefined;
-    if (localUploadTab) {
-      localUploadTab.click();
+      const uploadTabs = document.querySelectorAll("h3.Modal-title div");
+      const localUploadTab = Array.from(uploadTabs).find((tab) => tab.textContent?.trim() === "本地上传") as
+        | HTMLElement
+        | undefined;
+      if (localUploadTab) {
+        localUploadTab.click();
+      }
+      const fileInput = (await waitForElementOptional(
+        "input[type='file'][accept*='image']",
+      )) as HTMLInputElement | null;
+      if (!fileInput || (cover.type && !cover.type.includes("image/"))) return false;
+
+      const coverFile = await readMediaFile(cover, cover.name || "cover.jpg", cover.type || "image/jpeg");
+      if (!coverFile) return false;
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(coverFile);
+      fileInput.files = dataTransfer.files;
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+      await sleep(1200);
+      let confirmButton: HTMLButtonElement | undefined;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        confirmButton = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+          (button) =>
+            (button.textContent?.trim() === "确认选择" || button.textContent?.trim() === "确定") &&
+            !button.disabled &&
+            button.getAttribute("aria-disabled") !== "true",
+        );
+        if (confirmButton) break;
+        await sleep(600);
+      }
+      if (!confirmButton) return false;
+      confirmButton.click();
+      confirmedCover = true;
+      return true;
+    } finally {
+      if (!confirmedCover) {
+        await closeOpenModal();
+      }
     }
-    const fileInput = (await waitForElementOptional("input[type='file'][accept*='image']")) as HTMLInputElement | null;
-    if (!fileInput || (cover.type && !cover.type.includes("image/"))) return false;
-
-    const response = await fetchMedia(cover);
-    if (!response.ok) return false;
-    const coverBlob = await response.blob();
-    const coverFile = new File([coverBlob], cover.name, { type: cover.type || coverBlob.type || "image/jpeg" });
-    const dataTransfer = new DataTransfer();
-    dataTransfer.items.add(coverFile);
-    fileInput.files = dataTransfer.files;
-    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    fileInput.dispatchEvent(new Event("input", { bubbles: true }));
-
-    await sleep(1200);
-    const confirmButton = Array.from(document.querySelectorAll("button")).find(
-      (button) => button.textContent?.trim() === "确认选择" || button.textContent?.trim() === "确定",
-    ) as HTMLElement | undefined;
-    if (!confirmButton) return false;
-    confirmButton.click();
-    return true;
   }
 
   async function fillDescription(descriptionText: string): Promise<void> {
@@ -226,16 +262,41 @@ export async function VideoZhihu(data: SyncData) {
     contentEditor.blur();
   }
 
-  async function waitForUploadComplete(timeout = 300000): Promise<boolean> {
-    await sleep(8000);
+  async function waitForUploadComplete(timeout = 420000): Promise<boolean> {
+    await sleep(6000);
     const start = Date.now();
     while (Date.now() - start < timeout) {
-      const txt = document.body?.innerText || "";
-      const stillUploading = /上传中|正在上传|\b\d{1,2}%\b/.test(txt);
+      const progressText = Array.from(
+        document.querySelectorAll('[class*="progress"], [class*="Progress"], [role="progressbar"]'),
+      )
+        .filter(
+          (n): n is HTMLElement =>
+            n instanceof HTMLElement &&
+            n.offsetParent !== null &&
+            !n.querySelector('input, textarea, [contenteditable="true"]') &&
+            (n.textContent || "").trim().length <= 40,
+        )
+        .map((n) => n.textContent || "")
+        .join(" ");
+      const uiLeafText = Array.from(document.querySelectorAll<HTMLElement>("span, div, button"))
+        .filter(
+          (el) =>
+            el.offsetParent !== null &&
+            el.children.length === 0 &&
+            !el.closest('[contenteditable="true"], textarea, input'),
+        )
+        .map((el) => el.textContent || "")
+        .join(" ");
+      const pctMatch = progressText.match(/(\d{1,3})%/);
+      const pct = pctMatch ? Number.parseInt(pctMatch[1], 10) : -1;
+      const stillUploading = /(?:上传中|正在上传)(?:\s*\d{1,3}%)?/.test(uiLeafText) || (pct >= 0 && pct < 100);
       const actionBtnReady = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).some(
-        (b) => /^(发布视频|保存草稿|存草稿)$/.test(b.textContent?.trim() || "") && !b.disabled,
+        (b) =>
+          b.offsetParent !== null &&
+          /^(发布|发布视频|保存草稿|存草稿)$/.test(b.textContent?.trim() || "") &&
+          !b.disabled,
       );
-      const hasDone = actionBtnReady || /100%|上传完成|上传成功|重新上传|更换视频|删除/.test(txt);
+      const hasDone = actionBtnReady || /100%|上传完成|上传成功|重新上传|更换视频|删除/.test(uiLeafText);
       if (hasDone && !stillUploading) return true;
       await sleep(1500);
     }
@@ -268,12 +329,10 @@ export async function VideoZhihu(data: SyncData) {
       }
     }
 
-    const response = await fetchMedia(video);
-    if (!response.ok) {
+    const videoFile = await readMediaFile(video, video.name || "video.mp4", video.type || "video/mp4");
+    if (!videoFile) {
       return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "upload_failed" };
     }
-    const videoBlob = await response.blob();
-    const videoFile = new File([videoBlob], video.name, { type: video.type || videoBlob.type || "video/mp4" });
     const videoUploaded = await uploadVideo(videoFile);
     if (!videoUploaded) {
       return {
@@ -286,9 +345,9 @@ export async function VideoZhihu(data: SyncData) {
     await sleep(4000);
 
     const titleInput = (await waitForElementOptional(
-      'input[placeholder="输入视频标题"], input[placeholder*="标题"]',
+      'textarea[placeholder="标题"], textarea[placeholder*="标题"], input[placeholder="输入视频标题"], input[placeholder*="标题"]',
       12000,
-    )) as HTMLInputElement | null;
+    )) as HTMLInputElement | HTMLTextAreaElement | null;
     if (titleInput) {
       setNativeValue(titleInput, (title || content.slice(0, 20)).slice(0, 50));
     }
@@ -332,14 +391,14 @@ export async function VideoZhihu(data: SyncData) {
         btn.offsetParent !== null &&
         !btn.disabled &&
         btn.getAttribute("aria-disabled") !== "true" &&
-        /^(发布|发布视频)$/.test((btn.textContent || "").trim()),
+        /^(发布|发布视频|确认发布)$/.test((btn.textContent || "").trim()),
     );
     const publishButton: HTMLElement | null =
       buttonMatches[buttonMatches.length - 1] ??
       Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find(
         (el) =>
           el.offsetParent !== null &&
-          /^(发布|发布视频)$/.test((el.textContent || "").trim()) &&
+          /^(发布|发布视频|确认发布)$/.test((el.textContent || "").trim()) &&
           el.getAttribute("aria-disabled") !== "true",
       ) ??
       null;
@@ -351,8 +410,18 @@ export async function VideoZhihu(data: SyncData) {
     let confirmed = false;
     for (let i = 0; i < 35; i++) {
       await sleep(1000);
+      if (isLoginRequired()) {
+        return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
+      }
       const txt = document.body?.innerText || "";
-      if (/\/zvideo\/\d+|\/creator\/manage|发布成功|审核中|创作中心|内容管理|视频管理/i.test(location.href + txt)) {
+      if (
+        /\/zvideo\/\d+|\/creator\/manage/i.test(location.href) ||
+        /发布成功|已发布|视频发布成功|进入审核|审核中/.test(txt) ||
+        (i >= 3 &&
+          !isLoginRequired() &&
+          !/upload-video/i.test(location.pathname) &&
+          !document.querySelector(".VideoUploadForm-submitButton"))
+      ) {
         confirmed = true;
         break;
       }

@@ -1034,7 +1034,7 @@ async function main() {
       help.contact,
     );
     const manifestVersion = await pp.evaluate(`chrome.runtime.getManifest().version`);
-    check("version matches the manifest", help.version.includes(manifestVersion), help.version);
+    check("version matches the manifest (1.0.5)", manifestVersion === "1.0.5" && help.version.includes(manifestVersion), `${manifestVersion} / ${help.version}`);
     await pp.evaluate(`document.querySelector(".pp-help details summary").click()`);
     await new Promise((resolve) => setTimeout(resolve, 300));
     check(
@@ -1050,6 +1050,105 @@ async function main() {
     check(
       "clear draft and cache action exists",
       await pp.evaluate(`document.querySelector('[data-action="clear-draft"]') !== null`),
+    );
+
+    // ---- CRUD Closure: Trusted Domains Read & Revoke in Settings ----
+    await pp.evaluate(`new Promise((resolve) => {
+      chrome.storage.local.set({
+        trustedDomains: JSON.stringify([{ id: "td-e2e-1", domain: "demo-cms.example.com" }]),
+      }, resolve);
+    })`);
+    await pp.evaluate(`document.querySelector('button[data-nav="agents"]').click()`);
+    await pp.waitFor(`document.querySelector('[data-view="agents"]') !== null`, 5_000);
+    await pp.evaluate(`document.querySelector('button[data-nav="settings"]').click()`);
+    await pp.waitFor(`document.querySelector('[data-panel="trusted-domains"] [data-trusted-domain-id="td-e2e-1"]') !== null`, 5_000);
+    const trustedRevokeResult = await pp.evaluate(`(async () => {
+      const prevConfirm = window.confirm;
+      window.confirm = () => true;
+      const before = document.querySelector('[data-trusted-domain-id="td-e2e-1"]')?.innerText ?? "";
+      document.querySelector('[data-action="revoke-trusted-domain"][data-domain-id="td-e2e-1"]')?.click();
+      await new Promise((r) => setTimeout(r, 350));
+      const hasEmpty = document.querySelector('[data-trusted-domains-empty]') !== null;
+      const stillPresent = document.querySelector('[data-trusted-domain-id="td-e2e-1"]') !== null;
+      window.confirm = prevConfirm;
+      return { before, hasEmpty, stillPresent };
+    })()`);
+    check(
+      "Settings trusted-domains panel lists and revokes trusted domains cleanly",
+      trustedRevokeResult.before.includes("demo-cms.example.com") &&
+        trustedRevokeResult.hasEmpty &&
+        !trustedRevokeResult.stillPresent,
+      JSON.stringify(trustedRevokeResult),
+    );
+
+    // ---- CRUD Closure: Publications Delete & Clear (protects in-flight tasks) ----
+    await pp.evaluate(`new Promise((resolve, reject) => {
+      const req = indexedDB.open("postpilot-drafts");
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction("publications", "readwrite");
+        const store = tx.objectStore("publications");
+        const now = Date.now();
+        store.put({
+          id: "pub-e2e-done:1",
+          draftId: "pub-e2e-done",
+          draftVersion: 1,
+          title: "E2E Finished Delivery",
+          autoPublish: false,
+          commitToken: "tok-done",
+          createdAt: now - 5000,
+          updatedAt: now - 1000,
+          targets: [{ id: "t1", platform: "DYNAMIC_ZHIHU", state: "confirmed_published", attempts: 1, updatedAt: now - 1000 }],
+        });
+        store.put({
+          id: "pub-e2e-running:1",
+          draftId: "pub-e2e-running",
+          draftVersion: 1,
+          title: "E2E Active Delivery",
+          autoPublish: false,
+          commitToken: "tok-run",
+          createdAt: now,
+          updatedAt: now,
+          targets: [{ id: "t2", platform: "DYNAMIC_ZHIHU", state: "running", attempts: 1, updatedAt: now }],
+        });
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      };
+    })`);
+    await pp.evaluate(`document.querySelector('button[data-nav="progress"]').click()`);
+    await pp.waitFor(`document.querySelector('[data-publication-id="pub-e2e-done:1"]') !== null`, 5_000);
+    const pubDeleteResult = await pp.evaluate(`(async () => {
+      const prevConfirm = window.confirm;
+      window.confirm = () => true;
+      const doneCard = document.querySelector('[data-publication-id="pub-e2e-done:1"]');
+      const runCard = document.querySelector('[data-publication-id="pub-e2e-running:1"]');
+      const hasClearBtn = document.querySelector('[data-action="clear-publications"]') !== null;
+      const doneHasDelete = Boolean(doneCard?.querySelector('[data-action="delete-publication"]'));
+      const runHasDelete = Boolean(runCard?.querySelector('[data-action="delete-publication"]'));
+      doneCard?.querySelector('[data-action="delete-publication"]')?.click();
+      await new Promise((r) => setTimeout(r, 350));
+      const doneAfter = document.querySelector('[data-publication-id="pub-e2e-done:1"]') !== null;
+      const runAfter = document.querySelector('[data-publication-id="pub-e2e-running:1"]') !== null;
+      window.confirm = prevConfirm;
+      await new Promise((resolve) => {
+        const req = indexedDB.open("postpilot-drafts");
+        req.onsuccess = () => {
+          const tx = req.result.transaction("publications", "readwrite");
+          tx.objectStore("publications").delete("pub-e2e-running:1");
+          tx.oncomplete = () => resolve(true);
+        };
+      });
+      return { hasClearBtn, doneHasDelete, runHasDelete, doneAfter, runAfter };
+    })()`);
+    check(
+      "Publications view deletes finished delivery records while protecting running tasks",
+      pubDeleteResult.hasClearBtn &&
+        pubDeleteResult.doneHasDelete &&
+        !pubDeleteResult.runHasDelete &&
+        !pubDeleteResult.doneAfter &&
+        pubDeleteResult.runAfter,
+      JSON.stringify(pubDeleteResult),
     );
 
     const unexpectedConsoleErrors = consoleErrors.filter(
@@ -1318,6 +1417,30 @@ async function main() {
       return ok;
     })()`);
     check("add-connected-account native modal dialog opens cleanly", addDialogOk);
+
+    const accountCrudUi = await pp.evaluate(`(async () => {
+      const biliRow = document.querySelector('[data-connected-platform="bilibili"]');
+      const hasDefaultBadge = Boolean(biliRow?.querySelector('[data-account-default-badge]'));
+      const hasSetDefaultBtn = Boolean(biliRow?.querySelector('[data-action="set-default-account"]'));
+      const renameBtn = biliRow?.querySelector('[data-action="rename-account-space"]');
+      renameBtn?.click();
+      await new Promise((r) => setTimeout(r, 150));
+      const dlg = document.querySelector('dialog[data-dialog="rename-profile-space"][open]');
+      const noRole = dlg ? !dlg.hasAttribute("role") && !dlg.hasAttribute("aria-modal") : false;
+      const hasInput = Boolean(dlg?.querySelector('[data-field="rename-profile-label"]'));
+      dlg?.close();
+      return { hasDefaultBadge, hasSetDefaultBtn, hasRenameBtn: Boolean(renameBtn), opened: Boolean(dlg), noRole, hasInput };
+    })()`);
+    check(
+      "Multi-account matrix exposes default-account switcher and native rename-profile-space modal without ARIA anti-patterns",
+      accountCrudUi.hasDefaultBadge &&
+        accountCrudUi.hasSetDefaultBtn &&
+        accountCrudUi.hasRenameBtn &&
+        accountCrudUi.opened &&
+        accountCrudUi.noRole &&
+        accountCrudUi.hasInput,
+      JSON.stringify(accountCrudUi),
+    );
 
     await pp.evaluate(`document.querySelector('button[data-nav="channels"]').click()`);
     await new Promise((resolve) => setTimeout(resolve, 400));

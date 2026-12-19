@@ -9,6 +9,7 @@ import {
   Link2,
   LogOut,
   MessageSquarePlus,
+  Pencil,
   Plus,
   RefreshCw,
   Sparkles,
@@ -164,13 +165,32 @@ function getPlatformLoginHref(platform: string): string {
 
 interface AutonomousJobItem {
   id: string;
+  seriesId?: string;
   platform: string;
   title: string;
+  content?: string;
+  description?: string;
+  tags?: string[];
+  category?: string;
   status: string;
+  strategy?: string;
   scheduledAt: string;
+  scheduledAtMs?: number;
+  nextAttemptAtMs?: number;
+  accountId?: string;
+  accountName?: string;
+  profileId?: string;
   humanActionReason?: string;
   lastReason?: string;
   lastError?: string;
+}
+
+function toLocalDatetimeInput(value?: string | number): string {
+  if (value === undefined || value === null || value === "") return "";
+  const date = typeof value === "number" ? new Date(value) : new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function humanizeExceptionReason(job: AutonomousJobItem, isZh: boolean): string {
@@ -330,6 +350,21 @@ export default function WorkspaceAgents({
   const [resumingQueue, setResumingQueue] = useState(false);
   const [retryingFailed, setRetryingFailed] = useState(false);
   const [busyPlatformAction, setBusyPlatformAction] = useState<string | null>(null);
+  const [queuePlatformFilter, setQueuePlatformFilter] = useState<string>("all");
+  const [queueSearchQuery, setQueueSearchQuery] = useState<string>("");
+  const [purgingHistory, setPurgingHistory] = useState(false);
+  const [editingJob, setEditingJob] = useState<AutonomousJobItem | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editContent, setEditContent] = useState("");
+  const [editTags, setEditTags] = useState("");
+  const [editScheduledAt, setEditScheduledAt] = useState("");
+  const [editAccountId, setEditAccountId] = useState("");
+  const [editErrors, setEditErrors] = useState<{ title?: string; scheduledAt?: string; form?: string }>({});
+  const [editTouched, setEditTouched] = useState<{ title?: boolean; scheduledAt?: boolean }>({});
+  const [savingJobEdit, setSavingJobEdit] = useState(false);
+  const editJobDialogRef = useRef<HTMLDialogElement | null>(null);
+  const editTitleInputRef = useRef<HTMLInputElement | null>(null);
+  const editScheduledInputRef = useRef<HTMLInputElement | null>(null);
 
   const [wechatConfig, setWechatConfig] = useState<WeChatMpConfigResponse | null>(null);
   const [wechatLabel, setWechatLabel] = useState("");
@@ -352,6 +387,17 @@ export default function WorkspaceAgents({
   const [addProfileLabel, setAddProfileLabel] = useState("");
   const [openingProfile, setOpeningProfile] = useState(false);
   const addDialogRef = useRef<HTMLDialogElement | null>(null);
+  const [busyAccountUpdate, setBusyAccountUpdate] = useState<string | null>(null);
+  const [renameProfileTarget, setRenameProfileTarget] = useState<{
+    profileId: string;
+    currentLabel: string;
+  } | null>(null);
+  const [renameProfileInput, setRenameProfileInput] = useState("");
+  const [renameProfileError, setRenameProfileError] = useState("");
+  const [renameProfileTouched, setRenameProfileTouched] = useState(false);
+  const [savingProfileRename, setSavingProfileRename] = useState(false);
+  const renameDialogRef = useRef<HTMLDialogElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
 
   const pollTimerRef = useRef<number | null>(null);
 
@@ -982,11 +1028,202 @@ export default function WorkspaceAgents({
         await reloadAutonomousSnapshot();
         setAutonomousNotice({
           ok: true,
-          text: isZh ? "已跳过该条排期任务。" : "Skipped scheduled job.",
+          text: isZh ? "已取消该条排期任务。" : "Cancelled scheduled job.",
         });
       }
     } finally {
       setBusyPlatformAction(null);
+    }
+  }
+
+  async function handleCancelPlatformQueue(platform: string, count: number) {
+    const platName = getPlainPlatformName(platform, isZh);
+    if (
+      !window.confirm(
+        isZh
+          ? `确认取消「${platName}」的 ${count} 条待发任务？正在执行中的任务不受影响。`
+          : `Cancel ${count} queued job(s) on ${platName}? Any currently running job will remain unaffected.`,
+      )
+    ) {
+      return;
+    }
+    setBusyPlatformAction(`cancel-platform:${platform}`);
+    setAutonomousNotice(null);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        result?: { cancelledCount?: number; summary?: AutonomousQueueSummary };
+      }>({
+        action: "POSTPILOT_AUTONOMOUS_QUEUE_ACTION",
+        queueAction: "cancel-batch",
+        platform,
+        status: "all_active",
+      });
+      if (resp?.ok && resp.result) {
+        if (resp.result.summary) setAutonomousSummary(resp.result.summary);
+        await reloadAutonomousSnapshot();
+        setAutonomousNotice({
+          ok: true,
+          text: isZh
+            ? `已取消「${platName}」的 ${resp.result.cancelledCount ?? 0} 条待发任务。`
+            : `Cancelled ${resp.result.cancelledCount ?? 0} queued job(s) on ${platName}.`,
+        });
+      }
+    } finally {
+      setBusyPlatformAction(null);
+    }
+  }
+
+  async function handlePurgeAutonomousHistory() {
+    if (
+      !window.confirm(
+        isZh
+          ? "确认清理所有已完成与已取消的队列历史记录，并回收未被引用的暂存媒体副本？平台上已发布的内容不受影响。"
+          : "Clear all completed and cancelled queue records and reclaim unused staged media clones? Published content on platforms is untouched.",
+      )
+    ) {
+      return;
+    }
+    setPurgingHistory(true);
+    setAutonomousNotice(null);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        result?: { purgedCount?: number; summary?: AutonomousQueueSummary };
+      }>({
+        action: "POSTPILOT_AUTONOMOUS_QUEUE_ACTION",
+        queueAction: "purge-history",
+        statuses: ["completed", "cancelled"],
+      });
+      if (resp?.ok && resp.result) {
+        if (resp.result.summary) setAutonomousSummary(resp.result.summary);
+        await reloadAutonomousSnapshot();
+        setAutonomousNotice({
+          ok: true,
+          text: isZh
+            ? `已清理 ${resp.result.purgedCount ?? 0} 条已完成与已取消的队列历史记录。`
+            : `Cleared ${resp.result.purgedCount ?? 0} completed and cancelled queue record(s).`,
+        });
+      } else {
+        setAutonomousNotice({
+          ok: false,
+          text: isZh
+            ? "未连接到本地 24/7 后台调度服务，请确认后台守护已运行。"
+            : "Local 24/7 background scheduler is unreachable right now.",
+        });
+      }
+    } finally {
+      setPurgingHistory(false);
+    }
+  }
+
+  function validateEditJobFields(titleVal: string, scheduledVal: string): { title?: string; scheduledAt?: string } {
+    const next: { title?: string; scheduledAt?: string } = {};
+    if (!titleVal.trim()) {
+      next.title = isZh ? "请填写任务标题。" : "Enter a job title.";
+    }
+    if (scheduledVal.trim()) {
+      const ms = new Date(scheduledVal).getTime();
+      if (!Number.isFinite(ms)) {
+        next.scheduledAt = isZh ? "请选择有效的排期时间。" : "Choose a valid scheduled time.";
+      }
+    }
+    return next;
+  }
+
+  function openEditJobModal(job: AutonomousJobItem) {
+    setEditingJob(job);
+    setEditTitle(job.title || "");
+    setEditContent(job.content || "");
+    setEditTags(Array.isArray(job.tags) ? job.tags.join(", ") : "");
+    setEditScheduledAt(toLocalDatetimeInput(job.scheduledAt || job.scheduledAtMs));
+    setEditAccountId(job.accountId || "");
+    setEditErrors({});
+    setEditTouched({});
+    requestAnimationFrame(() => {
+      if (editJobDialogRef.current && !editJobDialogRef.current.open) {
+        editJobDialogRef.current.showModal();
+      }
+    });
+  }
+
+  async function handleSubmitEditJob(event: React.FormEvent) {
+    event.preventDefault();
+    if (!editingJob) return;
+    const errs = validateEditJobFields(editTitle, editScheduledAt);
+    if (errs.title || errs.scheduledAt) {
+      setEditErrors(errs);
+      setEditTouched({ title: true, scheduledAt: true });
+      if (errs.title) {
+        editTitleInputRef.current?.focus();
+      } else if (errs.scheduledAt) {
+        editScheduledInputRef.current?.focus();
+      }
+      return;
+    }
+    setSavingJobEdit(true);
+    setEditErrors({});
+    try {
+      const parsedTags = editTags
+        .split(/[,，\n]+/)
+        .map((item) => item.replace(/^#+|#+$/g, "").trim())
+        .filter(Boolean)
+        .slice(0, 20);
+      const patch: Record<string, unknown> = {
+        title: editTitle.trim(),
+        content: editContent,
+        tags: parsedTags,
+      };
+      if (editScheduledAt.trim()) {
+        const parsedMs = new Date(editScheduledAt).getTime();
+        if (Number.isFinite(parsedMs)) {
+          patch.scheduledPublishTime = new Date(parsedMs).toISOString();
+        }
+      }
+      const platformAccountKey = resolveAccountKeyForPlatformName(editingJob.platform);
+      const candidates = accountsByKey.get(platformAccountKey) ?? [];
+      if (candidates.length >= 2 && editAccountId) {
+        const selectedAccount = candidates.find((a) => a.id === editAccountId);
+        if (selectedAccount) {
+          patch.accountId = selectedAccount.id;
+          patch.accountName = selectedAccount.username;
+          patch.profileId = selectedAccount.profileId;
+        }
+      }
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        result?: { updated?: boolean; error?: string; summary?: AutonomousQueueSummary };
+        error?: string;
+      }>({
+        action: "POSTPILOT_AUTONOMOUS_QUEUE_ACTION",
+        queueAction: "update",
+        jobId: editingJob.id,
+        patch,
+      });
+      if (resp?.ok && resp.result?.updated) {
+        if (resp.result.summary) setAutonomousSummary(resp.result.summary);
+        editJobDialogRef.current?.close();
+        setEditingJob(null);
+        await reloadAutonomousSnapshot();
+        setAutonomousNotice({
+          ok: true,
+          text: isZh ? "已保存排期任务修改。" : "Saved scheduled job updates.",
+        });
+      } else {
+        const code = resp?.result?.error || resp?.error || "";
+        setEditErrors({
+          form:
+            code === "JOB_NOT_EDITABLE"
+              ? isZh
+                ? "该任务已在执行或已结束，无法修改。"
+                : "This job is already running or finished and cannot be edited."
+              : isZh
+                ? "保存修改失败，当前输入已保留，请确认本地后台服务在线后重试。"
+                : "Could not save changes. Your edits are preserved — verify the local companion is running and retry.",
+        });
+      }
+    } finally {
+      setSavingJobEdit(false);
     }
   }
 
@@ -1207,6 +1444,98 @@ export default function WorkspaceAgents({
       }
     } finally {
       setOpeningProfile(false);
+    }
+  }
+
+  async function handleSetDefaultAccount(acct: ConnectedAccountRecord) {
+    setBusyAccountUpdate(acct.id);
+    setAccountsNotice(null);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        snapshot?: ConnectedAccountsSnapshot;
+      }>({
+        action: "POSTPILOT_UPDATE_CONNECTED_ACCOUNT",
+        accountId: acct.id,
+        isDefaultForPlatform: true,
+      });
+      if (resp?.ok && resp.snapshot) {
+        setAccountsSnapshot(resp.snapshot);
+        setAccountsNotice({
+          ok: true,
+          text: isZh
+            ? `已将「${acct.username}」设为该平台默认发布账号。`
+            : `Set "${acct.username}" as default account.`,
+        });
+      } else {
+        setAccountsNotice({
+          ok: false,
+          text: isZh
+            ? "设为默认账号失败，请确认后台服务在线后重试。"
+            : "Failed to update default account. Please retry.",
+        });
+      }
+    } finally {
+      setBusyAccountUpdate(null);
+    }
+  }
+
+  function openRenameProfileModal(profileId: string, currentLabel: string) {
+    setRenameProfileTarget({ profileId, currentLabel });
+    setRenameProfileInput(currentLabel);
+    setRenameProfileError("");
+    setRenameProfileTouched(false);
+    requestAnimationFrame(() => {
+      if (renameDialogRef.current && !renameDialogRef.current.open) {
+        renameDialogRef.current.showModal();
+      }
+    });
+  }
+
+  async function handleSubmitRenameProfile(event: React.FormEvent) {
+    event.preventDefault();
+    if (!renameProfileTarget) return;
+    const trimmed = renameProfileInput.trim();
+    if (!trimmed) {
+      setRenameProfileError(isZh ? "请输入账号空间名称。" : "Enter a space name.");
+      setRenameProfileTouched(true);
+      renameInputRef.current?.focus();
+      return;
+    }
+    if (trimmed.length > 40) {
+      setRenameProfileError(isZh ? "空间名称请控制在 40 字以内。" : "Keep the space name within 40 characters.");
+      setRenameProfileTouched(true);
+      renameInputRef.current?.focus();
+      return;
+    }
+    setSavingProfileRename(true);
+    setRenameProfileError("");
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        snapshot?: ConnectedAccountsSnapshot;
+      }>({
+        action: "POSTPILOT_UPDATE_CONNECTED_ACCOUNT",
+        profileId: renameProfileTarget.profileId,
+        profileLabel: trimmed,
+      });
+      if (resp?.ok && resp.snapshot) {
+        setAccountsSnapshot(resp.snapshot);
+        renameDialogRef.current?.close();
+        setRenameProfileTarget(null);
+        setAccountsNotice({
+          ok: true,
+          text: isZh ? `已将账号空间重命名为「${trimmed}」。` : `Renamed account space to "${trimmed}".`,
+        });
+      } else {
+        setRenameProfileError(
+          isZh
+            ? "重命名失败，输入内容已保留，请确认本地后台服务在线后重试。"
+            : "Could not rename space. Your input is preserved — verify the companion is running and retry.",
+        );
+      }
+    } finally {
+      setSavingProfileRename(false);
     }
   }
 
@@ -1649,8 +1978,41 @@ export default function WorkspaceAgents({
                               </span>
                             )}
                             <span className="pp-account-name">{acct.username}</span>
+                            {group.accounts.length > 1 && acct.isDefaultForPlatform && (
+                              <span className="pp-account-meta" data-account-default-badge>
+                                {isZh ? "默认" : "Default"}
+                              </span>
+                            )}
                             {showSpaceBadge && <span className="pp-account-meta">{acct.profileLabel}</span>}
                             {statText && <span className="pp-account-meta">{statText}</span>}
+                            {group.accounts.length > 1 &&
+                              acct.source === "browser_profile" &&
+                              !acct.isDefaultForPlatform && (
+                                <button
+                                  type="button"
+                                  className="pp-account-chip-action"
+                                  data-action="set-default-account"
+                                  data-account-id={acct.id}
+                                  disabled={busyAccountUpdate !== null}
+                                  onClick={() => void handleSetDefaultAccount(acct)}>
+                                  {isZh ? "设为默认" : "Set Default"}
+                                </button>
+                              )}
+                            {acct.source === "browser_profile" && (showSpaceBadge || group.accounts.length > 1) && (
+                              <button
+                                type="button"
+                                className="pp-account-chip-action"
+                                data-action="rename-account-space"
+                                data-profile-id={acct.profileId}
+                                aria-label={
+                                  isZh
+                                    ? `重命名账号空间 ${acct.profileLabel}`
+                                    : `Rename account space ${acct.profileLabel}`
+                                }
+                                onClick={() => openRenameProfileModal(acct.profileId, acct.profileLabel)}>
+                                <Pencil size={12} aria-hidden="true" />
+                              </button>
+                            )}
                             {acct.state === "needs_reauth" ? (
                               <button
                                 type="button"
@@ -1751,9 +2113,10 @@ export default function WorkspaceAgents({
               </button>
             </div>
             <div className="pp-dialog-body pp-settings-fields">
-              <label className="pp-field">
-                {isZh ? "目标平台" : "Platform"}
+              <div className="pp-field">
+                <label htmlFor="pp-add-account-platform">{isZh ? "目标平台" : "Platform"}</label>
                 <select
+                  id="pp-add-account-platform"
                   data-field="add-account-platform"
                   style={{ fontSize: 16 }}
                   value={addPlatformKey}
@@ -1764,11 +2127,14 @@ export default function WorkspaceAgents({
                     </option>
                   ))}
                 </select>
-              </label>
+              </div>
 
-              <label className="pp-field">
-                {isZh ? "浏览器账号空间" : "Isolated Browser Space"}
+              <div className="pp-field">
+                <label htmlFor="pp-add-account-profile-mode">
+                  {isZh ? "浏览器账号空间" : "Isolated Browser Space"}
+                </label>
                 <select
+                  id="pp-add-account-profile-mode"
                   data-field="add-account-profile-mode"
                   style={{ fontSize: 16 }}
                   value={addProfileMode}
@@ -1784,12 +2150,15 @@ export default function WorkspaceAgents({
                     </option>
                   ))}
                 </select>
-              </label>
+              </div>
 
               {addProfileMode === "new" && (
-                <label className="pp-field">
-                  {isZh ? "空间备注名称（可选，便于区分主号与矩阵号）" : "Space Label (Optional)"}
+                <div className="pp-field">
+                  <label htmlFor="pp-add-account-profile-label">
+                    {isZh ? "空间备注名称（可选，便于区分主号与矩阵号）" : "Space Label (Optional)"}
+                  </label>
                   <input
+                    id="pp-add-account-profile-label"
                     type="text"
                     data-field="add-account-profile-label"
                     style={{ fontSize: 16 }}
@@ -1797,7 +2166,7 @@ export default function WorkspaceAgents({
                     onChange={(e) => setAddProfileLabel(e.target.value)}
                     placeholder={isZh ? "例如：矩阵二号 / 英文出海号" : "e.g. Brand Account 2 / Global Channel"}
                   />
-                </label>
+                </div>
               )}
 
               {addPlatformKey === "weixin" && (
@@ -1824,6 +2193,85 @@ export default function WorkspaceAgents({
                   : isZh
                     ? "打开独立登录窗口"
                     : "Open Isolated Login Window"}
+              </button>
+            </div>
+          </form>
+        )}
+      </dialog>
+
+      {/* Native <dialog> for renaming a browser profile space */}
+      <dialog
+        ref={renameDialogRef}
+        className="pp-dialog"
+        data-dialog="rename-profile-space"
+        aria-labelledby="pp-rename-space-title"
+        onClose={() => setRenameProfileTarget(null)}>
+        {renameProfileTarget && (
+          <form noValidate onSubmit={(e) => void handleSubmitRenameProfile(e)}>
+            <div className="pp-dialog-head">
+              <div>
+                <h2 id="pp-rename-space-title">{isZh ? "重命名浏览器账号空间" : "Rename Browser Profile Space"}</h2>
+                <p>
+                  {isZh
+                    ? "更新后的备注名会同步显示在该空间关联的所有平台账号标签上。"
+                    : "The updated label appears on every platform account linked to this browser profile space."}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={isZh ? "关闭弹窗" : "Close dialog"}
+                onClick={() => renameDialogRef.current?.close()}>
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="pp-dialog-body pp-settings-fields">
+              <div className="pp-field">
+                <label htmlFor="pp-rename-space-input">{isZh ? "空间备注名称" : "Space Label"}</label>
+                <input
+                  ref={renameInputRef}
+                  id="pp-rename-space-input"
+                  type="text"
+                  data-field="rename-profile-label"
+                  style={{ fontSize: 16 }}
+                  value={renameProfileInput}
+                  aria-invalid={Boolean(renameProfileError)}
+                  aria-describedby={renameProfileError ? "pp-rename-space-error" : undefined}
+                  onBlur={() => {
+                    setRenameProfileTouched(true);
+                    if (!renameProfileInput.trim()) {
+                      setRenameProfileError(isZh ? "请输入账号空间名称。" : "Enter a space name.");
+                    } else if (renameProfileInput.trim().length > 40) {
+                      setRenameProfileError(
+                        isZh ? "空间名称请控制在 40 字以内。" : "Keep the space name within 40 characters.",
+                      );
+                    }
+                  }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setRenameProfileInput(nextVal);
+                    if (renameProfileTouched && nextVal.trim() && nextVal.trim().length <= 40) {
+                      setRenameProfileError("");
+                    }
+                  }}
+                  placeholder={isZh ? "例如：矩阵二号 / 英文出海号" : "e.g. Brand Account 2 / Global Channel"}
+                />
+                {renameProfileError && (
+                  <p id="pp-rename-space-error" className="pp-field-error" role="alert">
+                    {renameProfileError}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="pp-dialog-foot">
+              <button type="button" onClick={() => renameDialogRef.current?.close()}>
+                {isZh ? "取消" : "Cancel"}
+              </button>
+              <button
+                type="submit"
+                className="pp-primary"
+                disabled={savingProfileRename}
+                data-action="confirm-rename-profile-space">
+                {savingProfileRename ? (isZh ? "正在保存…" : "Saving…") : isZh ? "保存空间名称" : "Save Space Name"}
               </button>
             </div>
           </form>
@@ -1975,6 +2423,24 @@ export default function WorkspaceAgents({
                       : `Retry Failed Jobs (${autonomousSummary.failed}, 1h Staggered)`}
                 </button>
               )}
+              {(autonomousSummary.completed > 0 ||
+                autonomousJobs.some((j) => j.status === "completed" || j.status === "cancelled")) && (
+                <button
+                  type="button"
+                  data-action="purge-autonomous-history"
+                  disabled={
+                    purgingHistory || healingQueue || retryingFailed || resumingQueue || busyPlatformAction !== null
+                  }
+                  onClick={() => void handlePurgeAutonomousHistory()}>
+                  {purgingHistory
+                    ? isZh
+                      ? "正在清理历史…"
+                      : "Clearing History…"
+                    : isZh
+                      ? "清理已完成与已取消记录"
+                      : "Clear Finished & Cancelled History"}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -2120,6 +2586,148 @@ export default function WorkspaceAgents({
         )}
 
         {(() => {
+          const upcomingJobs = autonomousJobs.filter(
+            (job) => job.status === "pending" || job.status === "running" || job.status === "waiting_quota_window",
+          );
+          if (upcomingJobs.length === 0) return null;
+          const uniquePlatforms = [...new Set(upcomingJobs.map((job) => job.platform))];
+          const activePlatformFilter =
+            queuePlatformFilter !== "all" && !uniquePlatforms.includes(queuePlatformFilter)
+              ? "all"
+              : queuePlatformFilter;
+          const queryLower = queueSearchQuery.trim().toLowerCase();
+          const filteredUpcoming = upcomingJobs.filter((job) => {
+            if (activePlatformFilter !== "all" && job.platform !== activePlatformFilter) return false;
+            if (!queryLower) return true;
+            const hay =
+              `${job.title || ""} ${job.content || ""} ${getPlainPlatformName(job.platform, isZh)} ${job.accountName || ""}`.toLowerCase();
+            return hay.includes(queryLower);
+          });
+          const cancellableInSelectedPlatform =
+            activePlatformFilter !== "all"
+              ? upcomingJobs.filter((job) => job.platform === activePlatformFilter && job.status !== "running").length
+              : 0;
+          const rowBusy = busyPlatformAction !== null || healingQueue || resumingQueue || retryingFailed;
+          return (
+            <details data-autonomous-upcoming-ledger style={{ marginBottom: 12 }}>
+              <summary style={{ cursor: "pointer", fontWeight: 500 }}>
+                {isZh
+                  ? `待发与排期明细（${upcomingJobs.length} 条）· 点击筛选、编辑或取消`
+                  : `Upcoming Scheduled Jobs (${upcomingJobs.length}) · Filter, Edit or Cancel`}
+              </summary>
+              <search
+                className="pp-queue-search"
+                aria-label={isZh ? "筛选待发排期队列" : "Filter upcoming scheduled jobs"}>
+                <select
+                  data-field="queue-filter-platform"
+                  aria-label={isZh ? "按平台筛选待发任务" : "Filter upcoming jobs by platform"}
+                  style={{ fontSize: 16 }}
+                  value={activePlatformFilter}
+                  onChange={(e) => setQueuePlatformFilter(e.target.value)}>
+                  <option value="all">
+                    {isZh ? `全部平台 (${upcomingJobs.length})` : `All Platforms (${upcomingJobs.length})`}
+                  </option>
+                  {uniquePlatforms.map((plat) => {
+                    const count = upcomingJobs.filter((j) => j.platform === plat).length;
+                    return (
+                      <option key={plat} value={plat}>
+                        {getPlainPlatformName(plat, isZh)} ({count})
+                      </option>
+                    );
+                  })}
+                </select>
+                <input
+                  type="search"
+                  data-field="queue-filter-query"
+                  aria-label={isZh ? "按标题或账号搜索待发任务" : "Search upcoming jobs by title or account"}
+                  style={{ fontSize: 16 }}
+                  value={queueSearchQuery}
+                  onChange={(e) => setQueueSearchQuery(e.target.value)}
+                  placeholder={isZh ? "搜索标题、文案或账号…" : "Search title, copy, or account…"}
+                />
+                {activePlatformFilter !== "all" && cancellableInSelectedPlatform > 0 && (
+                  <button
+                    type="button"
+                    data-action="cancel-platform-queue"
+                    data-platform={activePlatformFilter}
+                    disabled={rowBusy}
+                    onClick={() => void handleCancelPlatformQueue(activePlatformFilter, cancellableInSelectedPlatform)}>
+                    {isZh
+                      ? `取消该平台待发 (${cancellableInSelectedPlatform})`
+                      : `Cancel Platform Queue (${cancellableInSelectedPlatform})`}
+                  </button>
+                )}
+              </search>
+              {filteredUpcoming.length === 0 ? (
+                <div className="pp-connected-empty" style={{ marginTop: 8 }}>
+                  <p>{isZh ? "当前筛选条件下没有匹配的待发任务。" : "No upcoming jobs match your current filters."}</p>
+                  <button
+                    type="button"
+                    data-action="clear-queue-filters"
+                    onClick={() => {
+                      setQueuePlatformFilter("all");
+                      setQueueSearchQuery("");
+                    }}>
+                    {isZh ? "清除筛选条件" : "Clear Filters"}
+                  </button>
+                </div>
+              ) : (
+                <ul className="pp-auto-matrix" style={{ marginTop: 8, fontVariantNumeric: "tabular-nums" }}>
+                  {filteredUpcoming.slice(0, 60).map((job) => {
+                    const schedText = job.scheduledAt ? new Date(job.scheduledAt).toLocaleString(locale) : "";
+                    const isRunning = job.status === "running";
+                    const badgeClass =
+                      job.status === "waiting_quota_window" ? "pp-pill-badge pp-pill-warn" : "pp-pill-badge pp-pill-ok";
+                    const statusLabel = isRunning
+                      ? isZh
+                        ? "执行中"
+                        : "Running"
+                      : job.status === "waiting_quota_window"
+                        ? isZh
+                          ? "等限额"
+                          : "Quota Wait"
+                        : isZh
+                          ? "待发"
+                          : "Queued";
+                    return (
+                      <li key={job.id} data-upcoming-job-id={job.id}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                            <strong>{getPlainPlatformName(job.platform, isZh)}</strong>
+                            <span className={badgeClass}>{statusLabel}</span>
+                            <span style={{ fontWeight: 500 }}>{job.title || (isZh ? "未命名内容" : "Untitled")}</span>
+                          </div>
+                          <small className="pp-muted">
+                            {job.accountName ? `${job.accountName} · ` : ""}
+                            {schedText ? `${isZh ? "计划时间" : "Scheduled"}: ${schedText}` : ""}
+                          </small>
+                        </div>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                          <button
+                            type="button"
+                            data-action="edit-single-job"
+                            disabled={rowBusy || isRunning}
+                            onClick={() => openEditJobModal(job)}>
+                            {isZh ? "编辑" : "Edit"}
+                          </button>
+                          <button
+                            type="button"
+                            data-action="cancel-single-job"
+                            disabled={rowBusy || isRunning}
+                            onClick={() => void handleCancelAutonomousJob(job.id)}>
+                            {isZh ? "取消" : "Cancel"}
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </details>
+          );
+        })()}
+
+        {(() => {
           const exceptionJobs = autonomousJobs.filter(
             (job) => job.status === "failed" || job.status === "paused_human_action",
           );
@@ -2160,6 +2768,13 @@ export default function WorkspaceAgents({
                         </small>
                       </div>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                        <button
+                          type="button"
+                          data-action="edit-single-job"
+                          disabled={rowBusy}
+                          onClick={() => openEditJobModal(job)}>
+                          {isZh ? "编辑" : "Edit"}
+                        </button>
                         <button
                           type="button"
                           data-action="retry-single-job"
@@ -2267,6 +2882,173 @@ export default function WorkspaceAgents({
           </details>
         )}
       </div>
+
+      {/* Native <dialog> for editing an autonomous scheduled queue job */}
+      <dialog
+        ref={editJobDialogRef}
+        className="pp-dialog"
+        data-dialog="edit-autonomous-job"
+        aria-labelledby="pp-edit-job-title"
+        onClose={() => setEditingJob(null)}>
+        {editingJob && (
+          <form noValidate onSubmit={(e) => void handleSubmitEditJob(e)}>
+            <div className="pp-dialog-head">
+              <div>
+                <h2 id="pp-edit-job-title">
+                  {isZh
+                    ? `编辑排期任务 · ${getPlainPlatformName(editingJob.platform, isZh)}`
+                    : `Edit Scheduled Job · ${getPlainPlatformName(editingJob.platform, isZh)}`}
+                </h2>
+                <p>
+                  {isZh
+                    ? "修改标题、文案、话题或排期时间后，后台调度器会按最新内容与时间自动投递。"
+                    : "Update title, copy, tags, or schedule time. The background scheduler will deliver the updated job automatically."}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={isZh ? "关闭弹窗" : "Close dialog"}
+                onClick={() => editJobDialogRef.current?.close()}>
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="pp-dialog-body pp-settings-fields">
+              <div className="pp-field">
+                <label htmlFor="pp-edit-job-title-input">{isZh ? "标题" : "Title"}</label>
+                <input
+                  ref={editTitleInputRef}
+                  id="pp-edit-job-title-input"
+                  type="text"
+                  data-field="edit-job-title"
+                  style={{ fontSize: 16 }}
+                  value={editTitle}
+                  aria-invalid={Boolean(editErrors.title)}
+                  aria-describedby={editErrors.title ? "pp-edit-job-title-error" : undefined}
+                  onBlur={() => {
+                    setEditTouched((prev) => ({ ...prev, title: true }));
+                    const nextErr = validateEditJobFields(editTitle, editScheduledAt);
+                    setEditErrors((prev) => ({ ...prev, title: nextErr.title }));
+                  }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setEditTitle(nextVal);
+                    if (editTouched.title && nextVal.trim()) {
+                      setEditErrors((prev) => ({ ...prev, title: undefined }));
+                    }
+                  }}
+                />
+                {editErrors.title && (
+                  <p id="pp-edit-job-title-error" className="pp-field-error" role="alert">
+                    {editErrors.title}
+                  </p>
+                )}
+              </div>
+
+              <div className="pp-field">
+                <label htmlFor="pp-edit-job-content-input">{isZh ? "正文 / 简介" : "Body / Description"}</label>
+                <textarea
+                  id="pp-edit-job-content-input"
+                  rows={4}
+                  data-field="edit-job-content"
+                  style={{ fontSize: 16 }}
+                  value={editContent}
+                  onChange={(e) => setEditContent(e.target.value)}
+                />
+              </div>
+
+              <div className="pp-field">
+                <label htmlFor="pp-edit-job-tags-input">
+                  {isZh ? "话题标签（逗号分隔）" : "Tags (comma-separated)"}
+                </label>
+                <input
+                  id="pp-edit-job-tags-input"
+                  type="text"
+                  data-field="edit-job-tags"
+                  style={{ fontSize: 16 }}
+                  value={editTags}
+                  onChange={(e) => setEditTags(e.target.value)}
+                  placeholder={
+                    isZh ? "例如：AI工具, 跨境运营, 内容增长" : "e.g. AI tools, creator workflow, publishing"
+                  }
+                />
+              </div>
+
+              <div className="pp-field">
+                <label htmlFor="pp-edit-job-scheduled-input">{isZh ? "计划发布时间" : "Scheduled Publish Time"}</label>
+                <input
+                  ref={editScheduledInputRef}
+                  id="pp-edit-job-scheduled-input"
+                  type="datetime-local"
+                  data-field="edit-job-scheduled-at"
+                  style={{ fontSize: 16 }}
+                  value={editScheduledAt}
+                  aria-invalid={Boolean(editErrors.scheduledAt)}
+                  aria-describedby={editErrors.scheduledAt ? "pp-edit-job-scheduled-error" : undefined}
+                  onBlur={() => {
+                    setEditTouched((prev) => ({ ...prev, scheduledAt: true }));
+                    const nextErr = validateEditJobFields(editTitle, editScheduledAt);
+                    setEditErrors((prev) => ({ ...prev, scheduledAt: nextErr.scheduledAt }));
+                  }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setEditScheduledAt(nextVal);
+                    if (editTouched.scheduledAt && (!nextVal.trim() || Number.isFinite(new Date(nextVal).getTime()))) {
+                      setEditErrors((prev) => ({ ...prev, scheduledAt: undefined }));
+                    }
+                  }}
+                />
+                {editErrors.scheduledAt && (
+                  <p id="pp-edit-job-scheduled-error" className="pp-field-error" role="alert">
+                    {editErrors.scheduledAt}
+                  </p>
+                )}
+              </div>
+
+              {(() => {
+                const key = resolveAccountKeyForPlatformName(editingJob.platform);
+                const candidates = accountsByKey.get(key) ?? [];
+                if (candidates.length < 2) return null;
+                return (
+                  <div className="pp-field">
+                    <label htmlFor="pp-edit-job-account-select">{isZh ? "目标发布账号" : "Target Account"}</label>
+                    <select
+                      id="pp-edit-job-account-select"
+                      data-field="edit-job-account"
+                      style={{ fontSize: 16 }}
+                      value={editAccountId}
+                      onChange={(e) => setEditAccountId(e.target.value)}>
+                      <option value="">{isZh ? "使用该平台默认账号" : "Use platform default account"}</option>
+                      {candidates.map((acct) => (
+                        <option key={acct.id} value={acct.id}>
+                          {acct.username} ({acct.profileLabel})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })()}
+
+              {editErrors.form && (
+                <p className="pp-check-error" role="alert">
+                  {editErrors.form}
+                </p>
+              )}
+            </div>
+            <div className="pp-dialog-foot">
+              <button type="button" onClick={() => editJobDialogRef.current?.close()}>
+                {isZh ? "取消" : "Cancel"}
+              </button>
+              <button
+                type="submit"
+                className="pp-primary"
+                disabled={savingJobEdit}
+                data-action="confirm-edit-autonomous-job">
+                {savingJobEdit ? (isZh ? "正在保存…" : "Saving…") : isZh ? "保存排期修改" : "Save Job Changes"}
+              </button>
+            </div>
+          </form>
+        )}
+      </dialog>
 
       {/* Panel 3: Unified Cloud Managed Account (Passwordless RFC 8628 Login + Knowledge Vault) */}
       <div className="pp-panel pp-settings-panel" data-panel="console-martech-bridge">

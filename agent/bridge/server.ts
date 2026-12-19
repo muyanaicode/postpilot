@@ -29,7 +29,14 @@ import {
   normalizeAccountKey,
   sanitizeProfileId,
 } from "./accounts-registry.js";
-import { AutonomousDripScheduler, type EnqueueRequest, type SchedulerDispatchOutcome } from "./scheduler.js";
+import {
+  AutonomousDripScheduler,
+  type CancelQueueJobsFilter,
+  type EnqueueRequest,
+  type PurgeQueueHistoryFilter,
+  type SchedulerDispatchOutcome,
+  type UpdateQueueJobPatch,
+} from "./scheduler.js";
 
 type ExtensionCommand = {
   id: string;
@@ -206,7 +213,7 @@ async function dispatchScheduledJobToExtension(input: {
       error: "Extension publish did not return a taskId.",
     };
   }
-  const deadline = Date.now() + 360_000;
+  const deadline = Date.now() + 630_000;
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 4000));
     const task = (await callExtension(
@@ -658,7 +665,7 @@ function headers(res: ServerResponse, req?: IncomingMessage, path?: string) {
     res.setHeader("Access-Control-Allow-Origin", "*");
   }
   res.setHeader("Access-Control-Allow-Headers", "authorization, content-type");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
   res.setHeader("Access-Control-Allow-Private-Network", "true");
   res.setHeader("Cache-Control", "no-store");
 }
@@ -1147,8 +1154,54 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       json(res, 200, { ok: true, result });
       return;
     }
-    if (action === "cancel" && typeof body.jobId === "string") {
-      const result = await autonomousScheduler.cancelJob(body.jobId);
+    if (action === "update" && typeof body.jobId === "string" && body.jobId.trim()) {
+      const rawPatch =
+        body.patch && typeof body.patch === "object" && !Array.isArray(body.patch)
+          ? (body.patch as Record<string, unknown>)
+          : {};
+      const result = await autonomousScheduler.updateJob(body.jobId.trim(), rawPatch as UpdateQueueJobPatch);
+      json(res, result.updated ? 200 : 400, {
+        ok: result.updated,
+        result,
+        ...(result.error ? { error: { code: result.error, message: result.error } } : {}),
+      });
+      return;
+    }
+    if (action === "cancel" || action === "cancel-batch") {
+      const cancelFilter: CancelQueueJobsFilter = {
+        ...(typeof body.jobId === "string" && body.jobId.trim() ? { jobId: body.jobId.trim() } : {}),
+        ...(Array.isArray(body.jobIds)
+          ? { jobIds: body.jobIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0) }
+          : {}),
+        ...(typeof body.platform === "string" && body.platform.trim() ? { platform: body.platform.trim() } : {}),
+        ...(typeof body.seriesId === "string" && body.seriesId.trim() ? { seriesId: body.seriesId.trim() } : {}),
+        ...(body.status === "pending" ||
+        body.status === "waiting_quota_window" ||
+        body.status === "paused_human_action" ||
+        body.status === "failed" ||
+        body.status === "all_active"
+          ? { status: body.status }
+          : {}),
+      };
+      const result = await autonomousScheduler.cancelJobs(cancelFilter);
+      json(res, 200, { ok: true, result });
+      return;
+    }
+    if (action === "purge-history") {
+      const purgeFilter: PurgeQueueHistoryFilter = {
+        ...(Array.isArray(body.statuses)
+          ? {
+              statuses: body.statuses.filter(
+                (s): s is "completed" | "cancelled" | "failed" =>
+                  s === "completed" || s === "cancelled" || s === "failed",
+              ),
+            }
+          : {}),
+        ...(typeof body.platform === "string" && body.platform.trim() ? { platform: body.platform.trim() } : {}),
+        ...(typeof body.seriesId === "string" && body.seriesId.trim() ? { seriesId: body.seriesId.trim() } : {}),
+        ...(typeof body.jobId === "string" && body.jobId.trim() ? { jobId: body.jobId.trim() } : {}),
+      };
+      const result = await autonomousScheduler.purgeHistoryJobs(purgeFilter);
       json(res, 200, { ok: true, result });
       return;
     }
@@ -1259,6 +1312,48 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       removed = await deleteLocalWeChatMpConfig(accountId);
     }
     json(res, 200, { ok: true, result: { removed, snapshot: await buildMergedAccountsResult() } });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/extension/accounts/update") {
+    const body = await readBody(req);
+    const session = typeof body.key === "string" ? findSessionByKey(body.key) : null;
+    if (!session) {
+      json(res, 401, { ok: false, error: { code: "UNAUTHORIZED", message: "Invalid extension key." } });
+      return;
+    }
+    session.lastContact = Date.now();
+    const accountId = typeof body.accountId === "string" ? body.accountId.trim() : "";
+    const profileId = typeof body.profileId === "string" ? body.profileId.trim() : "";
+    const profileLabel = typeof body.profileLabel === "string" ? body.profileLabel.trim() : "";
+    let updated = false;
+    if (accountId && body.isDefaultForPlatform === true) {
+      updated = (await accountsRegistry.setDefaultAccount(accountId)) || updated;
+    }
+    if (profileLabel) {
+      let targetPid = profileId;
+      if (!targetPid && accountId) {
+        const acct = await accountsRegistry.findAccountById(accountId);
+        if (acct) targetPid = acct.profileId;
+      }
+      if (targetPid) {
+        const renamed = await accountsRegistry.renameProfile(targetPid, profileLabel);
+        if (renamed) {
+          updated = true;
+          const cleanPid = sanitizeProfileId(targetPid);
+          for (const live of sessions.values()) {
+            if (sanitizeProfileId(live.profileId) === cleanPid) {
+              live.profileLabel = profileLabel.slice(0, 40);
+            }
+          }
+        }
+      }
+    }
+    json(res, updated ? 200 : 400, {
+      ok: updated,
+      result: { updated, snapshot: await buildMergedAccountsResult() },
+      ...(updated ? {} : { error: { code: "INVALID_INPUT", message: "No account or profile update applied." } }),
+    });
     return;
   }
 
@@ -1556,13 +1651,112 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
 
-  if (req.method === "POST" && path === "/v1/queue/cancel") {
+  const queuePatchMatch = path.match(/^\/v1\/queue\/([^/]+)$/u);
+  if ((req.method === "PATCH" && queuePatchMatch) || (req.method === "POST" && path === "/v1/queue/update")) {
     const body = await readBody(req);
-    if (typeof body.jobId !== "string" || !body.jobId.trim()) {
+    const jobId =
+      req.method === "PATCH" && queuePatchMatch
+        ? decodeURIComponent(queuePatchMatch[1])
+        : typeof body.jobId === "string"
+          ? body.jobId.trim()
+          : "";
+    if (!jobId) {
       json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "jobId is required." } });
       return;
     }
-    const result = await autonomousScheduler.cancelJob(body.jobId.trim());
+    const patchSource =
+      body.patch && typeof body.patch === "object" && !Array.isArray(body.patch)
+        ? (body.patch as Record<string, unknown>)
+        : body;
+    const mediaPatch: Record<string, unknown> =
+      patchSource.media && typeof patchSource.media === "object" && !Array.isArray(patchSource.media)
+        ? { ...(patchSource.media as Record<string, unknown>) }
+        : {};
+    for (const field of ["videoPath", "coverPath", "verticalCoverPath", "horizontalCoverPath", "audioPath"] as const) {
+      const fieldVal = patchSource[field];
+      if (typeof fieldVal === "string" && fieldVal.trim()) {
+        mediaPatch[field] = fieldVal;
+      }
+    }
+    if (Array.isArray(patchSource.imagePaths)) {
+      mediaPatch.imagePaths = patchSource.imagePaths;
+    }
+    const patch: UpdateQueueJobPatch = {
+      ...(typeof patchSource.title === "string" ? { title: patchSource.title } : {}),
+      ...(typeof patchSource.content === "string" ? { content: patchSource.content } : {}),
+      ...(typeof patchSource.description === "string" ? { description: patchSource.description } : {}),
+      ...(Array.isArray(patchSource.tags) ? { tags: patchSource.tags.map(String) } : {}),
+      ...(typeof patchSource.category === "string" ? { category: patchSource.category } : {}),
+      ...(typeof patchSource.accountId === "string" ? { accountId: patchSource.accountId } : {}),
+      ...(typeof patchSource.accountName === "string" ? { accountName: patchSource.accountName } : {}),
+      ...(typeof patchSource.profileId === "string" ? { profileId: patchSource.profileId } : {}),
+      ...(patchSource.scheduledPublishTime !== undefined
+        ? { scheduledPublishTime: patchSource.scheduledPublishTime as string | number }
+        : {}),
+      ...(Object.keys(mediaPatch).length > 0 ? { media: mediaPatch } : {}),
+      ...(patchSource.sourceMedia &&
+      typeof patchSource.sourceMedia === "object" &&
+      !Array.isArray(patchSource.sourceMedia)
+        ? { sourceMedia: patchSource.sourceMedia as Partial<Record<string, unknown>> }
+        : {}),
+    };
+    const result = await autonomousScheduler.updateJob(jobId, patch);
+    json(res, result.updated ? 200 : 400, {
+      ok: result.updated,
+      result,
+      ...(result.error ? { error: { code: result.error, message: result.error } } : {}),
+    });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/queue/cancel") {
+    const body = await readBody(req);
+    const filter: CancelQueueJobsFilter = {
+      ...(typeof body.jobId === "string" && body.jobId.trim() ? { jobId: body.jobId.trim() } : {}),
+      ...(Array.isArray(body.jobIds)
+        ? { jobIds: body.jobIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0) }
+        : {}),
+      ...(typeof body.platform === "string" && body.platform.trim() ? { platform: body.platform.trim() } : {}),
+      ...(typeof body.seriesId === "string" && body.seriesId.trim() ? { seriesId: body.seriesId.trim() } : {}),
+      ...(body.status === "pending" ||
+      body.status === "waiting_quota_window" ||
+      body.status === "paused_human_action" ||
+      body.status === "failed" ||
+      body.status === "all_active"
+        ? { status: body.status }
+        : {}),
+    };
+    if (!filter.jobId && !filter.jobIds?.length && !filter.platform && !filter.seriesId && !filter.status) {
+      json(res, 400, {
+        ok: false,
+        error: { code: "INVALID_INPUT", message: "Provide jobId, jobIds, platform, seriesId, or status." },
+      });
+      return;
+    }
+    const result = await autonomousScheduler.cancelJobs(filter);
+    json(res, 200, { ok: true, result });
+    return;
+  }
+
+  if (
+    (req.method === "POST" && path === "/v1/queue/purge") ||
+    (req.method === "DELETE" && path === "/v1/queue/history")
+  ) {
+    const body = req.method === "POST" ? await readBody(req) : {};
+    const filter: PurgeQueueHistoryFilter = {
+      ...(Array.isArray(body.statuses)
+        ? {
+            statuses: body.statuses.filter(
+              (s): s is "completed" | "cancelled" | "failed" =>
+                s === "completed" || s === "cancelled" || s === "failed",
+            ),
+          }
+        : {}),
+      ...(typeof body.platform === "string" && body.platform.trim() ? { platform: body.platform.trim() } : {}),
+      ...(typeof body.seriesId === "string" && body.seriesId.trim() ? { seriesId: body.seriesId.trim() } : {}),
+      ...(typeof body.jobId === "string" && body.jobId.trim() ? { jobId: body.jobId.trim() } : {}),
+    };
+    const result = await autonomousScheduler.purgeHistoryJobs(filter);
     json(res, 200, { ok: true, result });
     return;
   }
@@ -1749,6 +1943,46 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
   const accountDeleteMatch = path.match(/^\/v1\/accounts\/(.+)$/u);
+  if ((req.method === "PATCH" && accountDeleteMatch) || (req.method === "POST" && path === "/v1/accounts/update")) {
+    const body = await readBody(req);
+    const accountId =
+      req.method === "PATCH" && accountDeleteMatch
+        ? decodeURIComponent(accountDeleteMatch[1])
+        : typeof body.accountId === "string"
+          ? body.accountId.trim()
+          : "";
+    const profileId = typeof body.profileId === "string" ? body.profileId.trim() : "";
+    const profileLabel = typeof body.profileLabel === "string" ? body.profileLabel.trim() : "";
+    let updated = false;
+    if (accountId && body.isDefaultForPlatform === true) {
+      updated = (await accountsRegistry.setDefaultAccount(accountId)) || updated;
+    }
+    if (profileLabel) {
+      let targetPid = profileId;
+      if (!targetPid && accountId) {
+        const acct = await accountsRegistry.findAccountById(accountId);
+        if (acct) targetPid = acct.profileId;
+      }
+      if (targetPid) {
+        const renamed = await accountsRegistry.renameProfile(targetPid, profileLabel);
+        if (renamed) {
+          updated = true;
+          const cleanPid = sanitizeProfileId(targetPid);
+          for (const live of sessions.values()) {
+            if (sanitizeProfileId(live.profileId) === cleanPid) {
+              live.profileLabel = profileLabel.slice(0, 40);
+            }
+          }
+        }
+      }
+    }
+    json(res, updated ? 200 : 400, {
+      ok: updated,
+      result: { updated, snapshot: await buildMergedAccountsResult() },
+      ...(updated ? {} : { error: { code: "INVALID_INPUT", message: "No account or profile update applied." } }),
+    });
+    return;
+  }
   if (req.method === "DELETE" && accountDeleteMatch) {
     const accountId = decodeURIComponent(accountDeleteMatch[1]);
     let removed = await accountsRegistry.removeAccount(accountId);

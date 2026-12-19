@@ -338,15 +338,27 @@ async function recordExecutionOutcome(
 }
 
 function installPostPilotExecEnv(token: string): void {
-  const w = window as unknown as { __ppExecToken?: string; __ppBridgeFetchInstalled?: boolean };
+  const w = window as unknown as {
+    __ppExecToken?: string;
+    __ppBridgeFetchInstalled?: boolean;
+    __ppReadBridgeFile?: (
+      media: { url?: string; originUrl?: string; name?: string; type?: string },
+      fallbackName: string,
+      fallbackType: string,
+    ) => Promise<File | null>;
+  };
   w.__ppExecToken = token;
-  if (w.__ppBridgeFetchInstalled) return;
+  if (w.__ppBridgeFetchInstalled && typeof w.__ppReadBridgeFile === "function") return;
   w.__ppBridgeFetchInstalled = true;
 
   const origFetch = globalThis.fetch.bind(globalThis);
   const mediaRe = /^http:\/\/127\.0\.0\.1:\d+\/v1\/media\/[a-f0-9]{64}(?:\/[^?#]+)?$/i;
 
-  function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
+  function decodeBase64(b64: string): Uint8Array {
+    const fromB64 = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array }).fromBase64;
+    if (typeof fromB64 === "function") {
+      return fromB64.call(Uint8Array, b64);
+    }
     const bin = atob(b64);
     const ab = new ArrayBuffer(bin.length);
     const bytes = new Uint8Array(ab);
@@ -354,24 +366,20 @@ function installPostPilotExecEnv(token: string): void {
     return bytes;
   }
 
-  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  async function fetchBridgeBlobParts(
+    rawUrl: string,
+  ): Promise<{ parts: Blob[]; detectedType: string; totalSize: number } | null> {
     if (!mediaRe.test(rawUrl) || typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
-      return origFetch(input, init);
+      return null;
     }
-    const method = (init?.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
-    if (method !== "GET" && method !== "HEAD") {
-      return origFetch(input, init);
-    }
-
-    const chunkSize = 2 * 1024 * 1024;
-    const parts: Uint8Array<ArrayBuffer>[] = [];
+    const chunkSize = 4 * 1024 * 1024;
+    const parts: Blob[] = [];
     let offset = 0;
     let detectedType = "application/octet-stream";
     let totalSize = 0;
 
     while (true) {
-      const end = method === "HEAD" ? 0 : offset + chunkSize - 1;
+      const end = offset + chunkSize - 1;
       const chunk = await new Promise<{
         ok?: boolean;
         status?: number;
@@ -391,37 +399,101 @@ function installPostPilotExecEnv(token: string): void {
         );
       });
       if (!chunk?.ok || typeof chunk.base64 !== "string") {
-        return origFetch(input, init);
+        return null;
       }
       if (chunk.contentType) detectedType = chunk.contentType;
       if (typeof chunk.total === "number") totalSize = chunk.total;
-      if (method === "HEAD") {
-        return new Response(null, {
-          status: 200,
-          headers: {
-            "content-type": detectedType,
-            "content-length": String(totalSize),
-            "accept-ranges": "bytes",
-          },
-        });
-      }
       const bytes = decodeBase64(chunk.base64);
       if (bytes.byteLength === 0) break;
-      parts.push(bytes);
+      parts.push(new Blob([bytes]));
       offset += bytes.byteLength;
       if (typeof chunk.total === "number" && offset >= chunk.total) break;
       if (chunk.status !== 206) break;
     }
 
-    const blob = new Blob(parts, { type: detectedType });
+    return parts.length > 0 ? { parts, detectedType, totalSize: totalSize || offset } : null;
+  }
+
+  w.__ppReadBridgeFile = async (
+    media: { url?: string; originUrl?: string; name?: string; type?: string },
+    fallbackName: string,
+    fallbackType: string,
+  ): Promise<File | null> => {
+    const targetName = media.name || fallbackName;
+    const targetType = media.type || fallbackType;
+    const candidates = [media.url, media.originUrl].filter(
+      (u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx,
+    );
+    for (const url of candidates) {
+      const streamed = await fetchBridgeBlobParts(url);
+      if (streamed) {
+        return new File(streamed.parts, targetName, { type: targetType || streamed.detectedType });
+      }
+    }
+    for (const url of candidates) {
+      try {
+        const res = await globalThis.fetch(url);
+        if (!res.ok) continue;
+        const blob = await res.blob();
+        if (blob.size > 0) {
+          return new File([blob], targetName, { type: targetType || blob.type });
+        }
+      } catch {}
+    }
+    return null;
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (!mediaRe.test(rawUrl) || typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
+      return origFetch(input, init);
+    }
+    const method = (init?.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
+    if (method !== "GET" && method !== "HEAD") {
+      return origFetch(input, init);
+    }
+
+    if (method === "HEAD") {
+      const chunk = await new Promise<{
+        ok?: boolean;
+        total?: number;
+        contentType?: string;
+      } | null>((resolve) => {
+        chrome.runtime.sendMessage({ action: "POSTPILOT_FETCH_MEDIA_CHUNK", url: rawUrl, start: 0, end: 0 }, (res) => {
+          if (chrome.runtime.lastError) {
+            resolve(null);
+            return;
+          }
+          resolve((res as { ok?: boolean }) ?? null);
+        });
+      });
+      if (!chunk?.ok) {
+        return origFetch(input, init);
+      }
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "content-type": chunk.contentType || "application/octet-stream",
+          "content-length": String(typeof chunk.total === "number" ? chunk.total : 0),
+          "accept-ranges": "bytes",
+        },
+      });
+    }
+
+    const streamed = await fetchBridgeBlobParts(rawUrl);
+    if (!streamed) {
+      return origFetch(input, init);
+    }
+
+    const blob = new Blob(streamed.parts, { type: streamed.detectedType });
     return new Response(blob, {
       status: 200,
       headers: {
-        "content-type": detectedType,
+        "content-type": streamed.detectedType,
         "content-length": String(blob.size),
       },
     });
-  };
+  }) as typeof globalThis.fetch;
 }
 
 async function executeInTab(
@@ -454,41 +526,6 @@ async function executeInTab(
       args: [execToken],
     })
     .catch(() => undefined);
-
-  const execPromise = chrome.scripting
-    .executeScript({
-      target: { tabId },
-      func: info.injectFunction,
-      args: [execPayload],
-    })
-    .then(async (results) => {
-      const raw = results.find((frame) => frame.frameId === 0)?.result;
-      if (raw && typeof raw === "object" && ("postpilotPrepared" in raw || "postpilotPublished" in raw)) {
-        return raw as AdapterOutcome;
-      }
-      // If clicking publish triggered a full-page redirect that aborted executeScript mid-flight,
-      // wait briefly and inspect whether the tab landed on a confirmed post-publish URL.
-      if (allowAutoSettle) {
-        await new Promise((r) => setTimeout(r, 2800));
-        const latestTab = await chrome.tabs.get(tabId).catch(() => undefined);
-        const latestUrl = latestTab?.url || "";
-        if (
-          latestUrl &&
-          (SUCCESS_URL_RE.test(latestUrl) ||
-            (platformInfo.name === "VIDEO_WEIBO" && /^https:\/\/weibo\.com\/(?:u\/\d+|profile\/)/i.test(latestUrl)))
-        ) {
-          return {
-            postpilotPrepared: true,
-            postpilotPublished: true,
-            postpilotUrl: latestUrl,
-            postpilotReason: "published_confirmed",
-          } satisfies AdapterOutcome;
-        }
-      }
-      return undefined;
-    });
-  // Avoid unhandled rejection in MV3 service worker if guardPromise wins Promise.race first.
-  execPromise.catch(() => undefined);
 
   // Guard against Chromium crbug.com/1271527 where executeScript hangs forever if
   // the tab navigates to a new document (e.g. /login.html, /profile, or post-publish redirect).
@@ -627,8 +664,97 @@ async function executeInTab(
     chrome.tabs.onRemoved.addListener(onRemoved);
     hardTimer = setTimeout(() => {
       settle({ postpilotPrepared: false, postpilotPublished: false, postpilotReason: "upload_timeout" });
-    }, 330_000);
+    }, 600_000);
   });
+
+  const execPromise = chrome.scripting
+    .executeScript({
+      target: { tabId },
+      func: info.injectFunction,
+      args: [execPayload],
+    })
+    .then(async (results) => {
+      const raw = results.find((frame) => frame.frameId === 0)?.result;
+      if (raw && typeof raw === "object" && ("postpilotPrepared" in raw || "postpilotPublished" in raw)) {
+        return raw as AdapterOutcome;
+      }
+      if (reinjected || probeInFlight) {
+        return guardPromise;
+      }
+      // If clicking publish triggered a full-page redirect that aborted executeScript mid-flight,
+      // wait briefly and inspect whether the tab landed on a confirmed post-publish URL.
+      if (allowAutoSettle) {
+        await new Promise((r) => setTimeout(r, 2800));
+        if (reinjected || probeInFlight) {
+          return guardPromise;
+        }
+        const latestTab = await chrome.tabs.get(tabId).catch(() => undefined);
+        const latestUrl = latestTab?.url || "";
+        if (
+          latestUrl &&
+          (SUCCESS_URL_RE.test(latestUrl) ||
+            (platformInfo.name === "VIDEO_WEIBO" && /^https:\/\/weibo\.com\/(?:u\/\d+|profile\/)/i.test(latestUrl)))
+        ) {
+          return {
+            postpilotPrepared: true,
+            postpilotPublished: true,
+            postpilotUrl: latestUrl,
+            postpilotReason: "published_confirmed",
+          } satisfies AdapterOutcome;
+        }
+      }
+      if (reinjected || probeInFlight) {
+        return guardPromise;
+      }
+      return undefined;
+    })
+    .catch(async () => {
+      // Frame removal / full-page redirect aborts executeScript with a rejection.
+      // Never let a raw rejection win Promise.race before guardPromise inspects or reinjects.
+      await new Promise((r) => setTimeout(r, 2800));
+      if (reinjected || probeInFlight) {
+        return guardPromise;
+      }
+      const latestTab = await chrome.tabs.get(tabId).catch(() => undefined);
+      const latestUrl = latestTab?.url || "";
+      if (!latestTab) {
+        return {
+          postpilotPrepared: false,
+          postpilotPublished: false,
+          postpilotReason: "upload_failed",
+        } satisfies AdapterOutcome;
+      }
+      if (latestUrl && LOGIN_URL_RE.test(latestUrl)) {
+        return {
+          postpilotPrepared: false,
+          postpilotPublished: false,
+          postpilotReason: "login_required",
+        } satisfies AdapterOutcome;
+      }
+      if (
+        allowAutoSettle &&
+        latestUrl &&
+        (SUCCESS_URL_RE.test(latestUrl) ||
+          (platformInfo.name === "VIDEO_WEIBO" && /^https:\/\/weibo\.com\/(?:u\/\d+|profile\/)/i.test(latestUrl)))
+      ) {
+        return {
+          postpilotPrepared: true,
+          postpilotPublished: true,
+          postpilotUrl: latestUrl,
+          postpilotReason: "published_confirmed",
+        } satisfies AdapterOutcome;
+      }
+      // Give guardPromise's onUpdated probe / reinject path a short window to settle cleanly.
+      await new Promise((r) => setTimeout(r, 2500));
+      if (reinjected || probeInFlight) {
+        return guardPromise;
+      }
+      return {
+        postpilotPrepared: false,
+        postpilotPublished: false,
+        postpilotReason: "upload_failed",
+      } satisfies AdapterOutcome;
+    });
 
   let outcome: AdapterOutcome | undefined;
   try {

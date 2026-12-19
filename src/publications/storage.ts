@@ -353,3 +353,61 @@ export async function recoverInterruptedPublications(before: number): Promise<vo
     }
   }
 }
+
+function isTaskInFlight(task: PublicationTask): boolean {
+  return task.targets.some((target) => target.state === "queued" || target.state === "running");
+}
+
+function notifyCleared(draftId?: string): void {
+  try {
+    const channel = new BroadcastChannel(PUBLICATIONS_CHANNEL);
+    channel.postMessage({ draftId: draftId ?? "*", cleared: true });
+    channel.close();
+  } catch (error) {
+    console.error("PostPilot publication clear notification failed", error instanceof Error ? error.name : "Error");
+  }
+}
+
+export async function deletePublication(id: string): Promise<boolean> {
+  const db = await initDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("publications", "readwrite", { durability: "strict" });
+    const store = tx.objectStore("publications");
+    const read = store.get(id);
+    let removedTask: PublicationTask | undefined;
+    read.onsuccess = () => {
+      const task = read.result as PublicationTask | undefined;
+      if (!task || isTaskInFlight(task)) return;
+      store.delete(id);
+      removedTask = task;
+    };
+    tx.oncomplete = () => {
+      if (removedTask) notify(removedTask);
+      resolve(Boolean(removedTask));
+    };
+    tx.onabort = tx.onerror = () => reject(tx.error ?? uiError("wsPublicationSaveFailed"));
+  });
+}
+
+export async function clearPublications(draftId?: string): Promise<number> {
+  const db = await initDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("publications", "readwrite", { durability: "strict" });
+    const store = tx.objectStore("publications");
+    const read = draftId ? store.index("draftId").getAll(draftId) : store.getAll();
+    let deleted = 0;
+    read.onsuccess = () => {
+      const items = (read.result as PublicationTask[]) ?? [];
+      for (const task of items) {
+        if (isTaskInFlight(task)) continue;
+        store.delete(task.id);
+        deleted += 1;
+      }
+    };
+    tx.oncomplete = () => {
+      if (deleted > 0) notifyCleared(draftId);
+      resolve(deleted);
+    };
+    tx.onabort = tx.onerror = () => reject(tx.error ?? uiError("wsPublicationSaveFailed"));
+  });
+}

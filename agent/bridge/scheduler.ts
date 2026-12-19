@@ -159,6 +159,35 @@ export interface EnqueueRequest extends EnqueueItemInput {
   seedKuaishouRecentDispatches?: Array<string | number>;
 }
 
+export interface UpdateQueueJobPatch {
+  title?: string;
+  content?: string;
+  description?: string;
+  tags?: string[];
+  category?: string;
+  accountId?: string;
+  accountName?: string;
+  profileId?: string;
+  scheduledPublishTime?: string | number;
+  media?: Partial<AutonomousMediaPayload>;
+  sourceMedia?: Partial<AutonomousMediaPayload>;
+}
+
+export interface CancelQueueJobsFilter {
+  jobId?: string;
+  jobIds?: string[];
+  platform?: string;
+  seriesId?: string;
+  status?: "pending" | "waiting_quota_window" | "paused_human_action" | "failed" | "all_active";
+}
+
+export interface PurgeQueueHistoryFilter {
+  statuses?: Array<"completed" | "cancelled" | "failed">;
+  platform?: string;
+  seriesId?: string;
+  jobId?: string;
+}
+
 export interface SchedulerDispatchOutcome {
   ok: boolean;
   taskId?: string;
@@ -1227,6 +1256,15 @@ export class AutonomousDripScheduler {
         continue;
       }
 
+      if (job.status === "waiting_quota_window" && job.lastReason === "upload_timeout") {
+        if (isConnected || !isCore) {
+          toHeal.push({ job, fromStatus: "waiting_quota_window" });
+        } else {
+          keptPausedPlatforms.add(job.platform);
+        }
+        continue;
+      }
+
       if (job.status === "failed") {
         if (isConnected || !isCore) {
           toHeal.push({ job, fromStatus: "failed" });
@@ -1343,18 +1381,211 @@ export class AutonomousDripScheduler {
     };
   }
 
-  async cancelJob(jobId: string): Promise<{ cancelled: boolean; summary: AutonomousQueueSummary }> {
+  async updateJob(
+    jobId: string,
+    patch: UpdateQueueJobPatch,
+  ): Promise<{ updated: boolean; error?: string; job?: AutonomousQueueJob; summary: AutonomousQueueSummary }> {
     await this.load();
     const now = this.now();
     const target = this.state.jobs.find((j) => j.id === jobId);
-    if (!target || target.status === "completed" || target.status === "cancelled") {
-      return { cancelled: false, summary: this.getSummary() };
+    if (!target) {
+      return { updated: false, error: "JOB_NOT_FOUND", summary: this.getSummary() };
     }
-    target.status = "cancelled";
+    if (target.status === "running" || target.status === "completed" || target.status === "cancelled") {
+      return { updated: false, error: "JOB_NOT_EDITABLE", summary: this.getSummary() };
+    }
+
+    let parsedScheduleMs: number | undefined;
+    if (patch.scheduledPublishTime !== undefined) {
+      const parsedMs = parseTimestampMs(patch.scheduledPublishTime);
+      if (!parsedMs) {
+        return { updated: false, error: "INVALID_SCHEDULE_TIME", summary: this.getSummary() };
+      }
+      parsedScheduleMs = parsedMs;
+    }
+
+    let changed = false;
+    if (typeof patch.content === "string") {
+      target.content = patch.content;
+      changed = true;
+    }
+    if (typeof patch.description === "string") {
+      target.description = patch.description.trim() || undefined;
+      changed = true;
+    }
+    if (typeof patch.category === "string") {
+      target.category = patch.category.trim() || undefined;
+      changed = true;
+    }
+    if (Array.isArray(patch.tags)) {
+      target.tags = patch.tags
+        .map((t) =>
+          String(t)
+            .replace(/^#+|#+$/g, "")
+            .trim(),
+        )
+        .filter(Boolean)
+        .slice(0, 20);
+      changed = true;
+    }
+    if (typeof patch.title === "string") {
+      const trimmedTitle = patch.title.trim();
+      target.title =
+        target.platform === "VIDEO_WEIXINCHANNEL" && trimmedTitle
+          ? sanitizeWeixinChannelShortTitle(trimmedTitle, {
+              fallbackText: target.content || target.description || "",
+            })
+          : trimmedTitle;
+      changed = true;
+    }
+    if (typeof patch.accountId === "string") {
+      target.accountId = patch.accountId.trim() || undefined;
+      changed = true;
+    }
+    if (typeof patch.accountName === "string") {
+      target.accountName = patch.accountName.trim() || undefined;
+      changed = true;
+    }
+    if (typeof patch.profileId === "string") {
+      target.profileId = patch.profileId.trim() || undefined;
+      changed = true;
+    }
+
+    if (parsedScheduleMs !== undefined) {
+      target.scheduledAtMs = parsedScheduleMs;
+      target.scheduledAt = new Date(parsedScheduleMs).toISOString();
+      if (target.strategy === "due_time_direct") {
+        target.nextAttemptAtMs = Math.max(now, parsedScheduleMs);
+        if (target.status === "pending" || target.status === "waiting_quota_window") {
+          target.status = target.nextAttemptAtMs > now + 60_000 ? "waiting_quota_window" : "pending";
+        }
+      } else {
+        target.nextAttemptAtMs = Math.min(
+          target.nextAttemptAtMs,
+          Math.max(now, parsedScheduleMs - MIN_NATIVE_SCHEDULE_LEAD_MS),
+        );
+        if (target.status === "waiting_quota_window" && target.nextAttemptAtMs <= now + 60_000) {
+          target.status = "pending";
+        }
+      }
+      changed = true;
+    }
+
+    let mediaChanged = false;
+    if (patch.media && typeof patch.media === "object") {
+      const normalized = normalizeMediaObject(patch.media);
+      if (normalized) {
+        target.media = mergeMediaPayloads(target.media, normalized);
+        mediaChanged = true;
+        changed = true;
+      }
+    }
+    if (patch.sourceMedia && typeof patch.sourceMedia === "object") {
+      const normalizedSrc = normalizeMediaObject(patch.sourceMedia, this.mediaStageDir());
+      if (normalizedSrc) {
+        target.sourceMedia = mergeMediaPayloads(target.sourceMedia, normalizedSrc);
+        changed = true;
+      }
+    }
+
+    if (!changed) {
+      return { updated: false, error: "NO_CHANGES", summary: this.getSummary() };
+    }
+
     target.updatedAt = new Date(now).toISOString();
     await this.save();
-    await this.cleanupUnusedMedia();
-    return { cancelled: true, summary: this.getSummary() };
+    if (mediaChanged) {
+      await this.cleanupUnusedMedia();
+    }
+    return { updated: true, job: target, summary: this.getSummary() };
+  }
+
+  async cancelJobs(filter: CancelQueueJobsFilter): Promise<{
+    cancelled: boolean;
+    cancelledCount: number;
+    cancelledIds: string[];
+    summary: AutonomousQueueSummary;
+  }> {
+    await this.load();
+    const idSet = new Set<string>();
+    if (typeof filter.jobId === "string" && filter.jobId.trim()) idSet.add(filter.jobId.trim());
+    if (Array.isArray(filter.jobIds)) {
+      for (const raw of filter.jobIds) {
+        if (typeof raw === "string" && raw.trim()) idSet.add(raw.trim());
+      }
+    }
+    const hasPlatform = typeof filter.platform === "string" && filter.platform.trim().length > 0;
+    const hasSeries = typeof filter.seriesId === "string" && filter.seriesId.trim().length > 0;
+    const hasStatus = typeof filter.status === "string" && filter.status.length > 0;
+    if (idSet.size === 0 && !hasPlatform && !hasSeries && !hasStatus) {
+      return { cancelled: false, cancelledCount: 0, cancelledIds: [], summary: this.getSummary() };
+    }
+
+    const now = this.now();
+    const cancelledIds: string[] = [];
+    for (const job of this.state.jobs) {
+      if (job.status === "running" || job.status === "completed" || job.status === "cancelled") continue;
+      if (idSet.size > 0 && !idSet.has(job.id)) continue;
+      if (hasPlatform && job.platform !== filter.platform?.trim()) continue;
+      if (hasSeries && job.seriesId !== filter.seriesId?.trim()) continue;
+      if (hasStatus && filter.status !== "all_active" && job.status !== filter.status) continue;
+      job.status = "cancelled";
+      job.updatedAt = new Date(now).toISOString();
+      cancelledIds.push(job.id);
+    }
+
+    if (cancelledIds.length > 0) {
+      await this.save();
+      await this.cleanupUnusedMedia();
+    }
+    return {
+      cancelled: cancelledIds.length > 0,
+      cancelledCount: cancelledIds.length,
+      cancelledIds,
+      summary: this.getSummary(),
+    };
+  }
+
+  async cancelJob(jobId: string): Promise<{ cancelled: boolean; summary: AutonomousQueueSummary }> {
+    const res = await this.cancelJobs({ jobId });
+    return { cancelled: res.cancelled, summary: res.summary };
+  }
+
+  async purgeHistoryJobs(
+    filter?: PurgeQueueHistoryFilter,
+  ): Promise<{ purgedCount: number; summary: AutonomousQueueSummary }> {
+    await this.load();
+    const allowedTerminal = new Set<AutonomousJobStatus>(["completed", "cancelled", "failed"]);
+    const rawStatuses = filter?.statuses;
+    const requestedStatuses =
+      Array.isArray(rawStatuses) && rawStatuses.length > 0
+        ? rawStatuses.filter((s): s is "completed" | "cancelled" | "failed" => allowedTerminal.has(s))
+        : (["completed", "cancelled"] as Array<"completed" | "cancelled" | "failed">);
+    const statusSet = new Set<AutonomousJobStatus>(requestedStatuses);
+    if (statusSet.size === 0) {
+      return { purgedCount: 0, summary: this.getSummary() };
+    }
+
+    const targetJobId = typeof filter?.jobId === "string" && filter.jobId.trim() ? filter.jobId.trim() : undefined;
+    const targetPlatform =
+      typeof filter?.platform === "string" && filter.platform.trim() ? filter.platform.trim() : undefined;
+    const targetSeries =
+      typeof filter?.seriesId === "string" && filter.seriesId.trim() ? filter.seriesId.trim() : undefined;
+
+    const before = this.state.jobs.length;
+    this.state.jobs = this.state.jobs.filter((job) => {
+      if (!statusSet.has(job.status)) return true;
+      if (targetJobId && job.id !== targetJobId) return true;
+      if (targetPlatform && job.platform !== targetPlatform) return true;
+      if (targetSeries && job.seriesId !== targetSeries) return true;
+      return false;
+    });
+    const purgedCount = before - this.state.jobs.length;
+    if (purgedCount > 0) {
+      await this.save();
+      await this.cleanupUnusedMedia();
+    }
+    return { purgedCount, summary: this.getSummary() };
   }
 
   async rebalanceQueue(opts?: {

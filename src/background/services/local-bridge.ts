@@ -250,6 +250,10 @@ function isTrustedExtensionSender(sender: chrome.runtime.MessageSender): boolean
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
+  const maybeToBase64 = (bytes as Uint8Array & { toBase64?: () => string }).toBase64;
+  if (typeof maybeToBase64 === "function") {
+    return maybeToBase64.call(bytes);
+  }
   const chunk = 0x8000;
   let binary = "";
   for (let i = 0; i < bytes.byteLength; i += chunk) {
@@ -1167,7 +1171,7 @@ export function startLocalBridge(next: BridgeHandlers): void {
         const rawStart = Number((request as { start?: unknown }).start);
         const rawEnd = Number((request as { end?: unknown }).end);
         const start = Number.isFinite(rawStart) && rawStart >= 0 ? Math.floor(rawStart) : 0;
-        const maxChunkEnd = start + 4 * 1024 * 1024 - 1;
+        const maxChunkEnd = start + 8 * 1024 * 1024 - 1;
         const end =
           Number.isFinite(rawEnd) && rawEnd >= start ? Math.min(Math.floor(rawEnd), maxChunkEnd) : maxChunkEnd;
         void (async () => {
@@ -1304,20 +1308,35 @@ export function startLocalBridge(next: BridgeHandlers): void {
         const reqObj = request as {
           queueAction?: unknown;
           jobId?: unknown;
+          jobIds?: unknown;
           platform?: unknown;
+          seriesId?: unknown;
           status?: unknown;
+          statuses?: unknown;
           intervalMinutes?: unknown;
           connectedOnly?: unknown;
+          patch?: unknown;
         };
         const queueAction = reqObj.queueAction;
         const jobId = typeof reqObj.jobId === "string" ? reqObj.jobId : undefined;
+        const jobIds = Array.isArray(reqObj.jobIds)
+          ? reqObj.jobIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+          : undefined;
         const platform = typeof reqObj.platform === "string" ? reqObj.platform : undefined;
+        const seriesId = typeof reqObj.seriesId === "string" ? reqObj.seriesId : undefined;
         const status = typeof reqObj.status === "string" ? reqObj.status : undefined;
+        const statuses = Array.isArray(reqObj.statuses)
+          ? reqObj.statuses.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+          : undefined;
         const intervalMinutes =
           typeof reqObj.intervalMinutes === "number" && Number.isFinite(reqObj.intervalMinutes)
             ? reqObj.intervalMinutes
             : undefined;
         const connectedOnly = reqObj.connectedOnly === true;
+        const patch =
+          reqObj.patch && typeof reqObj.patch === "object" && !Array.isArray(reqObj.patch)
+            ? (reqObj.patch as Record<string, unknown>)
+            : undefined;
         void (async () => {
           if (!paired) return { ok: false, error: "LOCAL_BRIDGE_OFFLINE" };
           const secret = await key();
@@ -1328,10 +1347,14 @@ export function startLocalBridge(next: BridgeHandlers): void {
               key: secret,
               action: queueAction,
               jobId,
+              jobIds,
               platform,
+              seriesId,
               status,
+              statuses,
               intervalMinutes,
               connectedOnly,
+              patch,
             }),
             signal: AbortSignal.timeout(queueAction === "heal" ? 60_000 : 30_000),
           });
@@ -1397,6 +1420,47 @@ export function startLocalBridge(next: BridgeHandlers): void {
             string,
             unknown
           >;
+        })()
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return true;
+      }
+      if (action === "POSTPILOT_UPDATE_CONNECTED_ACCOUNT") {
+        if (!isTrustedExtensionSender(sender)) {
+          sendResponse({ ok: false, error: "UNAUTHORIZED_SENDER" });
+          return true;
+        }
+        const reqObj = request as {
+          accountId?: unknown;
+          profileId?: unknown;
+          profileLabel?: unknown;
+          isDefaultForPlatform?: unknown;
+        };
+        void (async () => {
+          if (!paired) return { ok: false, error: "LOCAL_BRIDGE_OFFLINE" };
+          const secret = await key();
+          const resp = await fetch(`${BRIDGE_URL}/v1/extension/accounts/update`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              key: secret,
+              ...(typeof reqObj.accountId === "string" ? { accountId: reqObj.accountId } : {}),
+              ...(typeof reqObj.profileId === "string" ? { profileId: reqObj.profileId } : {}),
+              ...(typeof reqObj.profileLabel === "string" ? { profileLabel: reqObj.profileLabel } : {}),
+              ...(reqObj.isDefaultForPlatform === true ? { isDefaultForPlatform: true } : {}),
+            }),
+            signal: AbortSignal.timeout(10_000),
+          });
+          const data = (await resp.json().catch(() => ({ ok: false }))) as {
+            ok?: boolean;
+            result?: { updated?: boolean; snapshot?: ConnectedAccountsSnapshot };
+            error?: { message?: string };
+          };
+          if (data.ok && data.result?.snapshot) {
+            await writeStoredConnectedAccountsSnapshot(data.result.snapshot);
+            return { ok: true, snapshot: data.result.snapshot };
+          }
+          return { ok: false, error: data.error?.message || "ACCOUNT_UPDATE_FAILED" };
         })()
           .then(sendResponse)
           .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
