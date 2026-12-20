@@ -5,7 +5,11 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  bridgeAccountGroups,
   bridgeAccounts,
+  bridgeAnalyticsPlatform,
+  bridgeAnalyticsPost,
+  bridgeAssignAccountGroup,
   bridgeCapabilities,
   bridgeDraft,
   bridgeDraftDelete,
@@ -13,20 +17,32 @@ import {
   bridgeDraftSave,
   bridgeDrafts,
   bridgeEngineExecute,
+  bridgeEvergreenCheck,
+  bridgeEvergreenHistory,
+  bridgeEvergreenRecord,
+  bridgeHealth,
   bridgeOfficialApiDeleteConfig,
   bridgeOfficialApiGetConfig,
   bridgeOfficialApiPublish,
   bridgeOfficialApiSaveConfig,
   bridgeOpenAccountProfile,
+  bridgePlatformSettings,
+  bridgePlatformTrigger,
   bridgePlatforms,
   bridgePostComment,
   bridgePublish,
   bridgeQueueCancel,
+  bridgeQueueConnectRelease,
   bridgeQueueEnqueue,
+  bridgeQueueFindSlot,
   bridgeQueueHeal,
+  bridgeQueueMissing,
+  bridgeQueuePatchSettings,
   bridgeQueuePurge,
   bridgeQueueRebalance,
+  bridgeQueueReplaceAttachments,
   bridgeQueueResume,
+  bridgeQueueSetMode,
   bridgeQueueStatus,
   bridgeQueueTick,
   bridgeQueueUpdate,
@@ -34,6 +50,7 @@ import {
   bridgeRecipes,
   bridgeReloadExtension,
   bridgeRemoveConnectedAccount,
+  bridgeStageDurableUpload,
   bridgeSyncRecipes,
   bridgeTask,
   bridgeUpdateConnectedAccount,
@@ -44,6 +61,13 @@ import {
   bridgeWorkspaceUi,
 } from "./bridge/client.js";
 import { type ContentMedia, lint, ruleAdapt } from "./core/adapt.js";
+import {
+  checkEvergreenEligibility,
+  getPlatformIntegrationSettings,
+  listPlatformIntegrationSettings,
+  recordEvergreenDispatch,
+  triggerPlatformIntegrationTool,
+} from "./core/platform-settings.js";
 import { getProfile, listPlatforms } from "./core/profiles.js";
 
 function fail(code: string): never {
@@ -94,6 +118,119 @@ async function readOptionalInput(values: { input?: string }): Promise<Record<str
   return data as Record<string, unknown>;
 }
 
+function parseMediaCsvList(raw?: string): string[] {
+  if (!raw || !raw.trim()) return [];
+  return raw
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => (/^(?:https?:\/\/|file:\/\/|data:|blob:)/i.test(p) ? p : resolve(p)));
+}
+
+function splitMediaPathsToPayload(paths: string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const imagePaths: string[] = [];
+  for (const p of paths) {
+    if (/\.(?:mp4|mov|m4v|webm|mkv)(?:$|\?)/i.test(p)) {
+      if (!out.videoPath) out.videoPath = p;
+    } else if (/\.(?:mp3|m4a|wav|ogg|aac|flac)(?:$|\?)/i.test(p)) {
+      if (!out.audioPath) out.audioPath = p;
+    } else {
+      imagePaths.push(p);
+    }
+  }
+  if (imagePaths.length > 0) out.imagePaths = imagePaths;
+  return out;
+}
+
+function resolveTargetDescriptor(rawTarget: string): { platform: string; accountId?: string } {
+  const trimmed = rawTarget.trim();
+  const schema = getPlatformIntegrationSettings(trimmed);
+  if (trimmed.includes(":")) {
+    return { platform: schema.canonicalPlatformId, accountId: trimmed };
+  }
+  const upper = trimmed.toUpperCase();
+  if (/^(?:VIDEO|DYNAMIC|ARTICLE|PODCAST)_/.test(upper)) {
+    return { platform: upper };
+  }
+  return { platform: schema.canonicalPlatformId };
+}
+
+function convertPostizCampaignJsonToEnqueueRequest(raw: Record<string, unknown>): Record<string, unknown> {
+  if (Array.isArray(raw.items) || Array.isArray(raw.platforms)) {
+    return raw;
+  }
+  const scheduleMode = raw.type === "draft" ? "draft" : "schedule";
+  const baseDate = typeof raw.date === "string" ? raw.date : undefined;
+  const rawPosts = Array.isArray(raw.posts) ? raw.posts : [];
+  const items: Record<string, unknown>[] = [];
+  for (const entry of rawPosts) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const targetRef =
+      typeof (rec.integration as { id?: unknown } | undefined)?.id === "string"
+        ? String((rec.integration as { id: string }).id)
+        : typeof rec.provider === "string"
+          ? rec.provider
+          : typeof rec.platform === "string"
+            ? rec.platform
+            : "";
+    if (!targetRef) continue;
+    const target = resolveTargetDescriptor(targetRef);
+    const segments = Array.isArray(rec.value) ? rec.value : Array.isArray(rec.post) ? rec.post : [];
+    const firstSeg = (segments[0] && typeof segments[0] === "object" ? segments[0] : {}) as Record<string, unknown>;
+    const extractSegMedia = (seg: Record<string, unknown>): string[] => {
+      const imgs = Array.isArray(seg.image) ? seg.image : Array.isArray(seg.media) ? seg.media : [];
+      return imgs
+        .map((m) =>
+          typeof m === "string" ? m : m && typeof m === "object" ? String((m as { path?: unknown }).path ?? "") : "",
+        )
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .map((p) => (/^(?:https?:\/\/|file:\/\/|data:|blob:)/i.test(p) ? p : resolve(p)));
+    };
+    const mainMedia = splitMediaPathsToPayload(extractSegMedia(firstSeg));
+    const comments = segments.slice(1).flatMap((segRaw) => {
+      if (!segRaw || typeof segRaw !== "object") return [];
+      const seg = segRaw as Record<string, unknown>;
+      const content = typeof seg.content === "string" ? seg.content.trim() : "";
+      if (!content) return [];
+      const mediaPaths = extractSegMedia(seg);
+      const delay =
+        typeof seg.delay === "number" && Number.isFinite(seg.delay) ? Math.max(0, Math.floor(seg.delay)) : 0;
+      return [{ content, ...(mediaPaths.length ? { mediaPaths } : {}), delayMinutes: delay }];
+    });
+    const settingsObj =
+      rec.settings && typeof rec.settings === "object" && !Array.isArray(rec.settings)
+        ? (rec.settings as Record<string, unknown>)
+        : undefined;
+    const explicitTitle =
+      typeof rec.title === "string" ? rec.title : typeof settingsObj?.title === "string" ? settingsObj.title : "";
+    items.push({
+      platforms: [target.platform],
+      ...(target.accountId ? { accountId: target.accountId } : {}),
+      ...(typeof rec.group === "string"
+        ? { groupId: rec.group }
+        : typeof raw.group === "string"
+          ? { groupId: raw.group }
+          : {}),
+      title: explicitTitle,
+      content: typeof firstSeg.content === "string" ? firstSeg.content : "",
+      ...(baseDate ? { scheduledPublishTime: baseDate } : {}),
+      scheduleMode,
+      ...(settingsObj ? { settings: settingsObj } : {}),
+      ...(comments.length > 0 ? { comments } : {}),
+      ...mainMedia,
+    });
+  }
+  if (!items.length) fail("INVALID_INPUT");
+  return {
+    ...(typeof raw.seriesId === "string" ? { seriesId: raw.seriesId } : {}),
+    scheduleMode,
+    items,
+  };
+}
+
 async function main() {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
@@ -108,7 +245,26 @@ async function main() {
       "profile-id": { type: "string" },
       default: { type: "boolean" },
       title: { type: "string" },
-      content: { type: "string" },
+      content: { type: "string", short: "c", multiple: true },
+      media: { type: "string", short: "m", multiple: true },
+      alt: { type: "string", multiple: true },
+      date: { type: "string", short: "s" },
+      type: { type: "string", short: "t" },
+      integrations: { type: "string", short: "i" },
+      delay: { type: "string", short: "d" },
+      days: { type: "string" },
+      data: { type: "string" },
+      json: { type: "string", short: "j" },
+      settings: { type: "string" },
+      status: { type: "string" },
+      group: { type: "string" },
+      customer: { type: "string" },
+      startDate: { type: "string" },
+      endDate: { type: "string" },
+      "release-id": { type: "string" },
+      "content-key": { type: "string" },
+      "cooldown-days": { type: "string" },
+      shortLink: { type: "boolean" },
       tags: { type: "string" },
       schedule: { type: "string" },
       statuses: { type: "string" },
@@ -166,6 +322,26 @@ async function main() {
         "engine-publish",
         "adapt",
         "lint",
+        "auth:status",
+        "integrations:list",
+        "integrations:groups",
+        "integrations:group-assign",
+        "integrations:settings",
+        "integrations:trigger",
+        "integrations:find-slot",
+        "upload",
+        "posts:create",
+        "posts:list",
+        "posts:status",
+        "posts:settings",
+        "posts:attachments",
+        "posts:delete",
+        "posts:missing",
+        "posts:connect",
+        "analytics:platform",
+        "analytics:post",
+        "evergreen:check",
+        "evergreen:record",
       ],
       input: "JSON via stdin or --input <file>",
       capabilities: {
@@ -310,7 +486,252 @@ async function main() {
       };
     }
   }
-  if (command === "accounts") return await bridgeAccounts();
+  if (command === "auth:status") {
+    let cloudLoggedIn = false;
+    let cloudBrand: string | null = null;
+    let cloudOrigin: string | null = null;
+    try {
+      const stored = JSON.parse(await readFile(sessionPath, "utf8")) as {
+        brand?: string;
+        origin?: string;
+        accessToken?: string;
+      };
+      cloudLoggedIn = Boolean(stored?.origin && stored?.accessToken);
+      cloudBrand = stored?.brand ?? null;
+      cloudOrigin = stored?.origin ?? null;
+    } catch {
+      // Community local mode
+    }
+    const localBridge = await bridgeHealth().catch(() => ({
+      ok: false,
+      service: "postpilot-local-api",
+      extensionConnected: false,
+      port: Number(process.env.POSTPILOT_BRIDGE_PORT || 8797),
+    }));
+    return {
+      mode: cloudLoggedIn ? "hybrid_cloud_and_local" : "local_browser_native",
+      localBridge,
+      cloudSession: { loggedIn: cloudLoggedIn, brand: cloudBrand, origin: cloudOrigin },
+    };
+  }
+  if (command === "integrations:list") {
+    const groupFilter = values.group?.trim() || values.customer?.trim() || undefined;
+    return await bridgeAccounts(groupFilter);
+  }
+  if (command === "integrations:groups") {
+    return await bridgeAccountGroups();
+  }
+  if (command === "integrations:group-assign") {
+    const data = await readOptionalInput(values);
+    const accountId =
+      (typeof values["account-id"] === "string" && values["account-id"].trim()) ||
+      (typeof values.id === "string" && values.id.trim()) ||
+      (typeof positionals[1] === "string" && positionals[1].trim()) ||
+      (typeof data.accountId === "string" && data.accountId.trim()) ||
+      "";
+    if (!accountId) fail("INVALID_INPUT");
+    const rawGroup = values.group ?? values.customer ?? (typeof data.groupId === "string" ? data.groupId : null);
+    const groupId = rawGroup === null || rawGroup === "" ? null : String(rawGroup).trim();
+    const groupName =
+      (typeof values.label === "string" && values.label.trim()) ||
+      (typeof data.groupName === "string" && data.groupName.trim()) ||
+      undefined;
+    return await bridgeAssignAccountGroup({ accountId, groupId, groupName });
+  }
+  if (command === "integrations:settings") {
+    const targetId = (positionals[1] || values.id || values.platform || "").trim();
+    try {
+      return await bridgePlatformSettings(targetId || undefined);
+    } catch {
+      return targetId ? getPlatformIntegrationSettings(targetId) : { platforms: listPlatformIntegrationSettings() };
+    }
+  }
+  if (command === "integrations:trigger") {
+    const targetId = (positionals[1] || values.id || values.platform || "").trim();
+    const method = (positionals[2] || "").trim();
+    if (!targetId || !method) fail("INVALID_INPUT");
+    const rawDataStr = values.data ?? values.delay;
+    let payload: Record<string, unknown> = {};
+    if (typeof rawDataStr === "string" && rawDataStr.trim()) {
+      const parsed = JSON.parse(rawDataStr);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) fail("INVALID_INPUT");
+      payload = parsed as Record<string, unknown>;
+    }
+    try {
+      return await bridgePlatformTrigger({ id: targetId, method, data: payload });
+    } catch {
+      return await triggerPlatformIntegrationTool(targetId, method, payload);
+    }
+  }
+  if (command === "integrations:find-slot" || command === "posts:find-slot") {
+    const targetId = (positionals[1] || values.id || values.platform || "").trim();
+    if (!targetId) fail("INVALID_INPUT");
+    const target = resolveTargetDescriptor(targetId);
+    const interval = values.delay ? Number(values.delay) : undefined;
+    return await bridgeQueueFindSlot({
+      platform: target.platform,
+      ...(target.accountId ? { accountId: target.accountId } : {}),
+      ...(interval && Number.isFinite(interval) ? { intervalMinutes: interval } : {}),
+    });
+  }
+  if (command === "upload") {
+    const filePath = (positionals[1] || values.input || "").trim();
+    if (!filePath) fail("INVALID_INPUT");
+    return await bridgeStageDurableUpload(resolve(filePath));
+  }
+  if (command === "posts:create") {
+    if (typeof values.json === "string" && values.json.trim()) {
+      const rawJson = JSON.parse(await readFile(resolve(values.json.trim()), "utf8")) as Record<string, unknown>;
+      const reqPayload = convertPostizCampaignJsonToEnqueueRequest(rawJson);
+      return await bridgeQueueEnqueue(reqPayload);
+    }
+    const contents = (values.content ?? []).map((c) => String(c));
+    if (contents.length === 0) fail("INVALID_INPUT");
+    const rawIntegrations = (values.integrations || values.platform || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (rawIntegrations.length === 0) fail("INVALID_INPUT");
+    const mediaGroups = (values.media ?? []).map((m) => parseMediaCsvList(String(m)));
+    const mainMediaPayload = splitMediaPathsToPayload(mediaGroups[0] ?? []);
+    const commentDelay = values.delay ? Math.max(0, Number.parseInt(values.delay, 10) || 0) : 0;
+    const comments = contents.slice(1).map((text, idx) => {
+      const mPaths = mediaGroups[idx + 1] ?? [];
+      return {
+        content: text,
+        ...(mPaths.length > 0 ? { mediaPaths: mPaths } : {}),
+        delayMinutes: commentDelay,
+      };
+    });
+    let parsedSettings: Record<string, unknown> | undefined;
+    if (typeof values.settings === "string" && values.settings.trim()) {
+      const parsed = JSON.parse(values.settings);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) fail("INVALID_INPUT");
+      parsedSettings = parsed as Record<string, unknown>;
+    }
+    const scheduleMode: "draft" | "schedule" = values.type === "draft" ? "draft" : "schedule";
+    const scheduleDate = values.date?.trim() || values.schedule?.trim() || new Date().toISOString();
+    const groupId = values.group?.trim() || values.customer?.trim() || undefined;
+    const tags =
+      typeof values.tags === "string" && values.tags.trim()
+        ? values.tags
+            .split(/[,，\n]+/)
+            .map((t) => t.trim())
+            .filter(Boolean)
+        : undefined;
+    const items = rawIntegrations.map((rawTarget) => {
+      const target = resolveTargetDescriptor(rawTarget);
+      return {
+        platforms: [target.platform],
+        ...(target.accountId ? { accountId: target.accountId } : {}),
+        ...(groupId ? { groupId } : {}),
+        title: values.title ?? (typeof parsedSettings?.title === "string" ? parsedSettings.title : ""),
+        content: contents[0] ?? "",
+        ...(tags ? { tags } : {}),
+        scheduledPublishTime: scheduleDate,
+        scheduleMode,
+        ...(parsedSettings ? { settings: parsedSettings } : {}),
+        ...(comments.length > 0 ? { comments } : {}),
+        ...mainMediaPayload,
+      };
+    });
+    return await bridgeQueueEnqueue({ scheduleMode, items });
+  }
+  if (command === "posts:list") {
+    return await bridgeQueueStatus({
+      status: values.status?.trim() || undefined,
+      platform: values.platform?.trim() || undefined,
+      group: values.group?.trim() || values.customer?.trim() || undefined,
+      startDate: values.startDate?.trim() || undefined,
+      endDate: values.endDate?.trim() || undefined,
+    });
+  }
+  if (command === "posts:status") {
+    const jobId = (positionals[1] || values["job-id"] || values.id || "").trim();
+    const nextStatus = values.status === "draft" || values.status === "schedule" ? values.status : null;
+    if (!jobId || !nextStatus) fail("INVALID_INPUT");
+    return await bridgeQueueSetMode(jobId, nextStatus);
+  }
+  if (command === "posts:settings") {
+    const jobId = (positionals[1] || values["job-id"] || values.id || "").trim();
+    if (!jobId || typeof values.settings !== "string" || !values.settings.trim()) fail("INVALID_INPUT");
+    const parsed = JSON.parse(values.settings);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) fail("INVALID_INPUT");
+    return await bridgeQueuePatchSettings(jobId, parsed as Record<string, unknown>);
+  }
+  if (command === "posts:attachments") {
+    const jobId = (positionals[1] || values["job-id"] || values.id || "").trim();
+    if (!jobId || !values.media) fail("INVALID_INPUT");
+    const allPaths = values.media.flatMap((m) => parseMediaCsvList(String(m)));
+    return await bridgeQueueReplaceAttachments(jobId, allPaths);
+  }
+  if (command === "posts:delete") {
+    const jobId = (positionals[1] || values["job-id"] || values.id || "").trim();
+    if (!jobId) fail("INVALID_INPUT");
+    return await bridgeQueueCancel({ jobId });
+  }
+  if (command === "posts:missing") {
+    const jobId = (positionals[1] || values["job-id"] || values.id || "").trim() || undefined;
+    return await bridgeQueueMissing(jobId);
+  }
+  if (command === "posts:connect") {
+    const jobId = (positionals[1] || values["job-id"] || values.id || "").trim();
+    const releaseId = (values["release-id"] || "").trim();
+    if (!jobId || !releaseId) fail("INVALID_INPUT");
+    return await bridgeQueueConnectRelease(jobId, {
+      releaseId,
+      ...(values.url?.trim() ? { url: values.url.trim() } : {}),
+    });
+  }
+  if (command === "analytics:platform") {
+    const targetId = (positionals[1] || values.id || values.platform || "").trim();
+    if (!targetId) fail("INVALID_INPUT");
+    const days = Number(values.days || values.delay || 7);
+    return await bridgeAnalyticsPlatform(targetId, Number.isFinite(days) && days >= 1 ? days : 7);
+  }
+  if (command === "analytics:post") {
+    const jobId = (positionals[1] || values["job-id"] || values.id || "").trim();
+    if (!jobId) fail("INVALID_INPUT");
+    const days = Number(values.days || values.delay || 7);
+    return await bridgeAnalyticsPost(jobId, Number.isFinite(days) && days >= 1 ? days : 7);
+  }
+  if (command === "evergreen:check") {
+    const data = await readOptionalInput(values);
+    const contentKey = (values["content-key"] || positionals[1] || String(data.contentKey || "")).trim();
+    const platform = (values.platform || positionals[2] || String(data.platform || "")).trim();
+    if (!contentKey || !platform) fail("INVALID_INPUT");
+    const minCooldownDays = Number(values["cooldown-days"] || data.minCooldownDays || 30);
+    try {
+      return await bridgeEvergreenCheck({ contentKey, platform, minCooldownDays });
+    } catch {
+      return await checkEvergreenEligibility({ contentKey, platform, minCooldownDays });
+    }
+  }
+  if (command === "evergreen:record") {
+    const data = await readOptionalInput(values);
+    const contentKey = (values["content-key"] || positionals[1] || String(data.contentKey || "")).trim();
+    const platform = (values.platform || positionals[2] || String(data.platform || "")).trim();
+    if (!contentKey || !platform) fail("INVALID_INPUT");
+    const payload = {
+      contentKey,
+      platform,
+      jobId: values["job-id"]?.trim() || (typeof data.jobId === "string" ? data.jobId : undefined),
+      url: values.url?.trim() || (typeof data.url === "string" ? data.url : undefined),
+      title: values.title?.trim() || (typeof data.title === "string" ? data.title : undefined),
+    };
+    try {
+      return await bridgeEvergreenRecord(payload);
+    } catch {
+      return await recordEvergreenDispatch(payload);
+    }
+  }
+  if (command === "evergreen:history") {
+    return await bridgeEvergreenHistory({
+      platform: values.platform?.trim() || undefined,
+      contentKey: values["content-key"]?.trim() || undefined,
+    });
+  }
+  if (command === "accounts") return await bridgeAccounts(values.group?.trim() || values.customer?.trim() || undefined);
   if (command === "account-connect") {
     const data = await readOptionalInput(values);
     const accountKey =
@@ -407,7 +828,9 @@ async function main() {
         ? { ...(data.patch as Record<string, unknown>) }
         : { ...data };
     if (typeof values.title === "string") basePatch.title = values.title;
-    if (typeof values.content === "string") basePatch.content = values.content;
+    if (Array.isArray(values.content) && values.content.length > 0) {
+      basePatch.content = values.content[values.content.length - 1];
+    }
     if (typeof values.tags === "string") {
       basePatch.tags = values.tags
         .split(/[,，\n]+/)

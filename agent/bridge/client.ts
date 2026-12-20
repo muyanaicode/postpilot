@@ -88,9 +88,18 @@ export interface BridgeCapability {
   note?: string;
 }
 
-const CONFIG_PATH = join(homedir(), ".postpilot", "local-api.json");
-const MEDIA_STAGE_DIR = join(homedir(), ".postpilot", "media-stage");
-const AUTONOMOUS_MEDIA_DIR = join(homedir(), ".postpilot", "autonomous-media");
+function resolvePostPilotBaseDir(): string {
+  return process.env.POSTPILOT_HOME?.trim() || join(homedir(), ".postpilot");
+}
+function configPath(): string {
+  return join(resolvePostPilotBaseDir(), "local-api.json");
+}
+function mediaStageDir(): string {
+  return join(resolvePostPilotBaseDir(), "media-stage");
+}
+function autonomousMediaDir(): string {
+  return join(resolvePostPilotBaseDir(), "autonomous-media");
+}
 const DEFAULT_PORT = 8797;
 
 function extractLocalFileCandidate(raw: unknown): string | null {
@@ -127,10 +136,30 @@ async function stageLocalFileInDir(rawPath: string, targetDir: string): Promise<
 }
 
 async function stageLocalFileForBridge(rawPath: string): Promise<string> {
-  return stageLocalFileInDir(rawPath, MEDIA_STAGE_DIR);
+  return stageLocalFileInDir(rawPath, mediaStageDir());
+}
+
+export async function bridgeStageDurableUpload(rawPath: string): Promise<{
+  id: string;
+  name: string;
+  path: string;
+  size: number;
+  stagedAt: string;
+}> {
+  const staged = await stageLocalFileInDir(rawPath, autonomousMediaDir());
+  const info = await stat(staged);
+  const name = basename(staged);
+  return {
+    id: name.split("_")[0] || name,
+    name: basename(rawPath),
+    path: staged,
+    size: info.size,
+    stagedAt: new Date().toISOString(),
+  };
 }
 
 async function stageDurableEnqueueItem(item: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const autoDir = autonomousMediaDir();
   const out: Record<string, unknown> = { ...item };
   const sourceMedia: Record<string, unknown> =
     out.sourceMedia && typeof out.sourceMedia === "object" && !Array.isArray(out.sourceMedia)
@@ -141,11 +170,11 @@ async function stageDurableEnqueueItem(item: Record<string, unknown>): Promise<R
   for (const field of ["videoPath", "coverPath", "verticalCoverPath", "horizontalCoverPath", "audioPath"] as const) {
     const candidate = extractLocalFileCandidate(out[field]);
     if (candidate) {
-      if (!candidate.startsWith(`${AUTONOMOUS_MEDIA_DIR}/`) && typeof sourceMedia[field] !== "string") {
+      if (!candidate.startsWith(`${autoDir}/`) && typeof sourceMedia[field] !== "string") {
         sourceMedia[field] = candidate;
         hasSourceMedia = true;
       }
-      out[field] = await stageLocalFileInDir(out[field] as string, AUTONOMOUS_MEDIA_DIR);
+      out[field] = await stageLocalFileInDir(out[field] as string, autoDir);
     }
   }
   if (Array.isArray(out.imagePaths)) {
@@ -154,19 +183,36 @@ async function stageDurableEnqueueItem(item: Record<string, unknown>): Promise<R
     out.imagePaths = await Promise.all(
       (out.imagePaths as unknown[]).map((p) => {
         const candidate = extractLocalFileCandidate(p);
-        if (candidate && !candidate.startsWith(`${AUTONOMOUS_MEDIA_DIR}/`)) {
+        if (candidate && !candidate.startsWith(`${autoDir}/`)) {
           origImages.push(candidate);
           anyNonStagedImg = true;
         } else if (typeof p === "string") {
           origImages.push(p);
         }
-        return candidate ? stageLocalFileInDir(p as string, AUTONOMOUS_MEDIA_DIR) : p;
+        return candidate ? stageLocalFileInDir(p as string, autoDir) : p;
       }),
     );
     if (anyNonStagedImg && !Array.isArray(sourceMedia.imagePaths)) {
       sourceMedia.imagePaths = origImages;
       hasSourceMedia = true;
     }
+  }
+  if (Array.isArray(out.comments)) {
+    out.comments = await Promise.all(
+      (out.comments as unknown[]).map(async (entry) => {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+        const rec = { ...(entry as Record<string, unknown>) };
+        if (Array.isArray(rec.mediaPaths)) {
+          rec.mediaPaths = await Promise.all(
+            (rec.mediaPaths as unknown[]).map((p) => {
+              const candidate = extractLocalFileCandidate(p);
+              return candidate ? stageLocalFileInDir(p as string, autoDir) : p;
+            }),
+          );
+        }
+        return rec;
+      }),
+    );
   }
   if (hasSourceMedia) {
     out.sourceMedia = sourceMedia;
@@ -284,8 +330,9 @@ function baseUrl(port: number): string {
 }
 
 async function readConfig(): Promise<BridgeConfig | null> {
+  const cfgPath = configPath();
   try {
-    const parsed = JSON.parse(await readFile(CONFIG_PATH, "utf8")) as { token?: unknown; port?: unknown };
+    const parsed = JSON.parse(await readFile(cfgPath, "utf8")) as { token?: unknown; port?: unknown };
     if (typeof parsed.token !== "string" || parsed.token.length < 32) return null;
     const envPort = Number(process.env.POSTPILOT_BRIDGE_PORT || 0);
     const port =
@@ -294,7 +341,7 @@ async function readConfig(): Promise<BridgeConfig | null> {
         : typeof parsed.port === "number" && Number.isInteger(parsed.port) && parsed.port > 0 && parsed.port < 65536
           ? parsed.port
           : configuredPort();
-    return { token: parsed.token, port, configPath: CONFIG_PATH };
+    return { token: parsed.token, port, configPath: cfgPath };
   } catch {
     return null;
   }
@@ -325,7 +372,7 @@ export async function ensureBridge(): Promise<BridgeConfig> {
   const saved = await readConfig();
   const port = saved?.port ?? configuredPort();
   if (await healthy(port)) {
-    return { token: saved?.token ?? (await readConfig())?.token ?? "", port, configPath: CONFIG_PATH };
+    return { token: saved?.token ?? (await readConfig())?.token ?? "", port, configPath: configPath() };
   }
   spawnBridge(port);
   const deadline = Date.now() + 12_000;
@@ -382,8 +429,40 @@ export async function bridgePlatforms(): Promise<BridgePlatform[]> {
   return request<BridgePlatform[]>(await ensureBridge(), "/v1/platforms");
 }
 
-export async function bridgeAccounts(): Promise<unknown> {
-  return request<unknown>(await ensureBridge(), "/v1/accounts");
+export async function bridgeAccounts(groupId?: string): Promise<unknown> {
+  const qs = groupId?.trim() ? `?group=${encodeURIComponent(groupId.trim())}` : "";
+  return request<unknown>(await ensureBridge(), `/v1/accounts${qs}`);
+}
+
+export async function bridgeAccountGroups(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/groups");
+}
+
+export async function bridgeAssignAccountGroup(input: {
+  accountId: string;
+  groupId: string | null;
+  groupName?: string;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/accounts/group", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function bridgePlatformSettings(id?: string): Promise<Record<string, unknown>> {
+  const qs = id?.trim() ? `?id=${encodeURIComponent(id.trim())}` : "";
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/platform-settings${qs}`);
+}
+
+export async function bridgePlatformTrigger(input: {
+  id: string;
+  method: string;
+  data?: Record<string, unknown>;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/platform-trigger", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 }
 
 export async function bridgeOpenAccountProfile(input: {
@@ -508,12 +587,126 @@ export async function bridgeEngineExecute(payload: {
 export async function bridgeQueueStatus(filter?: {
   status?: string;
   platform?: string;
+  group?: string;
+  startDate?: string;
+  endDate?: string;
 }): Promise<Record<string, unknown>> {
   const qs = new URLSearchParams();
   if (filter?.status) qs.set("status", filter.status);
   if (filter?.platform) qs.set("platform", filter.platform);
+  if (filter?.group) qs.set("group", filter.group);
+  if (filter?.startDate) qs.set("startDate", filter.startDate);
+  if (filter?.endDate) qs.set("endDate", filter.endDate);
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return request<Record<string, unknown>>(await ensureBridge(), `/v1/queue${suffix}`);
+}
+
+export async function bridgeQueueFindSlot(input: {
+  platform: string;
+  accountId?: string;
+  intervalMinutes?: number;
+}): Promise<Record<string, unknown>> {
+  const qs = new URLSearchParams({ platform: input.platform });
+  if (input.accountId) qs.set("accountId", input.accountId);
+  if (typeof input.intervalMinutes === "number") qs.set("intervalMinutes", String(input.intervalMinutes));
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/queue/find-slot?${qs.toString()}`);
+}
+
+export async function bridgeQueueSetMode(
+  jobId: string,
+  status: "draft" | "schedule",
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/queue/status-mode", {
+    method: "POST",
+    body: JSON.stringify({ jobId, status }),
+  });
+}
+
+export async function bridgeQueuePatchSettings(
+  jobId: string,
+  settings: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/queue/settings", {
+    method: "PUT",
+    body: JSON.stringify({ jobId, settings }),
+  });
+}
+
+export async function bridgeQueueReplaceAttachments(
+  jobId: string,
+  mediaPaths: string[],
+): Promise<Record<string, unknown>> {
+  const autoDir = autonomousMediaDir();
+  const staged = await Promise.all(
+    mediaPaths.map((p) => {
+      const candidate = extractLocalFileCandidate(p);
+      return candidate ? stageLocalFileInDir(candidate, autoDir) : p;
+    }),
+  );
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/queue/attachments", {
+    method: "POST",
+    body: JSON.stringify({ jobId, mediaPaths: staged }),
+  });
+}
+
+export async function bridgeQueueMissing(jobId?: string): Promise<Record<string, unknown>> {
+  const qs = jobId?.trim() ? `?jobId=${encodeURIComponent(jobId.trim())}` : "";
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/queue/missing${qs}`);
+}
+
+export async function bridgeQueueConnectRelease(
+  jobId: string,
+  input: { releaseId: string; url?: string },
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/queue/connect-release", {
+    method: "POST",
+    body: JSON.stringify({ jobId, ...input }),
+  });
+}
+
+export async function bridgeAnalyticsPlatform(id: string, days = 7): Promise<Record<string, unknown>> {
+  const qs = new URLSearchParams({ id, days: String(days) });
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/analytics/platform?${qs.toString()}`);
+}
+
+export async function bridgeAnalyticsPost(id: string, days = 7): Promise<Record<string, unknown>> {
+  const qs = new URLSearchParams({ id, days: String(days) });
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/analytics/post?${qs.toString()}`);
+}
+
+export async function bridgeEvergreenCheck(input: {
+  contentKey: string;
+  platform: string;
+  minCooldownDays?: number;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/evergreen/check", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function bridgeEvergreenRecord(input: {
+  contentKey: string;
+  platform: string;
+  jobId?: string;
+  url?: string;
+  title?: string;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/evergreen/record", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function bridgeEvergreenHistory(filter?: {
+  platform?: string;
+  contentKey?: string;
+}): Promise<Record<string, unknown>> {
+  const qs = new URLSearchParams();
+  if (filter?.platform) qs.set("platform", filter.platform);
+  if (filter?.contentKey) qs.set("contentKey", filter.contentKey);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/evergreen/history${suffix}`);
 }
 
 export async function bridgeQueueEnqueue(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -571,7 +764,7 @@ export async function bridgeQueueResume(filter?: {
         if (!srcPath) continue;
         const curOk = curPath ? Boolean((await stat(curPath).catch(() => null))?.isFile()) : false;
         if (!curOk) {
-          patch[field] = await stageLocalFileInDir(srcPath, AUTONOMOUS_MEDIA_DIR);
+          patch[field] = await stageLocalFileInDir(srcPath, autonomousMediaDir());
           hasPatch = true;
         }
       }
@@ -586,7 +779,7 @@ export async function bridgeQueueResume(filter?: {
           if (curOk && curImg) {
             nextImgs.push(curImg);
           } else if (typeof srcImgs[i] === "string") {
-            nextImgs.push(await stageLocalFileInDir(srcImgs[i], AUTONOMOUS_MEDIA_DIR));
+            nextImgs.push(await stageLocalFileInDir(srcImgs[i], autonomousMediaDir()));
             imgChanged = true;
           }
         }
@@ -692,7 +885,7 @@ export async function bridgeQueueHeal(input?: { intervalMinutes?: number }): Pro
         if (!srcPath) continue;
         const curOk = curPath ? Boolean((await stat(curPath).catch(() => null))?.isFile()) : false;
         if (!curOk) {
-          patch[field] = await stageLocalFileInDir(srcPath, AUTONOMOUS_MEDIA_DIR);
+          patch[field] = await stageLocalFileInDir(srcPath, autonomousMediaDir());
           hasPatch = true;
         }
       }
@@ -707,7 +900,7 @@ export async function bridgeQueueHeal(input?: { intervalMinutes?: number }): Pro
           if (curOk && curImg) {
             nextImgs.push(curImg);
           } else if (typeof srcImgs[i] === "string") {
-            nextImgs.push(await stageLocalFileInDir(srcImgs[i], AUTONOMOUS_MEDIA_DIR));
+            nextImgs.push(await stageLocalFileInDir(srcImgs[i], autonomousMediaDir()));
             imgChanged = true;
           }
         }

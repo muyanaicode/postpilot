@@ -172,14 +172,23 @@ export async function startPublicationDelivery(
   if (options.internal && !data.publication?.bridge) {
     const localMeta = await getLocalProfileMeta().catch(() => ({
       profileId: "profile-default",
-      profileLabel: "默认空间",
+      profileLabel: "默认浏览器",
     }));
     const assignedId = getBridgeAssignedProfileId();
-    const localProfileIds = new Set<string>([localMeta.profileId, ...(assignedId ? [assignedId] : [])]);
+    const localProfileIds = new Set<string>([
+      "profile-default",
+      localMeta.profileId,
+      ...(assignedId ? [assignedId] : []),
+    ]);
     const remoteByProfile = new Map<string, SyncDataPlatform[]>();
     const localPlatforms: SyncDataPlatform[] = [];
     for (const plat of data.platforms) {
-      if (plat.profileId && plat.profileId !== "official-api" && !localProfileIds.has(plat.profileId)) {
+      if (
+        plat.profileId &&
+        plat.profileId !== "official-api" &&
+        !/^browser-[a-z0-9_-]+$/i.test(plat.profileId) &&
+        !localProfileIds.has(plat.profileId)
+      ) {
         const list = remoteByProfile.get(plat.profileId) ?? [];
         list.push(plat);
         remoteByProfile.set(plat.profileId, list);

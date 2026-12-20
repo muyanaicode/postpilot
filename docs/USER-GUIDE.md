@@ -1,6 +1,6 @@
 # PostPilot 使用手册 / User Guide
 
-> 面向 AI 智能体与多平台创作者的本地优先发布扩展与 24/7 自主错峰排期引擎（Chrome / Edge / ego lite, Manifest V3）
+> 面向 AI 智能体与多平台创作者的本地优先发布扩展与 24/7 自主错峰排期引擎（Chrome / Edge, Manifest V3）
 > Local-first, agent-ready multi-platform publishing browser extension & 24/7 autonomous drip scheduler.
 
 ---
@@ -26,7 +26,7 @@ pnpm agent:build      # 构建本地 Agent / MCP / A2A / CLI / 24/7 调度器
 pnpm build            # 构建 Chrome MV3 扩展 -> build/chrome-mv3-prod
 ```
 
-在 Chrome / Edge / `ego lite` 地址栏打开 `chrome://extensions` → 开启右上角 **「开发者模式」** → 点击 **「加载已解压的扩展程序」** → 选择 `build/chrome-mv3-prod`。
+在 Chrome / Edge 地址栏打开 `chrome://extensions` → 开启右上角 **「开发者模式」** → 点击 **「加载已解压的扩展程序」** → 选择 `build/chrome-mv3-prod`。
 
 ### 2. 两种接入 AI 智能体的方式
 
@@ -125,7 +125,7 @@ pnpm agent:build      # Build local Agent runtime (MCP / CLI / A2A / 24/7 Schedu
 pnpm build            # Build Chrome MV3 extension -> build/chrome-mv3-prod
 ```
 
-1. Open `chrome://extensions` in Chrome, Edge, or `ego lite`, enable **Developer mode**, click **Load unpacked**, and select `build/chrome-mv3-prod`.
+1. Open `chrome://extensions` in Chrome or Edge, enable **Developer mode**, click **Load unpacked**, and select `build/chrome-mv3-prod`.
 2. **Connect AI Assistants**:
    - **Cloud Remote HTTP MCP (30s)**: Open PostPilot → **Agent Hub** → click **Copy Setup Prompt** → paste into Claude Code, Cursor, Codex, or Antigravity → click **Check Connection**.
    - **Open-Core Local 24/7 Daemon (Free Forever)**: Run `pnpm agent:daemon install-launchd` (macOS) to expose Local MCP, CLI (`node agent/dist/cli.js`), and A2A with persistent drip scheduling.

@@ -2,7 +2,7 @@
 
 # PostPilot
 
-> **Agent-First 多平台发布浏览器扩展与 24/7 自主排期引擎（Chrome / Edge / ego lite, Manifest V3）**
+> **Agent-First 多平台发布浏览器扩展与 24/7 自主排期引擎（Chrome / Edge, Manifest V3）**
 > **Agent-first multi-platform publishing browser extension & 24/7 autonomous drip scheduler**
 >
 > Open-Core Local Runtime (Apache-2.0) · Based on [MultiPost-Extension](https://github.com/leaper-one/MultiPost-Extension)
@@ -52,7 +52,7 @@ pnpm agent:build            # Build Agent runtime (Bridge / MCP / A2A / CLI / Sc
 pnpm build                  # Output: build/chrome-mv3-prod
 ```
 
-1. Open `chrome://extensions` (Chrome / Edge / `ego lite`) → enable **Developer mode** → **Load unpacked** → select `build/chrome-mv3-prod`.
+1. Open `chrome://extensions` (Chrome / Edge) → enable **Developer mode** → **Load unpacked** → select `build/chrome-mv3-prod`.
 2. Optional 24/7 macOS background daemon:
    ```bash
    pnpm agent:daemon install-launchd

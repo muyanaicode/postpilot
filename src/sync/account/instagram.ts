@@ -215,10 +215,10 @@ export async function getInstagramAccountInfo(): Promise<AccountInfo | null> {
   if (openTab) return { ...openTab, provider: "instagram" };
 
   const silentTab = await probeSilentTabAccountFallback("https://www.instagram.com/", extractInstagramFromTab, {
-    initialDelayMs: 900,
-    maxAttempts: 7,
-    intervalMs: 650,
-    timeoutMs: 10_500,
+    initialDelayMs: 700,
+    maxAttempts: 4,
+    intervalMs: 600,
+    timeoutMs: 5_500,
   });
   return silentTab ? { ...silentTab, provider: "instagram" } : null;
 }

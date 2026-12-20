@@ -3,24 +3,39 @@
 
 import { createServer } from "node:http";
 import {
+  bridgeAccountGroups,
   bridgeAccounts,
+  bridgeAnalyticsPlatform,
+  bridgeAnalyticsPost,
+  bridgeAssignAccountGroup,
   bridgeDraft,
   bridgeDraftDelete,
   bridgeDraftRestore,
   bridgeDraftSave,
   bridgeDrafts,
   bridgeEngineExecute,
+  bridgeEvergreenCheck,
+  bridgeEvergreenHistory,
+  bridgeEvergreenRecord,
   bridgeOfficialApiDeleteConfig,
   bridgeOfficialApiGetConfig,
   bridgeOfficialApiSaveConfig,
+  bridgePlatformSettings,
+  bridgePlatformTrigger,
   bridgePlatforms,
   bridgePostComment,
   bridgePublish,
   bridgeQueueCancel,
+  bridgeQueueConnectRelease,
   bridgeQueueEnqueue,
+  bridgeQueueFindSlot,
   bridgeQueueHeal,
+  bridgeQueueMissing,
+  bridgeQueuePatchSettings,
   bridgeQueuePurge,
   bridgeQueueRebalance,
+  bridgeQueueReplaceAttachments,
+  bridgeQueueSetMode,
   bridgeQueueStatus,
   bridgeQueueUpdate,
   bridgeRateLimits,
@@ -29,6 +44,11 @@ import {
   bridgeTask,
 } from "../bridge/client.js";
 import { lint, ruleAdapt } from "../core/adapt.js";
+import {
+  getPlatformIntegrationSettings,
+  listPlatformIntegrationSettings,
+  triggerPlatformIntegrationTool,
+} from "../core/platform-settings.js";
 import { getProfile, listPlatforms } from "../core/profiles.js";
 
 const A2A_PORT = Number(process.env.POSTPILOT_A2A_PORT || 8796);
@@ -64,6 +84,21 @@ const AGENT_CARD = {
       id: "post-first-comment",
       name: "自动首评 CTA",
       description: "在已发布帖子/视频下自动发表第一条评论（支持官方 API 与本地浏览器双轨）",
+    },
+    {
+      id: "platform-settings-discovery",
+      name: "平台设置发现与局部更新",
+      description: "查询平台动态 Schema、防坑规则与发现工具；支持 draft/schedule 切换、settings 局部合并与空槽计算",
+    },
+    {
+      id: "post-analytics-and-release-link",
+      name: "交付统计与缺失回执补挂",
+      description: "查询平台/单帖统计（含 missing:true 恢复协议），补挂 releaseId/直链并重武装待发评论链",
+    },
+    {
+      id: "account-groups-and-evergreen",
+      name: "客户分组与常青防重发",
+      description: "管理多品牌账号分组（Customer Groups）并维护 30 天 Evergreen 防刷屏冷却台账",
     },
   ],
 };
@@ -318,6 +353,131 @@ async function handleTask(task: any): Promise<any> {
       }
     }
 
+    case "platform-settings-discovery": {
+      try {
+        const op = typeof data.action === "string" ? data.action : "settings";
+        if (op === "trigger") {
+          if (typeof data.id !== "string" || typeof data.method !== "string") {
+            return { error: "id and method are required" };
+          }
+          try {
+            return await bridgePlatformTrigger({
+              id: data.id,
+              method: data.method,
+              data: data.data && typeof data.data === "object" ? data.data : {},
+            });
+          } catch {
+            return await triggerPlatformIntegrationTool(data.id, data.method, data.data || {});
+          }
+        }
+        if (
+          op === "set_mode" &&
+          typeof data.jobId === "string" &&
+          (data.status === "draft" || data.status === "schedule")
+        ) {
+          return await bridgeQueueSetMode(data.jobId, data.status);
+        }
+        if (
+          op === "patch_settings" &&
+          typeof data.jobId === "string" &&
+          data.settings &&
+          typeof data.settings === "object"
+        ) {
+          return await bridgeQueuePatchSettings(data.jobId, data.settings);
+        }
+        if (op === "attachments" && typeof data.jobId === "string" && Array.isArray(data.mediaPaths)) {
+          return await bridgeQueueReplaceAttachments(data.jobId, data.mediaPaths.map(String));
+        }
+        if (op === "find_slot" && typeof data.platform === "string") {
+          return await bridgeQueueFindSlot({
+            platform: data.platform,
+            accountId: typeof data.accountId === "string" ? data.accountId : undefined,
+            intervalMinutes: typeof data.intervalMinutes === "number" ? data.intervalMinutes : undefined,
+          });
+        }
+        const targetId =
+          typeof data.id === "string" ? data.id : typeof data.platform === "string" ? data.platform : undefined;
+        try {
+          return await bridgePlatformSettings(targetId);
+        } catch {
+          return targetId ? getPlatformIntegrationSettings(targetId) : { platforms: listPlatformIntegrationSettings() };
+        }
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "post-analytics-and-release-link": {
+      try {
+        const op = typeof data.action === "string" ? data.action : "platform";
+        if (op === "missing") {
+          return await bridgeQueueMissing(typeof data.jobId === "string" ? data.jobId : undefined);
+        }
+        if (op === "connect") {
+          if (typeof data.jobId !== "string" || typeof data.releaseId !== "string") {
+            return { error: "jobId and releaseId are required" };
+          }
+          return await bridgeQueueConnectRelease(data.jobId, {
+            releaseId: data.releaseId,
+            url: typeof data.url === "string" ? data.url : undefined,
+          });
+        }
+        const targetId = typeof data.id === "string" ? data.id : typeof data.jobId === "string" ? data.jobId : "";
+        if (!targetId) return { error: "id is required" };
+        const days = typeof data.days === "number" ? data.days : 7;
+        return op === "post"
+          ? await bridgeAnalyticsPost(targetId, days)
+          : await bridgeAnalyticsPlatform(targetId, days);
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "account-groups-and-evergreen": {
+      try {
+        const op = typeof data.action === "string" ? data.action : "groups";
+        if (op === "assign_group") {
+          if (typeof data.accountId !== "string") return { error: "accountId is required" };
+          return await bridgeAssignAccountGroup({
+            accountId: data.accountId,
+            groupId: data.groupId === null ? null : typeof data.groupId === "string" ? data.groupId : null,
+            groupName: typeof data.groupName === "string" ? data.groupName : undefined,
+          });
+        }
+        if (op === "evergreen_check") {
+          if (typeof data.contentKey !== "string" || typeof data.platform !== "string") {
+            return { error: "contentKey and platform are required" };
+          }
+          return await bridgeEvergreenCheck({
+            contentKey: data.contentKey,
+            platform: data.platform,
+            minCooldownDays: typeof data.minCooldownDays === "number" ? data.minCooldownDays : 30,
+          });
+        }
+        if (op === "evergreen_record") {
+          if (typeof data.contentKey !== "string" || typeof data.platform !== "string") {
+            return { error: "contentKey and platform are required" };
+          }
+          return await bridgeEvergreenRecord({
+            contentKey: data.contentKey,
+            platform: data.platform,
+            jobId: typeof data.jobId === "string" ? data.jobId : undefined,
+            url: typeof data.url === "string" ? data.url : undefined,
+            title: typeof data.title === "string" ? data.title : undefined,
+          });
+        }
+        if (op === "evergreen_history") {
+          return await bridgeEvergreenHistory({
+            platform: typeof data.platform === "string" ? data.platform : undefined,
+            contentKey: typeof data.contentKey === "string" ? data.contentKey : undefined,
+          });
+        }
+        return await bridgeAccountGroups();
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
     default:
       return { error: `Unknown skill: ${skill}` };
   }
@@ -325,6 +485,12 @@ async function handleTask(task: any): Promise<any> {
 
 function detectSkill(message: string): string {
   const lower = message.toLowerCase();
+  if (lower.includes("evergreen") || lower.includes("常青") || lower.includes("分组") || lower.includes("group"))
+    return "account-groups-and-evergreen";
+  if (lower.includes("analytics") || lower.includes("统计") || lower.includes("release") || lower.includes("missing"))
+    return "post-analytics-and-release-link";
+  if (lower.includes("settings") || lower.includes("schema") || lower.includes("find-slot") || lower.includes("空槽"))
+    return "platform-settings-discovery";
   if (lower.includes("官方 api") || lower.includes("official api") || lower.includes("oauth"))
     return "official-api-management";
   if (lower.includes("首评") || lower.includes("first comment") || lower.includes("发评论"))

@@ -690,7 +690,7 @@ export async function getLocalProfileMeta(): Promise<LocalProfileMeta> {
       const parsed = new URL(tab.url);
       const pid = parsed.searchParams.get("profileId")?.trim();
       const label = parsed.searchParams.get("label")?.trim();
-      if (pid) {
+      if (pid && !/^browser-[a-z0-9_-]+$/i.test(pid)) {
         const meta: LocalProfileMeta = { profileId: pid, profileLabel: label || pid };
         await storage.set(PROFILE_META_STORAGE_KEY, meta);
         return meta;
@@ -700,10 +700,19 @@ export async function getLocalProfileMeta(): Promise<LocalProfileMeta> {
     // Ignore tab query errors
   }
   const saved = await storage.get<LocalProfileMeta>(PROFILE_META_STORAGE_KEY).catch(() => null);
-  if (saved?.profileId) {
-    return { profileId: saved.profileId, profileLabel: saved.profileLabel || saved.profileId };
+  if (saved?.profileId && !/^browser-[a-z0-9_-]+$/i.test(saved.profileId)) {
+    const normalizedLabel =
+      saved.profileId === "profile-default" && (!saved.profileLabel || saved.profileLabel === "默认空间")
+        ? "默认浏览器"
+        : saved.profileLabel || saved.profileId;
+    if (normalizedLabel !== saved.profileLabel) {
+      await storage
+        .set(PROFILE_META_STORAGE_KEY, { profileId: saved.profileId, profileLabel: normalizedLabel })
+        .catch(() => undefined);
+    }
+    return { profileId: saved.profileId, profileLabel: normalizedLabel };
   }
-  const fallback: LocalProfileMeta = { profileId: "profile-default", profileLabel: "默认空间" };
+  const fallback: LocalProfileMeta = { profileId: "profile-default", profileLabel: "默认浏览器" };
   await storage.set(PROFILE_META_STORAGE_KEY, fallback).catch(() => undefined);
   return fallback;
 }

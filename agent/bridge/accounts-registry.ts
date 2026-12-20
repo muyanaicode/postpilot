@@ -3,9 +3,8 @@
 //   Single-owner local machine LWW registry with monotonic revision persisted at ~/.postpilot/connected-accounts.json (0600).
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { type WeChatMpAccountSummary, resolvePostPilotHome } from "../engines/wechat-mp.js";
 
@@ -34,8 +33,17 @@ export interface ConnectedAccountRecord {
   profileLabel: string;
   state: AccountConnectionState;
   isDefaultForPlatform?: boolean;
+  groupId?: string;
+  groupName?: string;
   lastVerifiedAt: number;
   stats?: ConnectedAccountStats;
+}
+
+export interface AccountGroupSummary {
+  id: string;
+  name: string;
+  accountCount: number;
+  platforms: string[];
 }
 
 export interface BrowserProfileSlotInfo {
@@ -63,6 +71,7 @@ export interface MergedAccountsSnapshot {
   profiles: BrowserProfileSlotInfo[];
   records: ConnectedAccountRecord[];
   connectedPlatforms: ConnectedPlatformGroup[];
+  groups?: AccountGroupSummary[];
   /** Legacy 1-account-per-platform map for 100% backwards compatibility */
   accounts: Record<
     string,
@@ -253,42 +262,28 @@ export function sanitizeProfileId(raw: string): string {
   return cleaned || "profile-default";
 }
 
+export function isLegacySyntheticBrowserSlot(raw: string): boolean {
+  const cleaned = String(raw || "")
+    .trim()
+    .toLowerCase();
+  return /^browser-[a-z0-9_-]+$/i.test(cleaned);
+}
+
+export function isAutomationBrowserUserAgent(userAgent?: string): boolean {
+  return /\b(?:HeadlessChrome|ego[-_\s]?lite|ego[-_\s]?browser)\b/i.test(String(userAgent || ""));
+}
+
 export function resolveProfileBrowserBinary(): string | null {
   const envBin = (process.env.POSTPILOT_PROFILE_BROWSER_BIN || process.env.CHROME_BIN || "").trim();
   if (envBin && existsSync(envBin)) return envBin;
 
-  const candidates: string[] = [];
-  const pwCache = join(homedir(), "Library/Caches/ms-playwright");
-  if (existsSync(pwCache)) {
-    try {
-      const builds = readdirSync(pwCache)
-        .filter((name) => name.startsWith("chromium-"))
-        .sort()
-        .reverse();
-      for (const entry of builds) {
-        candidates.push(
-          join(
-            pwCache,
-            entry,
-            "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-          ),
-        );
-      }
-    } catch {
-      // Ignore cache scan error
-    }
-  }
-  candidates.push(
-    "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    join(homedir(), ".local/share/lzc-ai-browser/chrome-mac/Chromium.app/Contents/MacOS/Chromium"),
+  const candidates: string[] = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
     "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-  );
-  if (process.env.POSTPILOT_ALLOW_EGO_LITE === "1") {
-    candidates.unshift("/Applications/ego lite.app/Contents/MacOS/ego lite");
-  } else {
-    candidates.push("/Applications/ego lite.app/Contents/MacOS/ego lite");
-  }
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+  ];
   return candidates.find((p) => existsSync(p)) ?? null;
 }
 
@@ -327,6 +322,116 @@ export class ConnectedAccountsRegistry {
     return join(resolvePostPilotHome(), "account-profiles");
   }
 
+  private normalizeLegacySyntheticSlots(): boolean {
+    let mutated = false;
+    const now = Date.now();
+    const hasLegacyBrowserProfiles = Object.keys(this.state.profiles).some((pid) => isLegacySyntheticBrowserSlot(pid));
+    const hasLegacyBrowserAccounts = this.state.accounts.some(
+      (acct) => acct.source === "browser_profile" && isLegacySyntheticBrowserSlot(acct.profileId),
+    );
+    const existingDefault = this.state.profiles["profile-default"];
+    const defaultLabel =
+      existingDefault?.profileLabel &&
+      existingDefault.profileLabel !== "默认空间" &&
+      !isLegacySyntheticBrowserSlot(existingDefault.profileLabel)
+        ? existingDefault.profileLabel
+        : "默认浏览器";
+
+    if (hasLegacyBrowserProfiles || hasLegacyBrowserAccounts) {
+      mutated = true;
+      for (const pid of Object.keys(this.state.profiles)) {
+        if (isLegacySyntheticBrowserSlot(pid)) {
+          delete this.state.profiles[pid];
+        }
+      }
+      this.state.profiles["profile-default"] = {
+        profileId: "profile-default",
+        profileLabel: defaultLabel,
+        isDefault: true,
+        ...(existingDefault?.userDataDir ? { userDataDir: existingDefault.userDataDir } : {}),
+        createdAt: existingDefault?.createdAt ?? now,
+        lastSeenAt: Math.max(existingDefault?.lastSeenAt ?? 0, now),
+      };
+
+      const dedupedBrowser = new Map<string, ConnectedAccountRecord>();
+      const preservedOther: ConnectedAccountRecord[] = [];
+      for (const raw of this.state.accounts) {
+        if (raw.source !== "browser_profile") {
+          preservedOther.push(raw);
+          continue;
+        }
+        const normalizedPid = isLegacySyntheticBrowserSlot(raw.profileId)
+          ? "profile-default"
+          : sanitizeProfileId(raw.profileId);
+        const normalizedId =
+          normalizedPid === "profile-default" ? `${raw.accountKey}:profile-default:${raw.providerAccountId}` : raw.id;
+        const normalizedLabel =
+          normalizedPid === "profile-default"
+            ? defaultLabel
+            : this.state.profiles[normalizedPid]?.profileLabel || raw.profileLabel;
+        const candidate: ConnectedAccountRecord = {
+          ...raw,
+          id: normalizedId,
+          profileId: normalizedPid,
+          profileLabel: normalizedLabel,
+        };
+        const slotKey = `${candidate.accountKey}::${candidate.profileId}`;
+        const prev = dedupedBrowser.get(slotKey);
+        if (!prev) {
+          dedupedBrowser.set(slotKey, candidate);
+        } else {
+          const prevRank = STATE_RANK[prev.state] ?? 9;
+          const nextRank = STATE_RANK[candidate.state] ?? 9;
+          if (nextRank < prevRank || (nextRank === prevRank && candidate.lastVerifiedAt > prev.lastVerifiedAt)) {
+            dedupedBrowser.set(slotKey, {
+              ...candidate,
+              isDefaultForPlatform: Boolean(candidate.isDefaultForPlatform || prev.isDefaultForPlatform),
+            });
+          } else if (candidate.isDefaultForPlatform && !prev.isDefaultForPlatform) {
+            dedupedBrowser.set(slotKey, { ...prev, isDefaultForPlatform: true });
+          }
+        }
+      }
+
+      const merged = [...dedupedBrowser.values(), ...preservedOther];
+      const byAccountKey = new Map<string, ConnectedAccountRecord[]>();
+      for (const rec of merged) {
+        const list = byAccountKey.get(rec.accountKey) ?? [];
+        list.push(rec);
+        byAccountKey.set(rec.accountKey, list);
+      }
+      for (const list of byAccountKey.values()) {
+        list.sort((a, b) => {
+          const rankDiff = (STATE_RANK[a.state] ?? 9) - (STATE_RANK[b.state] ?? 9);
+          if (rankDiff !== 0) return rankDiff;
+          return b.lastVerifiedAt - a.lastVerifiedAt;
+        });
+        const existingDefaults = list.filter((r) => r.isDefaultForPlatform);
+        if (existingDefaults.length !== 1 && list.length > 0) {
+          for (let i = 0; i < list.length; i += 1) {
+            list[i].isDefaultForPlatform = i === 0;
+          }
+        }
+      }
+      this.state.accounts = merged;
+    }
+
+    // Prune stale 0-account orphan slot-* profiles older than 30 minutes (e.g. abandoned test launches)
+    const activeProfileIds = new Set(
+      this.state.accounts.filter((a) => a.source === "browser_profile").map((a) => sanitizeProfileId(a.profileId)),
+    );
+    for (const [pid, meta] of Object.entries(this.state.profiles)) {
+      if (pid === "profile-default" || !pid.startsWith("slot-")) continue;
+      const lastTs = Math.max(meta.createdAt || 0, meta.lastSeenAt || 0);
+      if (!activeProfileIds.has(pid) && lastTs > 0 && now - lastTs > 30 * 60_000) {
+        delete this.state.profiles[pid];
+        mutated = true;
+      }
+    }
+
+    return mutated;
+  }
+
   async load(): Promise<void> {
     if (this.loaded) return;
     this.loaded = true;
@@ -340,6 +445,9 @@ export class ConnectedAccountsRegistry {
           profiles: parsed.profiles && typeof parsed.profiles === "object" ? parsed.profiles : {},
           accounts: parsed.accounts,
         };
+        if (this.normalizeLegacySyntheticSlots()) {
+          await this.save();
+        }
       }
     } catch {
       // Fresh registry
@@ -363,10 +471,24 @@ export class ConnectedAccountsRegistry {
     userAgent?: string;
   }): Promise<{ profileId: string; profileLabel: string; isDefault: boolean }> {
     await this.load();
-    const reqId = sanitizeProfileId(input.requestedProfileId || "profile-default");
+    const rawReqId = sanitizeProfileId(input.requestedProfileId || "profile-default");
+    const reqId = isLegacySyntheticBrowserSlot(rawReqId) ? "profile-default" : rawReqId;
     const tag = String(input.bridgeKeyTag || "").trim();
     const now = Date.now();
+    const existingDefault = this.state.profiles["profile-default"];
+    const defaultLabel =
+      existingDefault?.profileLabel && existingDefault.profileLabel !== "默认空间"
+        ? existingDefault.profileLabel
+        : input.requestedProfileLabel?.trim() && input.requestedProfileLabel.trim() !== "默认空间"
+          ? input.requestedProfileLabel.trim()
+          : "默认浏览器";
 
+    // Never allow headless/test automation browsers (HeadlessChrome / ego-lite) to claim or split profile slots.
+    if (isAutomationBrowserUserAgent(input.userAgent)) {
+      return { profileId: "profile-default", profileLabel: defaultLabel, isDefault: true };
+    }
+
+    // Explicit isolated multi-account profile (e.g. user-created slot-2) keeps its own durable slot.
     if (reqId !== "profile-default") {
       const existing = this.state.profiles[reqId];
       const label = input.requestedProfileLabel?.trim() || existing?.profileLabel || reqId;
@@ -377,54 +499,26 @@ export class ConnectedAccountsRegistry {
       return { profileId: reqId, profileLabel: label, isDefault: Boolean(existing?.isDefault) };
     }
 
-    // 1) Reuse durable slot already bound to this browser instance's bridge key tag
-    if (tag) {
-      for (const meta of Object.values(this.state.profiles)) {
-        if (meta.bridgeKeyTag === tag) {
-          return {
-            profileId: meta.profileId,
-            profileLabel: meta.profileLabel,
-            isDefault: Boolean(meta.isDefault),
-          };
-        }
-      }
-    }
-
-    // 2) First browser claims profile-default if unclaimed or legacy (no bridgeKeyTag yet)
-    const defaultMeta = this.state.profiles["profile-default"];
-    if (!defaultMeta || !defaultMeta.bridgeKeyTag) {
-      const label = input.requestedProfileLabel?.trim() || defaultMeta?.profileLabel || "默认空间";
-      this.state.profiles["profile-default"] = {
-        profileId: "profile-default",
-        profileLabel: label,
-        isDefault: true,
-        bridgeKeyTag: tag || undefined,
-        userDataDir: defaultMeta?.userDataDir,
-        createdAt: defaultMeta?.createdAt ?? now,
-        lastSeenAt: now,
-      };
-      await this.save();
-      return { profileId: "profile-default", profileLabel: label, isDefault: true };
-    }
-
-    // 3) Second+ concurrent browser (e.g., Chrome + ego lite) gets its own durable isolated slot
-    const slotId = sanitizeProfileId(`browser-${tag.slice(0, 8) || randomBytes(4).toString("hex")}`);
-    const existingSlot = this.state.profiles[slotId];
-    const nextNumber = Math.max(2, Object.keys(this.state.profiles).length + 1);
-    const ua = String(input.userAgent || "");
-    const inferredLabel = /ego/i.test(ua) ? "ego 浏览器空间" : `浏览器空间 ${nextNumber}`;
-    const label = existingSlot?.profileLabel || inferredLabel;
-    this.state.profiles[slotId] = {
-      profileId: slotId,
-      profileLabel: label,
-      isDefault: false,
-      bridgeKeyTag: tag || existingSlot?.bridgeKeyTag,
-      userDataDir: existingSlot?.userDataDir,
-      createdAt: existingSlot?.createdAt ?? now,
+    // Standard browsers (Google Chrome / Edge / Brave) ALWAYS resolve directly to unbound profile-default
+    // without ever splitting into synthetic browser-* spaces.
+    const changed =
+      !existingDefault ||
+      existingDefault.profileLabel !== defaultLabel ||
+      existingDefault.isDefault !== true ||
+      (tag && existingDefault.bridgeKeyTag !== tag);
+    this.state.profiles["profile-default"] = {
+      profileId: "profile-default",
+      profileLabel: defaultLabel,
+      isDefault: true,
+      bridgeKeyTag: tag || existingDefault?.bridgeKeyTag,
+      userDataDir: existingDefault?.userDataDir,
+      createdAt: existingDefault?.createdAt ?? now,
       lastSeenAt: now,
     };
-    await this.save();
-    return { profileId: slotId, profileLabel: label, isDefault: false };
+    if (changed) {
+      await this.save();
+    }
+    return { profileId: "profile-default", profileLabel: defaultLabel, isDefault: true };
   }
 
   async getOnlineConnectedPlatformKeys(
@@ -478,13 +572,16 @@ export class ConnectedAccountsRegistry {
     profileLabel?: string,
     isDefault = false,
     bridgeKeyTag?: string,
+    userAgent?: string,
   ): Promise<void> {
+    if (isAutomationBrowserUserAgent(userAgent)) return;
     await this.load();
-    const pid = sanitizeProfileId(profileId);
+    const rawPid = sanitizeProfileId(profileId);
+    const pid = isLegacySyntheticBrowserSlot(rawPid) ? "profile-default" : rawPid;
     const now = Date.now();
     const existing = this.state.profiles[pid];
     const resolvedLabel =
-      profileLabel?.trim() || existing?.profileLabel || (pid === "profile-default" ? "默认空间" : pid);
+      profileLabel?.trim() || existing?.profileLabel || (pid === "profile-default" ? "默认浏览器" : pid);
     const resolvedTag = bridgeKeyTag?.trim() || existing?.bridgeKeyTag;
     const changed =
       !existing ||
@@ -510,13 +607,16 @@ export class ConnectedAccountsRegistry {
     profileLabel?: string;
     probedAccounts: Record<string, ProbedAccountInput>;
     unconfirmedKeys?: string[];
+    userAgent?: string;
   }): Promise<void> {
+    if (isAutomationBrowserUserAgent(input.userAgent)) return;
     await this.load();
-    const pid = sanitizeProfileId(input.profileId);
+    const rawPid = sanitizeProfileId(input.profileId);
+    const pid = isLegacySyntheticBrowserSlot(rawPid) ? "profile-default" : rawPid;
     const now = Date.now();
     const existingProfile = this.state.profiles[pid];
     const profileLabel =
-      input.profileLabel?.trim() || existingProfile?.profileLabel || (pid === "profile-default" ? "默认空间" : pid);
+      input.profileLabel?.trim() || existingProfile?.profileLabel || (pid === "profile-default" ? "默认浏览器" : pid);
 
     this.state.profiles[pid] = {
       profileId: pid,
@@ -574,6 +674,8 @@ export class ConnectedAccountsRegistry {
         profileLabel,
         state: "connected",
         isDefaultForPlatform: prev?.isDefaultForPlatform ?? !hasDefaultForKey,
+        ...(prev?.groupId ? { groupId: prev.groupId } : {}),
+        ...(prev?.groupName ? { groupName: prev.groupName } : {}),
         lastVerifiedAt: now,
       };
       if (idx >= 0) {
@@ -616,7 +718,8 @@ export class ConnectedAccountsRegistry {
   async markAccountNeedsReauth(input: { platform: string; accountId?: string; profileId?: string }): Promise<void> {
     await this.load();
     const key = normalizeAccountKey(input.platform);
-    const pid = input.profileId ? sanitizeProfileId(input.profileId) : undefined;
+    const rawPid = input.profileId ? sanitizeProfileId(input.profileId) : undefined;
+    const pid = rawPid && isLegacySyntheticBrowserSlot(rawPid) ? "profile-default" : rawPid;
     let mutated = false;
     for (const account of this.state.accounts) {
       if (account.source !== "browser_profile") continue;
@@ -686,6 +789,69 @@ export class ConnectedAccountsRegistry {
   async findAccountById(accountId: string): Promise<ConnectedAccountRecord | undefined> {
     await this.load();
     return this.state.accounts.find((a) => a.id === accountId);
+  }
+
+  async assignAccountGroup(input: {
+    accountId: string;
+    groupId: string | null;
+    groupName?: string;
+  }): Promise<{ updated: boolean; account?: ConnectedAccountRecord; groups: AccountGroupSummary[] }> {
+    await this.load();
+    const target = this.state.accounts.find((a) => a.id === input.accountId);
+    if (!target) {
+      return { updated: false, groups: await this.listAccountGroups() };
+    }
+    const rawGroupId = typeof input.groupId === "string" ? input.groupId.trim() : "";
+    if (!rawGroupId) {
+      target.groupId = undefined;
+      target.groupName = undefined;
+    } else {
+      const cleanId = rawGroupId
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "-")
+        .replace(/-+/g, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 48);
+      if (!cleanId) {
+        return { updated: false, groups: await this.listAccountGroups() };
+      }
+      const existingNamed = this.state.accounts.find((a) => a.groupId === cleanId && a.groupName)?.groupName;
+      target.groupId = cleanId;
+      target.groupName = input.groupName?.trim().slice(0, 64) || existingNamed || cleanId;
+    }
+    await this.save();
+    return { updated: true, account: target, groups: await this.listAccountGroups() };
+  }
+
+  async listAccountGroups(): Promise<AccountGroupSummary[]> {
+    await this.load();
+    return this.summarizeGroups(this.state.accounts);
+  }
+
+  private summarizeGroups(records: readonly ConnectedAccountRecord[]): AccountGroupSummary[] {
+    const map = new Map<string, { id: string; name: string; accountCount: number; platforms: Set<string> }>();
+    for (const rec of records) {
+      const gid = rec.groupId?.trim();
+      if (!gid) continue;
+      const entry = map.get(gid) ?? {
+        id: gid,
+        name: rec.groupName?.trim() || gid,
+        accountCount: 0,
+        platforms: new Set<string>(),
+      };
+      if (rec.groupName?.trim()) entry.name = rec.groupName.trim();
+      entry.accountCount += 1;
+      entry.platforms.add(rec.accountKey);
+      map.set(gid, entry);
+    }
+    return [...map.values()]
+      .map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        accountCount: entry.accountCount,
+        platforms: [...entry.platforms].sort(),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   }
 
   async getProfileUserDataDir(profileId: string): Promise<string | undefined> {
@@ -802,6 +968,7 @@ export class ConnectedAccountsRegistry {
   async buildSnapshot(input: {
     activeSessions: Array<{ profileId: string; profileLabel: string; extensionId: string; lastContact: number }>;
     wechatAccounts?: WeChatMpAccountSummary[];
+    groupId?: string;
     perAccountStats?: Record<
       string,
       { publishedCount: number; queuedCount: number; pausedCount: number; lastPublishedAt: string | null }
@@ -911,9 +1078,17 @@ export class ConnectedAccountsRegistry {
       return b.lastVerifiedAt - a.lastVerifiedAt;
     });
 
+    const allGroups = this.summarizeGroups(mergedRecords);
+    const filterGroup = input.groupId?.trim().toLowerCase();
+    const visibleRecords = filterGroup
+      ? mergedRecords.filter(
+          (rec) => rec.groupId?.toLowerCase() === filterGroup || rec.groupName?.trim().toLowerCase() === filterGroup,
+        )
+      : mergedRecords;
+
     // Group by platform
     const byKey = new Map<string, ConnectedAccountRecord[]>();
-    for (const rec of mergedRecords) {
+    for (const rec of visibleRecords) {
       const list = byKey.get(rec.accountKey) ?? [];
       list.push(rec);
       byKey.set(rec.accountKey, list);
@@ -965,8 +1140,9 @@ export class ConnectedAccountsRegistry {
       revision: this.state.revision,
       updatedAt: this.state.updatedAt || Date.now(),
       profiles: [...profilesMap.values()].sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))),
-      records: mergedRecords,
+      records: visibleRecords,
       connectedPlatforms,
+      groups: allGroups,
       accounts: legacyAccounts,
     };
   }

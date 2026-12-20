@@ -78,6 +78,14 @@ export async function VideoKuaishou(data: SyncData) {
     return !hasFile && !hasCreatorNav && /立即登录|扫码登录|登录快手/.test(document.body?.innerText || "");
   }
 
+  function isElementVisible(el: Element | null): el is HTMLElement {
+    if (!(el instanceof HTMLElement)) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
   async function readMediaFile(media: FileData, fallbackName: string, fallbackType: string): Promise<File | null> {
     const reader = (
       window as unknown as {
@@ -115,14 +123,14 @@ export async function VideoKuaishou(data: SyncData) {
         '.ant-modal button, .ant-modal span, .ant-modal div, [role="dialog"] button, [role="dialog"] span, [role="dialog"] div, [class*="joyride"] button, [class*="joyride"] span, [class*="joyride"] div',
       ),
     ).find((el) => {
-      if (el.children.length > 0 || el.offsetParent === null) return false;
+      if (el.children.length > 0 || !isElementVisible(el)) return false;
       const txt = el.textContent?.trim() || "";
       return txt === "放弃" || txt === "暂不恢复" || txt === "跳过" || txt === "我知道了";
     });
     const dismissDraftBtn =
       modalTarget ||
       Array.from(document.querySelectorAll<HTMLElement>("button, span")).find((el) => {
-        if (el.children.length > 0 || el.offsetParent === null) return false;
+        if (el.children.length > 0 || !isElementVisible(el)) return false;
         const txt = el.textContent?.trim() || "";
         return txt === "放弃" || txt === "暂不恢复" || txt === "跳过" || txt === "我知道了";
       });
@@ -134,7 +142,7 @@ export async function VideoKuaishou(data: SyncData) {
 
   function findPublishButton(): HTMLElement | null {
     const isVisible = (el: HTMLElement) => {
-      if (el.offsetParent === null) return false;
+      if (!isElementVisible(el)) return false;
       const rect = el.getBoundingClientRect();
       return rect.width >= 32 && rect.height >= 24;
     };
@@ -149,18 +157,22 @@ export async function VideoKuaishou(data: SyncData) {
       document.querySelectorAll<HTMLElement>(
         'button.ant-btn-primary, button[class*="primary"], div[class*="button-primary"], div[class*="btn-primary"]',
       ),
-    ).filter((el) => isVisible(el) && isEnabled(el) && labelRe.test((el.textContent || "").trim()));
+    ).filter((el) => isVisible(el) && isEnabled(el) && labelRe.test((el.textContent || "").replace(/\s+/g, "")));
     if (primaryBtns.length > 0) return primaryBtns[primaryBtns.length - 1];
 
     const regularBtns = Array.from(document.querySelectorAll<HTMLElement>('button, [role="button"]')).filter(
-      (el) => isVisible(el) && isEnabled(el) && labelRe.test((el.textContent || "").trim()),
+      (el) => isVisible(el) && isEnabled(el) && labelRe.test((el.textContent || "").replace(/\s+/g, "")),
     );
     if (regularBtns.length > 0) return regularBtns[regularBtns.length - 1];
 
     const divBtns = Array.from(
       document.querySelectorAll<HTMLElement>('div[class*="btn"], div[class*="button"]'),
     ).filter(
-      (el) => isVisible(el) && isEnabled(el) && el.children.length <= 2 && labelRe.test((el.textContent || "").trim()),
+      (el) =>
+        isVisible(el) &&
+        isEnabled(el) &&
+        el.children.length <= 2 &&
+        labelRe.test((el.textContent || "").replace(/\s+/g, "")),
     );
     return divBtns.length > 0 ? divBtns[divBtns.length - 1] : null;
   }
@@ -296,8 +308,7 @@ export async function VideoKuaishou(data: SyncData) {
         document.querySelectorAll('[class*="progress"], .ant-progress-text, [role="progressbar"]'),
       ).filter(
         (n): n is HTMLElement =>
-          n instanceof HTMLElement &&
-          n.offsetParent !== null &&
+          isElementVisible(n) &&
           !/loading-progress|_flow_/i.test(n.getAttribute("class") || "") &&
           !/检测中|流量提升/.test(n.textContent || "") &&
           !n.querySelector('input, textarea, [contenteditable="true"], [contenteditable="plaintext-only"]') &&
@@ -307,7 +318,7 @@ export async function VideoKuaishou(data: SyncData) {
       const uiLeafText = Array.from(document.querySelectorAll<HTMLElement>("span, div, button"))
         .filter(
           (el) =>
-            el.offsetParent !== null &&
+            isElementVisible(el) &&
             el.children.length === 0 &&
             !el.closest('[contenteditable="true"], [contenteditable="plaintext-only"], textarea, input'),
         )

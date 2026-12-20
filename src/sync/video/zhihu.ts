@@ -55,6 +55,14 @@ export async function VideoZhihu(data: SyncData) {
     return /\/signin|\/login/i.test(location.href) || /扫码登录|验证码登录/.test(document.body?.innerText || "");
   }
 
+  function isElementVisible(el: Element | null): el is HTMLElement {
+    if (!(el instanceof HTMLElement)) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
   async function readMediaFile(media: FileData, fallbackName: string, fallbackType: string): Promise<File | null> {
     const reader = (
       window as unknown as {
@@ -271,8 +279,7 @@ export async function VideoZhihu(data: SyncData) {
       )
         .filter(
           (n): n is HTMLElement =>
-            n instanceof HTMLElement &&
-            n.offsetParent !== null &&
+            isElementVisible(n) &&
             !n.querySelector('input, textarea, [contenteditable="true"]') &&
             (n.textContent || "").trim().length <= 40,
         )
@@ -281,7 +288,7 @@ export async function VideoZhihu(data: SyncData) {
       const uiLeafText = Array.from(document.querySelectorAll<HTMLElement>("span, div, button"))
         .filter(
           (el) =>
-            el.offsetParent !== null &&
+            isElementVisible(el) &&
             el.children.length === 0 &&
             !el.closest('[contenteditable="true"], textarea, input'),
         )
@@ -289,12 +296,13 @@ export async function VideoZhihu(data: SyncData) {
         .join(" ");
       const pctMatch = progressText.match(/(\d{1,3})%/);
       const pct = pctMatch ? Number.parseInt(pctMatch[1], 10) : -1;
-      const stillUploading = /(?:上传中|正在上传)(?:\s*\d{1,3}%)?/.test(uiLeafText) || (pct >= 0 && pct < 100);
+      const stillUploading = /(?:上传中|正在上传)(?:\s*\d{1,3}%)?/.test(uiLeafText) || (pct > 0 && pct < 100);
       const actionBtnReady = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).some(
         (b) =>
-          b.offsetParent !== null &&
-          /^(发布|发布视频|保存草稿|存草稿)$/.test(b.textContent?.trim() || "") &&
-          !b.disabled,
+          isElementVisible(b) &&
+          /^(?:发布|发布视频|确认发布|保存草稿|存草稿)$/.test((b.textContent || "").replace(/\s+/g, "")) &&
+          !b.disabled &&
+          b.getAttribute("aria-disabled") !== "true",
       );
       const hasDone = actionBtnReady || /100%|上传完成|上传成功|重新上传|更换视频|删除/.test(uiLeafText);
       if (hasDone && !stillUploading) return true;
@@ -388,17 +396,17 @@ export async function VideoZhihu(data: SyncData) {
     await sleep(2000);
     const buttonMatches = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter(
       (btn) =>
-        btn.offsetParent !== null &&
+        isElementVisible(btn) &&
         !btn.disabled &&
         btn.getAttribute("aria-disabled") !== "true" &&
-        /^(发布|发布视频|确认发布)$/.test((btn.textContent || "").trim()),
+        /^(?:发布|发布视频|确认发布)$/.test((btn.textContent || "").replace(/\s+/g, "")),
     );
     const publishButton: HTMLElement | null =
       buttonMatches[buttonMatches.length - 1] ??
       Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find(
         (el) =>
-          el.offsetParent !== null &&
-          /^(发布|发布视频|确认发布)$/.test((el.textContent || "").trim()) &&
+          isElementVisible(el) &&
+          /^(?:发布|发布视频|确认发布)$/.test((el.textContent || "").replace(/\s+/g, "")) &&
           el.getAttribute("aria-disabled") !== "true",
       ) ??
       null;

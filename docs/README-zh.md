@@ -37,7 +37,7 @@ pnpm agent:build      # 构建本地 Agent 与 24/7 调度器
 pnpm build            # 产物：build/chrome-mv3-prod
 ```
 
-在 Chrome / Edge / `ego lite` 打开 `chrome://extensions` → 开启「开发者模式」→「加载已解压的扩展程序」→ 选择 `build/chrome-mv3-prod`。
+在 Chrome / Edge 打开 `chrome://extensions` → 开启「开发者模式」→「加载已解压的扩展程序」→ 选择 `build/chrome-mv3-prod`。
 
 ## 上游与许可
 

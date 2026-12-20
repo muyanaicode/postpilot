@@ -5,7 +5,7 @@
  * Runs in an isolated temp POSTPILOT_HOME so live ~/.postpilot state is never touched.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -155,66 +155,115 @@ try {
   assert.equal(afterDel.accounts?.length, 1);
   assert.equal(afterDel.accounts?.[0]?.label, "派宝出海订阅号");
 
-  // 6) Concurrent multi-browser session isolation (Chrome + ego lite) & platform-aware smart routing
-  const slotA = await registry.resolveBrowserProfileSlot({
+  // 6) Standard Chrome stays unbound on profile-default (0 browser-* created), automation UAs cannot pollute registry,
+  //    and legacy synthetic browser-* slots self-heal cleanly into profile-default on load()
+  const slotChrome1 = await registry.resolveBrowserProfileSlot({
     requestedProfileId: "profile-default",
-    requestedProfileLabel: "默认空间",
+    requestedProfileLabel: "默认浏览器",
     bridgeKeyTag: "aaaa1111bbbb",
-    userAgent: "Mozilla/5.0 Chrome/131.0",
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/147.0.0.0 Safari/537.36",
   });
-  const slotB = await registry.resolveBrowserProfileSlot({
+  const slotChrome2 = await registry.resolveBrowserProfileSlot({
+    requestedProfileId: "profile-default",
+    requestedProfileLabel: "默认浏览器",
+    bridgeKeyTag: "ffff9999eeee",
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/147.0.0.0 Safari/537.36",
+  });
+  const slotEgo = await registry.resolveBrowserProfileSlot({
     requestedProfileId: "profile-default",
     requestedProfileLabel: "默认空间",
     bridgeKeyTag: "cccc2222dddd",
     userAgent: "Mozilla/5.0 ego-lite/2.3",
   });
-  const slotBAgain = await registry.resolveBrowserProfileSlot({
+  const slotHeadless = await registry.resolveBrowserProfileSlot({
     requestedProfileId: "profile-default",
-    bridgeKeyTag: "cccc2222dddd",
+    bridgeKeyTag: "dddd3333eeee",
+    userAgent: "Mozilla/5.0 HeadlessChrome/136.0.0.0 Safari/537.36",
   });
-  assert.equal(slotA.profileId, "profile-default", "first browser claims profile-default");
-  assert.notEqual(slotB.profileId, "profile-default", "second concurrent browser must get isolated slot");
-  assert.equal(slotBAgain.profileId, slotB.profileId, "browser slot binding must remain durable across reconnects");
+  assert.equal(slotChrome1.profileId, "profile-default", "Chrome must resolve to unbound profile-default");
+  assert.equal(slotChrome2.profileId, "profile-default", "Chrome reconnect with new key must NOT mint browser-* slot");
+  assert.equal(slotEgo.profileId, "profile-default", "automation UA must NOT mint browser-* slot");
+  assert.equal(slotHeadless.profileId, "profile-default", "HeadlessChrome UA must NOT mint browser-* slot");
 
-  // Simulate pre-isolation legacy weibo record on profile-default, then ego lite (slotB) proves live session
+  // Automation UA account probes must be ignored and never pollute connected-accounts.json
   await registry.syncProfileProbedAccounts({
-    profileId: slotA.profileId,
+    profileId: "profile-default",
     probedAccounts: {
-      weibo: { accountId: "1861876495", username: "沐言AI出海" },
+      weibo: { accountId: "fake_ego_999", username: "EgoTestUser" },
     },
+    userAgent: "Mozilla/5.0 ego-lite/2.3",
   });
   await registry.syncProfileProbedAccounts({
-    profileId: slotB.profileId,
-    profileLabel: slotB.profileLabel,
+    profileId: "profile-default",
     probedAccounts: {
-      weibo: { accountId: "1861876495", username: "沐言AI出海", profileUrl: "https://weibo.com/u/1861876495" },
       instagram: { accountId: "agile_clark_fan", username: "agile_clark_fan" },
     },
+    userAgent: "Mozilla/5.0 Chrome/147.0.0.0 Safari/537.36",
   });
-  await registry.syncProfileProbedAccounts({
-    profileId: slotA.profileId,
-    probedAccounts: {},
-    unconfirmedKeys: ["weibo", "instagram"],
-  });
-  const preferredWeibo = await registry.resolvePreferredProfileForPlatform("VIDEO_WEIBO", [
-    slotA.profileId,
-    slotB.profileId,
-  ]);
-  const preferredIg = await registry.resolvePreferredProfileForPlatform("DYNAMIC_INSTAGRAM", [
-    slotA.profileId,
-    slotB.profileId,
-  ]);
-  assert.equal(preferredWeibo, slotB.profileId, "Weibo must auto-route to browser holding live connected session");
-  assert.equal(preferredIg, slotB.profileId, "Instagram must auto-route to browser holding live connected session");
-  const snapIsolated = await registry.buildSnapshot({
+  const snapUnbound = await registry.buildSnapshot({
     activeSessions: [
-      { profileId: slotA.profileId, profileLabel: slotA.profileLabel, extensionId: "ext1", lastContact: Date.now() },
-      { profileId: slotB.profileId, profileLabel: slotB.profileLabel, extensionId: "ext1", lastContact: Date.now() },
+      { profileId: "profile-default", profileLabel: "默认浏览器", extensionId: "ext1", lastContact: Date.now() },
     ],
   });
-  const weiboRecords = snapIsolated.records.filter((r) => r.accountKey === "weibo");
-  assert.equal(weiboRecords.length, 1, "self-healing cleanup must prune migrated duplicate needs_reauth ghost");
-  assert.equal(weiboRecords[0]?.state, "connected");
+  assert.equal(
+    snapUnbound.profiles.some((p) => p.profileId.startsWith("browser-")),
+    false,
+    "must never create synthetic browser-* profile slots",
+  );
+  assert.equal(
+    snapUnbound.records.some((r) => r.providerAccountId === "fake_ego_999"),
+    false,
+    "automation UA probe must not persist accounts into registry",
+  );
+  assert.equal(
+    snapUnbound.records.some((r) => r.accountKey === "instagram" && r.profileId === "profile-default"),
+    true,
+    "Chrome account probe must bind cleanly to profile-default",
+  );
+
+  // Self-healing test: legacy connected-accounts.json with browser-* slots collapses into profile-default on load()
+  const legacyHome = mkdtempSync(join(tmpdir(), "postpilot-legacy-heal-"));
+  try {
+    const prevHome = process.env.POSTPILOT_HOME;
+    process.env.POSTPILOT_HOME = legacyHome;
+    writeFileSync(
+      join(legacyHome, "connected-accounts.json"),
+      JSON.stringify({
+        schema: "postpilot.connected-accounts/v1",
+        revision: 12,
+        updatedAt: Date.now() - 60_000,
+        profiles: {
+          "profile-default": { profileId: "profile-default", profileLabel: "默认空间", isDefault: true, bridgeKeyTag: "oldtag", createdAt: 1000, lastSeenAt: 1000 },
+          "browser-2bdfd321": { profileId: "browser-2bdfd321", profileLabel: "浏览器空间 5", isDefault: false, createdAt: 1000, lastSeenAt: 2000 },
+          "browser-e576621e": { profileId: "browser-e576621e", profileLabel: "浏览器空间 6", isDefault: false, createdAt: 1000, lastSeenAt: 3000 },
+          "slot-9-dead": { profileId: "slot-9-dead", profileLabel: "账号空间 9", isDefault: false, createdAt: 1000, lastSeenAt: 1000 },
+        },
+        accounts: [
+          { id: "x:browser-2bdfd321:fanmuyan", accountKey: "x", providerAccountId: "fanmuyan", username: "沐言AI", source: "browser_profile", profileId: "browser-2bdfd321", profileLabel: "浏览器空间 5", state: "connected", isDefaultForPlatform: true, lastVerifiedAt: 2000 },
+          { id: "bilibili:browser-2bdfd321:205179521", accountKey: "bilibili", providerAccountId: "205179521", username: "旧B站", source: "browser_profile", profileId: "browser-2bdfd321", profileLabel: "浏览器空间 5", state: "connected", isDefaultForPlatform: true, lastVerifiedAt: 2000 },
+          { id: "bilibili:browser-e576621e:205179521", accountKey: "bilibili", providerAccountId: "205179521", username: "新B站Chrome", source: "browser_profile", profileId: "browser-e576621e", profileLabel: "浏览器空间 6", state: "connected", isDefaultForPlatform: false, lastVerifiedAt: 5000 },
+        ],
+      }),
+    );
+    const healedRegistry = new ConnectedAccountsRegistry();
+    const healedSnap = await healedRegistry.buildSnapshot({
+      activeSessions: [
+        { profileId: "profile-default", profileLabel: "默认浏览器", extensionId: "ext1", lastContact: Date.now() },
+      ],
+    });
+    assert.deepEqual(
+      healedSnap.profiles.map((p) => p.profileId),
+      ["profile-default"],
+      "legacy browser-* and stale 0-account slot-* profiles must self-heal to profile-default only",
+    );
+    assert.equal(healedSnap.records.filter((r) => r.accountKey === "bilibili").length, 1, "duplicate bilibili across browser-* must dedupe");
+    assert.equal(healedSnap.records.find((r) => r.accountKey === "bilibili")?.username, "新B站Chrome", "newest verification must win dedupe");
+    assert.equal(healedSnap.records.find((r) => r.accountKey === "bilibili")?.isDefaultForPlatform, true, "winner must inherit default flag");
+    assert.equal(healedSnap.records.find((r) => r.accountKey === "x")?.id, "x:profile-default:fanmuyan", "X record must migrate to profile-default");
+    process.env.POSTPILOT_HOME = prevHome;
+  } finally {
+    rmSync(legacyHome, { recursive: true, force: true });
+  }
 
   // 7) Explicit Update CRUD: setDefaultAccount + renameProfile propagate across profiles & accounts
   const setDefOk = await registry.setDefaultAccount("bilibili:slot-2:20002");

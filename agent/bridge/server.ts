@@ -12,6 +12,14 @@ import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { sanitizeWeixinChannelShortTitle } from "../core/adapt.js";
+import {
+  checkEvergreenEligibility,
+  getPlatformIntegrationSettings,
+  listEvergreenHistory,
+  listPlatformIntegrationSettings,
+  recordEvergreenDispatch,
+  triggerPlatformIntegrationTool,
+} from "../core/platform-settings.js";
 import { listPlatformRateLimits } from "../core/rate-limits.js";
 import { type BiliupPublishInput, executeBiliupPublish } from "../engines/biliup.js";
 import { type CdpStepAction, executeCdpActions } from "../engines/cdp.js";
@@ -36,6 +44,8 @@ import { type SignedDomRecipeEnvelope, verifyRecipeEnvelopeNode } from "../recip
 import {
   ConnectedAccountsRegistry,
   type ProbedAccountInput,
+  isAutomationBrowserUserAgent,
+  isLegacySyntheticBrowserSlot,
   normalizeAccountKey,
   sanitizeProfileId,
 } from "./accounts-registry.js";
@@ -77,6 +87,7 @@ type ExtensionSession = {
   extensionId: string;
   profileId: string;
   profileLabel: string;
+  userAgent?: string;
   version: string;
   engineCapabilities: string[];
   lastContact: number;
@@ -146,23 +157,26 @@ function bridgeKeyTag(key: string): string {
 }
 
 async function ensureProfileSessionOnline(profileId?: string, platform?: string): Promise<ExtensionSession | null> {
-  const pid = profileId ? sanitizeProfileId(profileId) : undefined;
+  const rawPid = profileId ? sanitizeProfileId(profileId) : undefined;
+  const pid = rawPid && isLegacySyntheticBrowserSlot(rawPid) ? "profile-default" : rawPid;
   const pick = async (): Promise<ExtensionSession | null> => {
     const live = activeSessions().filter((s) => s.engineCapabilities.includes("media-chunk-v1"));
-    if (pid) {
-      return live.find((s) => s.profileId === pid) ?? null;
+    const realLive = live.filter((s) => !isAutomationBrowserUserAgent(s.userAgent));
+    const pool = realLive.length > 0 ? realLive : live;
+    if (pid && pid !== "profile-default") {
+      return pool.find((s) => s.profileId === pid) ?? live.find((s) => s.profileId === pid) ?? null;
     }
-    if (platform && live.length > 1) {
+    if (platform && pool.length > 1) {
       const preferred = await accountsRegistry.resolvePreferredProfileForPlatform(
         platform,
-        live.map((s) => s.profileId),
+        pool.map((s) => s.profileId),
       );
       if (preferred) {
-        const matched = live.find((s) => s.profileId === preferred);
+        const matched = pool.find((s) => s.profileId === preferred);
         if (matched) return matched;
       }
     }
-    return live.find((s) => s.profileId === "profile-default") ?? live[0] ?? null;
+    return pool.find((s) => s.profileId === "profile-default") ?? pool[0] ?? null;
   };
   const immediate = await pick();
   if (immediate || !pid || pid === "profile-default") return immediate;
@@ -193,9 +207,11 @@ export function isSelfProfileForwardLoop(
   targetProfileId: string,
   alreadyForwarded?: boolean,
 ): boolean {
-  const caller = callerProfileId.trim() ? sanitizeProfileId(callerProfileId) : "";
-  const target = targetProfileId.trim() ? sanitizeProfileId(targetProfileId) : "";
-  if (!target) return true;
+  const rawCaller = callerProfileId.trim() ? sanitizeProfileId(callerProfileId) : "";
+  const rawTarget = targetProfileId.trim() ? sanitizeProfileId(targetProfileId) : "";
+  const caller = rawCaller && isLegacySyntheticBrowserSlot(rawCaller) ? "profile-default" : rawCaller;
+  const target = rawTarget && isLegacySyntheticBrowserSlot(rawTarget) ? "profile-default" : rawTarget;
+  if (!target || target === "profile-default") return true;
   if (caller && caller === target) return true;
   return alreadyForwarded === true;
 }
@@ -309,10 +325,10 @@ async function dispatchScheduledJobToExtension(input: {
   };
 }
 
-async function buildMergedAccountsResult() {
+async function buildMergedAccountsResult(groupId?: string) {
   const [wechatSummary, live] = await Promise.all([
     getLocalWeChatMpConfigSummary().catch(() => ({ configured: false, accounts: [] })),
-    Promise.resolve(activeSessions()),
+    Promise.resolve(activeSessions().filter((s) => !isAutomationBrowserUserAgent(s.userAgent))),
   ]);
   const summary = autonomousScheduler.getSummary();
   const perPlatformStats: Record<string, { publishedCount: number; queuedCount: number; pausedCount: number }> = {};
@@ -332,6 +348,7 @@ async function buildMergedAccountsResult() {
       lastContact: s.lastContact,
     })),
     wechatAccounts: wechatSummary.accounts ?? [],
+    ...(groupId ? { groupId } : {}),
     perAccountStats: summary.byAccount,
     perPlatformStats,
   });
@@ -341,13 +358,13 @@ async function runSmartQueueHeal(input?: {
   intervalMinutes?: number;
   restagedMedia?: Record<string, Record<string, unknown>>;
 }) {
-  const live = activeSessions();
+  const live = activeSessions().filter((s) => !isAutomationBrowserUserAgent(s.userAgent));
   await Promise.allSettled(
     live.map(async (session) => {
       const resAccounts = (await callExtension(
         "accounts",
         undefined,
-        25_000,
+        35_000,
         session.extensionId,
         session.profileId,
       ).catch(() => null)) as Record<string, ProbedAccountInput> | null;
@@ -356,6 +373,7 @@ async function runSmartQueueHeal(input?: {
           profileId: session.profileId,
           profileLabel: session.profileLabel,
           probedAccounts: resAccounts,
+          userAgent: session.userAgent,
         });
       }
     }),
@@ -727,13 +745,19 @@ function activeSessions(): ExtensionSession[] {
   const now = Date.now();
   return Array.from(sessions.values())
     .filter((s) => now - s.lastContact < HEARTBEAT_TTL_MS)
-    .sort((a, b) => compareSemver(b.version, a.version) || b.lastContact - a.lastContact);
+    .sort(
+      (a, b) =>
+        Number(isAutomationBrowserUserAgent(a.userAgent)) - Number(isAutomationBrowserUserAgent(b.userAgent)) ||
+        compareSemver(b.version, a.version) ||
+        b.lastContact - a.lastContact,
+    );
 }
 
 function selectSession(targetExtensionId?: string, targetProfileId?: string): ExtensionSession | null {
   const live = activeSessions();
-  const pid = targetProfileId ? sanitizeProfileId(targetProfileId) : undefined;
-  if (pid) {
+  const rawPid = targetProfileId ? sanitizeProfileId(targetProfileId) : undefined;
+  const pid = rawPid && isLegacySyntheticBrowserSlot(rawPid) ? "profile-default" : rawPid;
+  if (pid && pid !== "profile-default") {
     const exact = live.find((s) => s.profileId === pid && (!targetExtensionId || s.extensionId === targetExtensionId));
     if (exact) return exact;
     return null;
@@ -774,7 +798,7 @@ function headers(res: ServerResponse, req?: IncomingMessage, path?: string) {
     res.setHeader("Access-Control-Allow-Origin", "*");
   }
   res.setHeader("Access-Control-Allow-Headers", "authorization, content-type");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
   res.setHeader("Access-Control-Allow-Private-Network", "true");
   res.setHeader("Cache-Control", "no-store");
 }
@@ -821,7 +845,7 @@ async function loadConfig(): Promise<void> {
     // First run or invalid file: replace below.
   }
   if (!clientToken) clientToken = randomUUID() + randomUUID();
-  if (!envPort || envPort === DEFAULT_PORT) {
+  if (!envPort || envPort === DEFAULT_PORT || Boolean(process.env.POSTPILOT_HOME?.trim())) {
     await writeFile(
       CONFIG_PATH,
       JSON.stringify({ token: clientToken, port, createdAt: new Date().toISOString() }, null, 2),
@@ -1078,7 +1102,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     });
     const profileId = slot.profileId;
     const profileLabel = slot.profileLabel;
-    const sessionKey = `${extId}::${profileId}`;
+    const isAutomationUa = isAutomationBrowserUserAgent(userAgent);
+    const sessionKey = isAutomationUa ? `${extId}::automation::${keyTag}` : `${extId}::${profileId}`;
     const version = typeof body.version === "string" && body.version ? body.version : "0.3.0";
     const engineCapabilities = Array.isArray(body.engineCapabilities)
       ? body.engineCapabilities.filter((v): v is string => typeof v === "string")
@@ -1098,6 +1123,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (existing) {
       existing.key = body.key;
       existing.profileLabel = profileLabel;
+      existing.userAgent = userAgent;
       existing.version = version;
       existing.engineCapabilities = engineCapabilities;
       existing.lastContact = now;
@@ -1108,6 +1134,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         extensionId: extId,
         profileId,
         profileLabel,
+        userAgent,
         version,
         engineCapabilities,
         lastContact: now,
@@ -1115,7 +1142,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         queued: [],
       });
     }
-    void accountsRegistry.registerProfilePresence(profileId, profileLabel, slot.isDefault, keyTag);
+    void accountsRegistry.registerProfilePresence(profileId, profileLabel, slot.isDefault, keyTag, userAgent);
     if (shouldLog) {
       console.log(`[bridge] extension hello ${extId}[${profileId}]@${version}`);
     }
@@ -1381,6 +1408,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         profileLabel: session.profileLabel,
         probedAccounts,
         unconfirmedKeys,
+        userAgent: session.userAgent,
       });
     }
     json(res, 200, { ok: true, result: await buildMergedAccountsResult() });
@@ -1805,8 +1833,256 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     await autonomousScheduler.load();
     const status = url.searchParams.get("status") || undefined;
     const platform = url.searchParams.get("platform") || undefined;
-    const jobs = await autonomousScheduler.listJobs({ status, platform });
+    const groupId = url.searchParams.get("group") || url.searchParams.get("customer") || undefined;
+    const startDate = url.searchParams.get("startDate") || undefined;
+    const endDate = url.searchParams.get("endDate") || undefined;
+    const jobs = await autonomousScheduler.listJobs({ status, platform, groupId, startDate, endDate });
     json(res, 200, { ok: true, result: { summary: autonomousScheduler.getSummary(), jobs } });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/queue/find-slot") {
+    const platform = url.searchParams.get("platform") || url.searchParams.get("id") || "";
+    if (!platform.trim()) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "platform is required." } });
+      return;
+    }
+    const accountId = url.searchParams.get("accountId") || undefined;
+    const intervalRaw = Number(url.searchParams.get("intervalMinutes") || 60);
+    const result = await autonomousScheduler.findNextFreeSlot(
+      platform.trim(),
+      accountId,
+      Number.isFinite(intervalRaw) && intervalRaw >= 1 ? intervalRaw : 60,
+    );
+    json(res, 200, { ok: true, result });
+    return;
+  }
+
+  if ((req.method === "POST" || req.method === "PUT") && path === "/v1/queue/status-mode") {
+    const body = await readBody(req);
+    const jobId = typeof body.jobId === "string" ? body.jobId.trim() : "";
+    const nextStatus = body.status === "draft" || body.status === "schedule" ? body.status : null;
+    if (!jobId || !nextStatus) {
+      json(res, 400, {
+        ok: false,
+        error: { code: "INVALID_INPUT", message: 'jobId and status ("draft" | "schedule") are required.' },
+      });
+      return;
+    }
+    const result = await autonomousScheduler.setJobScheduleMode(jobId, nextStatus);
+    if (result.updated && nextStatus === "schedule") {
+      void autonomousScheduler.tick().catch(() => undefined);
+    }
+    json(res, result.updated ? 200 : 400, {
+      ok: result.updated,
+      result,
+      ...(result.error ? { error: { code: result.error, message: result.error } } : {}),
+    });
+    return;
+  }
+
+  if ((req.method === "PUT" || req.method === "POST") && path === "/v1/queue/settings") {
+    const body = await readBody(req);
+    const jobId = typeof body.jobId === "string" ? body.jobId.trim() : "";
+    const settings =
+      body.settings && typeof body.settings === "object" && !Array.isArray(body.settings)
+        ? (body.settings as Record<string, unknown>)
+        : null;
+    if (!jobId || !settings) {
+      json(res, 400, {
+        ok: false,
+        error: { code: "INVALID_INPUT", message: "jobId and settings object are required." },
+      });
+      return;
+    }
+    const result = await autonomousScheduler.patchJobSettings(jobId, settings);
+    json(res, result.updated ? 200 : 400, {
+      ok: result.updated,
+      result,
+      ...(result.error ? { error: { code: result.error, message: result.error } } : {}),
+    });
+    return;
+  }
+
+  if ((req.method === "POST" || req.method === "PUT") && path === "/v1/queue/attachments") {
+    const body = await readBody(req);
+    const jobId = typeof body.jobId === "string" ? body.jobId.trim() : "";
+    const mediaPaths = Array.isArray(body.mediaPaths) ? body.mediaPaths.map(String) : null;
+    if (!jobId || !mediaPaths) {
+      json(res, 400, {
+        ok: false,
+        error: { code: "INVALID_INPUT", message: "jobId and mediaPaths array are required." },
+      });
+      return;
+    }
+    const result = await autonomousScheduler.replaceJobAttachments(jobId, mediaPaths);
+    json(res, result.updated ? 200 : 400, {
+      ok: result.updated,
+      result,
+      ...(result.error ? { error: { code: result.error, message: result.error } } : {}),
+    });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/queue/missing") {
+    const jobId = url.searchParams.get("jobId") || undefined;
+    const items = await autonomousScheduler.listMissingReleaseJobs(jobId);
+    json(res, 200, { ok: true, result: { items, count: items.length } });
+    return;
+  }
+
+  if ((req.method === "POST" || req.method === "PUT") && path === "/v1/queue/connect-release") {
+    const body = await readBody(req);
+    const jobId = typeof body.jobId === "string" ? body.jobId.trim() : "";
+    const releaseId = typeof body.releaseId === "string" ? body.releaseId.trim() : "";
+    const postUrl = typeof body.url === "string" && body.url.trim() ? body.url.trim() : undefined;
+    if (!jobId || !releaseId) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "jobId and releaseId are required." } });
+      return;
+    }
+    const result = await autonomousScheduler.connectJobRelease(jobId, { releaseId, url: postUrl });
+    if (result.connected && result.rearmedComments > 0) {
+      void autonomousScheduler.tick().catch(() => undefined);
+    }
+    json(res, result.connected ? 200 : 400, {
+      ok: result.connected,
+      result,
+      ...(result.error ? { error: { code: result.error, message: result.error } } : {}),
+    });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/platform-settings") {
+    const rawId = url.searchParams.get("id") || url.searchParams.get("platform") || "";
+    if (!rawId.trim()) {
+      json(res, 200, { ok: true, result: { platforms: listPlatformIntegrationSettings() } });
+      return;
+    }
+    const acct = await accountsRegistry.findAccountById(rawId.trim());
+    const target = acct ? acct.accountKey : rawId.trim();
+    json(res, 200, {
+      ok: true,
+      result: {
+        ...getPlatformIntegrationSettings(target),
+        ...(acct ? { accountId: acct.id, accountName: acct.username, groupId: acct.groupId ?? null } : {}),
+      },
+    });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/platform-trigger") {
+    const body = await readBody(req);
+    const rawId =
+      (typeof body.id === "string" && body.id.trim()) ||
+      (typeof body.platform === "string" && body.platform.trim()) ||
+      "";
+    const method = typeof body.method === "string" ? body.method.trim() : "";
+    const data =
+      body.data && typeof body.data === "object" && !Array.isArray(body.data)
+        ? (body.data as Record<string, unknown>)
+        : {};
+    if (!rawId || !method) {
+      json(res, 400, {
+        ok: false,
+        error: { code: "INVALID_INPUT", message: "id (or platform) and method are required." },
+      });
+      return;
+    }
+    const acct = await accountsRegistry.findAccountById(rawId);
+    const result = await triggerPlatformIntegrationTool(acct ? acct.accountKey : rawId, method, data, {
+      findNextFreeSlot: (plat, acctId, iv) => autonomousScheduler.findNextFreeSlot(plat, acctId ?? acct?.id, iv),
+    });
+    json(res, 200, { ok: true, result });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/analytics/platform") {
+    const rawId = url.searchParams.get("id") || url.searchParams.get("platform") || "";
+    const days = Number(url.searchParams.get("days") || 7);
+    if (!rawId.trim()) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "id or platform is required." } });
+      return;
+    }
+    json(res, 200, { ok: true, result: await autonomousScheduler.getPlatformAnalytics(rawId.trim(), days) });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/analytics/post") {
+    const jobId = url.searchParams.get("id") || url.searchParams.get("jobId") || "";
+    const days = Number(url.searchParams.get("days") || 7);
+    if (!jobId.trim()) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "id (jobId) is required." } });
+      return;
+    }
+    json(res, 200, { ok: true, result: await autonomousScheduler.getPostAnalytics(jobId.trim(), days) });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/evergreen/check") {
+    const body = await readBody(req);
+    const contentKey = typeof body.contentKey === "string" ? body.contentKey.trim() : "";
+    const platform = typeof body.platform === "string" ? body.platform.trim() : "";
+    if (!contentKey || !platform) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "contentKey and platform are required." } });
+      return;
+    }
+    const result = await checkEvergreenEligibility({
+      contentKey,
+      platform,
+      minCooldownDays: typeof body.minCooldownDays === "number" ? body.minCooldownDays : 30,
+    });
+    json(res, 200, { ok: true, result });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/evergreen/record") {
+    const body = await readBody(req);
+    const contentKey = typeof body.contentKey === "string" ? body.contentKey.trim() : "";
+    const platform = typeof body.platform === "string" ? body.platform.trim() : "";
+    if (!contentKey || !platform) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "contentKey and platform are required." } });
+      return;
+    }
+    const result = await recordEvergreenDispatch({
+      contentKey,
+      platform,
+      jobId: typeof body.jobId === "string" ? body.jobId : undefined,
+      url: typeof body.url === "string" ? body.url : undefined,
+      title: typeof body.title === "string" ? body.title : undefined,
+    });
+    json(res, 200, { ok: true, result });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/evergreen/history") {
+    const platform = url.searchParams.get("platform") || undefined;
+    const contentKey = url.searchParams.get("contentKey") || undefined;
+    const entries = await listEvergreenHistory({ platform, contentKey });
+    json(res, 200, { ok: true, result: { entries, count: entries.length } });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/groups") {
+    const groups = await accountsRegistry.listAccountGroups();
+    json(res, 200, { ok: true, result: { groups } });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/accounts/group") {
+    const body = await readBody(req);
+    const accountId = typeof body.accountId === "string" ? body.accountId.trim() : "";
+    if (!accountId) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "accountId is required." } });
+      return;
+    }
+    const groupId = body.groupId === null ? null : typeof body.groupId === "string" ? body.groupId : null;
+    const groupName = typeof body.groupName === "string" ? body.groupName : undefined;
+    const resGroup = await accountsRegistry.assignAccountGroup({ accountId, groupId, groupName });
+    json(res, resGroup.updated ? 200 : 404, {
+      ok: resGroup.updated,
+      result: { ...resGroup, snapshot: await buildMergedAccountsResult() },
+      ...(resGroup.updated ? {} : { error: { code: "ACCOUNT_NOT_FOUND", message: "Account not found." } }),
+    });
     return;
   }
 
@@ -2180,14 +2456,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
   if (req.method === "GET" && path === "/v1/accounts") {
-    const live = activeSessions();
-    // Pull live accounts from every online browser profile session in parallel and merge into authoritative registry
+    const groupFilter = url.searchParams.get("group") || undefined;
+    const live = activeSessions().filter((s) => !isAutomationBrowserUserAgent(s.userAgent));
+    // Pull live accounts from every online non-automation browser session in parallel and merge into authoritative registry
     await Promise.allSettled(
       live.map(async (session) => {
         const resAccounts = (await callExtension(
           "accounts",
           undefined,
-          15_000,
+          35_000,
           session.extensionId,
           session.profileId,
         ).catch(() => null)) as Record<string, ProbedAccountInput> | null;
@@ -2196,11 +2473,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
             profileId: session.profileId,
             profileLabel: session.profileLabel,
             probedAccounts: resAccounts,
+            userAgent: session.userAgent,
           });
         }
       }),
     );
-    json(res, 200, { ok: true, result: await buildMergedAccountsResult() });
+    json(res, 200, { ok: true, result: await buildMergedAccountsResult(groupFilter) });
     return;
   }
   if (req.method === "POST" && path === "/v1/accounts/open-profile") {

@@ -5,7 +5,11 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
+  bridgeAccountGroups,
   bridgeAccounts,
+  bridgeAnalyticsPlatform,
+  bridgeAnalyticsPost,
+  bridgeAssignAccountGroup,
   bridgeCapabilities,
   bridgeDraft,
   bridgeDraftDelete,
@@ -14,19 +18,30 @@ import {
   bridgeDraftVersions,
   bridgeDrafts,
   bridgeEngineExecute,
+  bridgeEvergreenCheck,
+  bridgeEvergreenHistory,
+  bridgeEvergreenRecord,
   bridgeOfficialApiDeleteConfig,
   bridgeOfficialApiGetConfig,
   bridgeOfficialApiSaveConfig,
   bridgeOpenAccountProfile,
+  bridgePlatformSettings,
+  bridgePlatformTrigger,
   bridgePlatforms,
   bridgePostComment,
   bridgePublish,
   bridgeQueueCancel,
+  bridgeQueueConnectRelease,
   bridgeQueueEnqueue,
+  bridgeQueueFindSlot,
   bridgeQueueHeal,
+  bridgeQueueMissing,
+  bridgeQueuePatchSettings,
   bridgeQueuePurge,
   bridgeQueueRebalance,
+  bridgeQueueReplaceAttachments,
   bridgeQueueResume,
+  bridgeQueueSetMode,
   bridgeQueueStatus,
   bridgeQueueUpdate,
   bridgeRateLimits,
@@ -38,6 +53,14 @@ import {
   bridgeWeChatMpPublish,
 } from "../bridge/client.js";
 import { lint, ruleAdapt } from "../core/adapt.js";
+import {
+  checkEvergreenEligibility,
+  getPlatformIntegrationSettings,
+  listEvergreenHistory,
+  listPlatformIntegrationSettings,
+  recordEvergreenDispatch,
+  triggerPlatformIntegrationTool,
+} from "../core/platform-settings.js";
 import { getProfile, listPlatforms } from "../core/profiles.js";
 
 const server = new Server({ name: "postpilot", version: "1.0.0" }, { capabilities: { tools: {} } });
@@ -153,8 +176,14 @@ const TOOLS = [
   },
   {
     name: "postpilot_check_accounts",
-    description: "通过本机 bridge 读取所有已连接平台与各平台下的多个账号（含在线态、独立账号空间、主页与按号统计）。",
-    inputSchema: { type: "object" as const, properties: {} },
+    description:
+      "通过本机 bridge 读取所有已连接平台与各平台下的多个账号（含在线态、独立账号空间、品牌分组、主页与按号统计）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        group: { type: "string", description: "可选：按客户/品牌分组 ID 或名称过滤" },
+      },
+    },
   },
   {
     name: "postpilot_connect_account",
@@ -330,18 +359,39 @@ const TOOLS = [
         videoPath: { type: "string" },
         coverPath: { type: "string" },
         firstComment: { type: "string", description: "可选：发布成功后自动发送的第一条评论 CTA（可含外链）" },
+        comments: {
+          type: "array",
+          description: "可选：多条延迟评论/线程链 [{ content, mediaPaths?, delayMinutes? }]",
+          items: { type: "object", additionalProperties: true },
+        },
+        commentDelayMinutes: { type: "number", description: "可选：评论链默认间隔分钟数" },
+        settings: {
+          type: "object",
+          additionalProperties: true,
+          description: "可选：平台专属设置（严格校验，拒绝非法字段或媒体不兼容组合）",
+        },
+        groupId: { type: "string", description: "可选：归属客户/品牌分组 ID" },
+        scheduleMode: {
+          type: "string",
+          enum: ["schedule", "draft"],
+          default: "schedule",
+          description: "可选：入队为正式排期(schedule)或暂存草稿(draft)",
+        },
         variants: { type: "object", additionalProperties: true },
       },
     },
   },
   {
     name: "postpilot_queue_status",
-    description: "查看本机 24/7 自主排期队列状态、待发布数、限额等待中、需人工登录恢复项及详细任务清单。",
+    description: "查看本机 24/7 自主排期队列状态、待发布数、草稿数、限额等待中、需人工登录恢复项及详细任务清单。",
     inputSchema: {
       type: "object" as const,
       properties: {
         status: { type: "string" },
         platform: { type: "string" },
+        group: { type: "string", description: "可选：按客户/品牌分组过滤" },
+        startDate: { type: "string", description: "可选：ISO 起始时间" },
+        endDate: { type: "string", description: "可选：ISO 截止时间" },
       },
     },
   },
@@ -503,6 +553,121 @@ const TOOLS = [
         profileId: { type: "string" },
       },
       required: ["platform", "comment"],
+    },
+  },
+  {
+    name: "postpilot_platform_settings",
+    description:
+      "发现指定平台或账号的动态配置 Schema、字数与媒体硬规则、防坑指南及可调用本地发现工具（发布前先查再配，杜绝静默丢弃）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        id: {
+          type: "string",
+          description: "可选：平台 ID（如 VIDEO_TIKTOK / VIDEO_WEIXINCHANNEL）或已连接账号 ID；留空返回全平台 Schema",
+        },
+      },
+    },
+  },
+  {
+    name: "postpilot_platform_trigger",
+    description:
+      "触发平台发现工具（如 getRateLimits / getNextFreeSlot / getCategories / sanitizeShortTitle / checkEvergreen）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        id: { type: "string", description: "平台 ID 或已连接账号 ID" },
+        method: { type: "string", description: "工具方法名" },
+        data: { type: "object", additionalProperties: true, description: "可选：传给工具的 JSON 参数" },
+      },
+      required: ["id", "method"],
+    },
+  },
+  {
+    name: "postpilot_account_groups",
+    description: "管理多品牌/代运营客户分组（list 列出分组；assign 将账号绑定或解绑到指定分组）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        action: { type: "string", enum: ["list", "assign"], default: "list" },
+        accountId: { type: "string", description: "action=assign 时必填：账号 ID" },
+        groupId: { type: ["string", "null"], description: "分组 ID；传 null 或空串可移除分组" },
+        groupName: { type: "string", description: "可选：分组展示名称" },
+      },
+    },
+  },
+  {
+    name: "postpilot_queue_set_mode",
+    description: "在未发布任务上原子切换 draft（草稿暂存，暂停调度）与 schedule（正式排期入队），不丢失已暂存媒体。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        jobId: { type: "string", description: "队列任务 ID" },
+        status: { type: "string", enum: ["draft", "schedule"], description: "目标状态" },
+      },
+      required: ["jobId", "status"],
+    },
+  },
+  {
+    name: "postpilot_queue_patch_settings",
+    description:
+      "对未发布任务局部合并平台专属 settings（自动剥离 __type，显式拒绝非法字段/媒体冲突），或替换未发布任务附件（mediaPaths）及查询下一可用空槽（findSlot）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        action: { type: "string", enum: ["settings", "attachments", "find_slot"], default: "settings" },
+        jobId: { type: "string", description: "action=settings|attachments 时必填" },
+        settings: { type: "object", additionalProperties: true, description: "局部更新的平台设置" },
+        mediaPaths: { type: "array", items: { type: "string" }, description: "替换主帖附件的本地路径列表" },
+        platform: { type: "string", description: "action=find_slot 时必填" },
+        accountId: { type: "string" },
+        intervalMinutes: { type: "number" },
+      },
+    },
+  },
+  {
+    name: "postpilot_reconcile_release",
+    description:
+      "查询缺失远端发布 ID/直链的已完成任务（action=missing），或将外部发布 ID/公开链接补挂回任务并自动重武装待发引流评论（action=connect）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        action: { type: "string", enum: ["missing", "connect"], default: "missing" },
+        jobId: { type: "string" },
+        releaseId: { type: "string", description: "action=connect 时必填：平台内容 ID" },
+        url: { type: "string", description: "可选：帖子公开直链" },
+      },
+    },
+  },
+  {
+    name: "postpilot_analytics",
+    description:
+      "查询平台或单帖本地交付统计与 24h 配额余量；若已完成单帖缺少 releaseId/直链，将明确返回 { missing: true } 提示补挂。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        scope: { type: "string", enum: ["platform", "post"], default: "platform" },
+        id: { type: "string", description: "platform 名称/账号 ID 或单帖 jobId" },
+        days: { type: "number", default: 7 },
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: "postpilot_evergreen_guard",
+    description:
+      "常青内容 30 天防刷屏循环台账：检查某篇内容在指定平台是否已过冷却期（check）、登记一次已发记录（record）或查看历史（history）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        action: { type: "string", enum: ["check", "record", "history"], default: "check" },
+        contentKey: { type: "string", description: "内容唯一标识（如文章 slug 或视频 ID）" },
+        platform: { type: "string", description: "平台 ID 或 key" },
+        minCooldownDays: { type: "number", default: 30 },
+        jobId: { type: "string" },
+        url: { type: "string" },
+        title: { type: "string" },
+      },
     },
   },
 ];
@@ -686,7 +851,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     case "postpilot_check_accounts": {
       try {
-        return jsonResult(await bridgeAccounts());
+        return jsonResult(await bridgeAccounts(typeof a.group === "string" ? a.group : undefined));
       } catch (error) {
         return bridgeFailure(error);
       }
@@ -860,6 +1025,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           await bridgeQueueStatus({
             status: typeof a.status === "string" ? a.status : undefined,
             platform: typeof a.platform === "string" ? a.platform : undefined,
+            group: typeof a.group === "string" ? a.group : undefined,
+            startDate: typeof a.startDate === "string" ? a.startDate : undefined,
+            endDate: typeof a.endDate === "string" ? a.endDate : undefined,
           }),
         );
       } catch (error) {
@@ -1022,6 +1190,161 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         );
       } catch (error) {
         return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_platform_settings": {
+      const targetId = typeof a.id === "string" && a.id.trim() ? a.id.trim() : undefined;
+      try {
+        return jsonResult(await bridgePlatformSettings(targetId));
+      } catch {
+        return jsonResult(
+          targetId ? getPlatformIntegrationSettings(targetId) : { platforms: listPlatformIntegrationSettings() },
+        );
+      }
+    }
+
+    case "postpilot_platform_trigger": {
+      const targetId = typeof a.id === "string" ? a.id.trim() : "";
+      const method = typeof a.method === "string" ? a.method.trim() : "";
+      const data = a.data && typeof a.data === "object" && !Array.isArray(a.data) ? a.data : {};
+      if (!targetId || !method) return bridgeFailure(new Error("INVALID_INPUT"));
+      try {
+        return jsonResult(await bridgePlatformTrigger({ id: targetId, method, data }));
+      } catch {
+        try {
+          return jsonResult(await triggerPlatformIntegrationTool(targetId, method, data));
+        } catch (err) {
+          return bridgeFailure(err);
+        }
+      }
+    }
+
+    case "postpilot_account_groups": {
+      try {
+        if (a.action === "assign") {
+          if (typeof a.accountId !== "string" || !a.accountId.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+          return jsonResult(
+            await bridgeAssignAccountGroup({
+              accountId: a.accountId.trim(),
+              groupId: a.groupId === null ? null : typeof a.groupId === "string" ? a.groupId : null,
+              ...(typeof a.groupName === "string" ? { groupName: a.groupName } : {}),
+            }),
+          );
+        }
+        return jsonResult(await bridgeAccountGroups());
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_queue_set_mode": {
+      const jobId = typeof a.jobId === "string" ? a.jobId.trim() : "";
+      const status = a.status === "draft" || a.status === "schedule" ? a.status : null;
+      if (!jobId || !status) return bridgeFailure(new Error("INVALID_INPUT"));
+      try {
+        return jsonResult(await bridgeQueueSetMode(jobId, status));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_queue_patch_settings": {
+      try {
+        if (a.action === "find_slot") {
+          if (typeof a.platform !== "string" || !a.platform.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+          return jsonResult(
+            await bridgeQueueFindSlot({
+              platform: a.platform.trim(),
+              ...(typeof a.accountId === "string" ? { accountId: a.accountId } : {}),
+              ...(typeof a.intervalMinutes === "number" ? { intervalMinutes: a.intervalMinutes } : {}),
+            }),
+          );
+        }
+        const jobId = typeof a.jobId === "string" ? a.jobId.trim() : "";
+        if (!jobId) return bridgeFailure(new Error("INVALID_INPUT"));
+        if (a.action === "attachments") {
+          if (!Array.isArray(a.mediaPaths)) return bridgeFailure(new Error("INVALID_INPUT"));
+          return jsonResult(await bridgeQueueReplaceAttachments(jobId, a.mediaPaths.map(String)));
+        }
+        if (!a.settings || typeof a.settings !== "object" || Array.isArray(a.settings)) {
+          return bridgeFailure(new Error("INVALID_INPUT"));
+        }
+        return jsonResult(await bridgeQueuePatchSettings(jobId, a.settings));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_reconcile_release": {
+      try {
+        if (a.action === "connect") {
+          const jobId = typeof a.jobId === "string" ? a.jobId.trim() : "";
+          const releaseId = typeof a.releaseId === "string" ? a.releaseId.trim() : "";
+          if (!jobId || !releaseId) return bridgeFailure(new Error("INVALID_INPUT"));
+          return jsonResult(
+            await bridgeQueueConnectRelease(jobId, {
+              releaseId,
+              ...(typeof a.url === "string" && a.url.trim() ? { url: a.url.trim() } : {}),
+            }),
+          );
+        }
+        return jsonResult(await bridgeQueueMissing(typeof a.jobId === "string" ? a.jobId : undefined));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_analytics": {
+      const id = typeof a.id === "string" ? a.id.trim() : "";
+      if (!id) return bridgeFailure(new Error("INVALID_INPUT"));
+      const days = typeof a.days === "number" && Number.isFinite(a.days) ? a.days : 7;
+      try {
+        if (a.scope === "post") {
+          return jsonResult(await bridgeAnalyticsPost(id, days));
+        }
+        return jsonResult(await bridgeAnalyticsPlatform(id, days));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_evergreen_guard": {
+      const op = a.action === "record" || a.action === "history" ? a.action : "check";
+      if (op === "history") {
+        const filter = {
+          ...(typeof a.platform === "string" ? { platform: a.platform } : {}),
+          ...(typeof a.contentKey === "string" ? { contentKey: a.contentKey } : {}),
+        };
+        try {
+          return jsonResult(await bridgeEvergreenHistory(filter));
+        } catch {
+          const entries = await listEvergreenHistory(filter);
+          return jsonResult({ entries, count: entries.length });
+        }
+      }
+      const contentKey = typeof a.contentKey === "string" ? a.contentKey.trim() : "";
+      const platform = typeof a.platform === "string" ? a.platform.trim() : "";
+      if (!contentKey || !platform) return bridgeFailure(new Error("INVALID_INPUT"));
+      if (op === "record") {
+        const payload = {
+          contentKey,
+          platform,
+          ...(typeof a.jobId === "string" ? { jobId: a.jobId } : {}),
+          ...(typeof a.url === "string" ? { url: a.url } : {}),
+          ...(typeof a.title === "string" ? { title: a.title } : {}),
+        };
+        try {
+          return jsonResult(await bridgeEvergreenRecord(payload));
+        } catch {
+          return jsonResult(await recordEvergreenDispatch(payload));
+        }
+      }
+      const minCooldownDays = typeof a.minCooldownDays === "number" ? a.minCooldownDays : 30;
+      try {
+        return jsonResult(await bridgeEvergreenCheck({ contentKey, platform, minCooldownDays }));
+      } catch {
+        return jsonResult(await checkEvergreenEligibility({ contentKey, platform, minCooldownDays }));
       }
     }
 

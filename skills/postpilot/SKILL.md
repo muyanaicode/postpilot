@@ -60,6 +60,26 @@ node agent/dist/cli.js official-api-config
 node agent/dist/cli.js official-api-publish --input post.json --first-comment "Full repo & docs: https://github.com/..."
 node agent/dist/cli.js post-comment --platform VIDEO_YOUTUBE --url "https://youtu.be/<id>" --comment "Pinned CTA link..."
 
+# Agent Discovery, Multi-Comment Threads, Draft/Schedule Toggle, Customer Groups, Analytics & Evergreen Guard
+node agent/dist/cli.js auth:status
+node agent/dist/cli.js integrations:list --group brand-a
+node agent/dist/cli.js integrations:groups
+node agent/dist/cli.js integrations:group-assign --account-id <id> --group brand-a --label "Brand A"
+node agent/dist/cli.js integrations:settings VIDEO_TIKTOK
+node agent/dist/cli.js integrations:trigger VIDEO_WEIXINCHANNEL sanitizeShortTitle -d '{"title":"净利率50.7%！"}'
+node agent/dist/cli.js integrations:find-slot VIDEO_BILIBILI
+node agent/dist/cli.js upload /abs/path/video.mp4
+node agent/dist/cli.js posts:create -c "Main post" -m "/abs/path/video.mp4" -c "Reply 1 CTA" -c "Reply 2 Docs" -d 5 -t draft -i VIDEO_YOUTUBE,DYNAMIC_X
+node agent/dist/cli.js posts:status <jobId> --status schedule
+node agent/dist/cli.js posts:settings <jobId> --settings '{"privacyStatus":"unlisted"}'
+node agent/dist/cli.js posts:attachments <jobId> -m "/abs/path/new-cover.png"
+node agent/dist/cli.js analytics:platform VIDEO_YOUTUBE -d 30
+node agent/dist/cli.js analytics:post <jobId>
+node agent/dist/cli.js posts:missing
+node agent/dist/cli.js posts:connect <jobId> --release-id "<rid>" --url "https://youtu.be/<rid>"
+node agent/dist/cli.js evergreen:check --content-key "launch-post-2026" --platform DYNAMIC_X --cooldown-days 30
+node agent/dist/cli.js evergreen:record --content-key "launch-post-2026" --platform DYNAMIC_X --url "https://x.com/..."
+
 # Reload unpacked extension after local build
 node agent/dist/cli.js extension-reload
 ```

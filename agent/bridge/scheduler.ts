@@ -11,6 +11,11 @@ import { chmod, copyFile, mkdir, readFile, readdir, rename, stat, unlink, writeF
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sanitizeWeixinChannelShortTitle } from "../core/adapt.js";
+import {
+  getPlatformIntegrationSettings,
+  resolvePlatformSettingsKey,
+  validateAndMergePlatformSettings,
+} from "../core/platform-settings.js";
 import { getPlatformRateLimitPolicy } from "../core/rate-limits.js";
 import {
   type OfficialApiPublishParams,
@@ -31,6 +36,7 @@ import { normalizeAccountKey } from "./accounts-registry.js";
 export type AutonomousJobStrategy = "cloud_wechat_mp_api" | "official_api" | "native_schedule" | "due_time_direct";
 
 export type AutonomousJobStatus =
+  | "draft"
   | "pending"
   | "running"
   | "waiting_quota_window"
@@ -38,6 +44,16 @@ export type AutonomousJobStatus =
   | "completed"
   | "failed"
   | "cancelled";
+
+export interface AutonomousCommentItem {
+  content: string;
+  mediaPaths?: string[];
+  delayMinutes?: number;
+  status?: "pending" | "posted" | "scheduled_followup" | "skipped" | "failed";
+  commentId?: string;
+  dueAtMs?: number;
+  error?: string;
+}
 
 export interface AutonomousMediaPayload {
   videoPath?: string;
@@ -56,6 +72,7 @@ export interface AutonomousQueueJob {
   accountId?: string;
   accountName?: string;
   profileId?: string;
+  groupId?: string;
   contentType: "dynamic" | "article" | "video" | "podcast";
   strategy: AutonomousJobStrategy;
   status: AutonomousJobStatus;
@@ -83,6 +100,8 @@ export interface AutonomousQueueJob {
   lastError?: string;
   humanActionReason?: string;
   resultUrl?: string;
+  releaseId?: string;
+  settings?: Record<string, unknown>;
   wechatDraftMediaId?: string;
   wechatPublishId?: string;
   firstComment?: string;
@@ -90,6 +109,7 @@ export interface AutonomousQueueJob {
   firstCommentId?: string;
   firstCommentError?: string;
   firstCommentDueAtMs?: number;
+  comments?: AutonomousCommentItem[];
   officialApiProvider?: string;
   officialApiRemoteId?: string;
   createdAt: string;
@@ -99,6 +119,7 @@ export interface AutonomousQueueJob {
 
 export interface AutonomousPlatformSummary {
   platform: string;
+  draft: number;
   pending: number;
   running: number;
   waitingQuota: number;
@@ -117,6 +138,7 @@ export interface AutonomousAccountSummary {
 
 export interface AutonomousQueueSummary {
   total: number;
+  draft: number;
   pending: number;
   waitingQuota: number;
   pausedHuman: number;
@@ -147,10 +169,15 @@ export interface EnqueueItemInput {
   accountId?: string;
   accountName?: string;
   profileId?: string;
+  groupId?: string;
+  scheduleMode?: "schedule" | "draft";
+  settings?: Record<string, unknown>;
   /** Optional map of platformName -> list of target account descriptors for simultaneous multi-account publishing */
   platformAccounts?: Record<string, Array<string | { accountId: string; accountName?: string; profileId?: string }>>;
   scheduledPublishTime?: string | number;
   firstComment?: string;
+  comments?: Array<string | { content: string; mediaPaths?: string[]; delayMinutes?: number }>;
+  commentDelayMinutes?: number;
   autoPublish?: boolean;
   videoPath?: string;
   coverPath?: string;
@@ -183,8 +210,11 @@ export interface UpdateQueueJobPatch {
   accountId?: string;
   accountName?: string;
   profileId?: string;
+  groupId?: string;
   scheduledPublishTime?: string | number;
   firstComment?: string;
+  comments?: Array<string | { content: string; mediaPaths?: string[]; delayMinutes?: number }>;
+  settings?: Record<string, unknown>;
   media?: Partial<AutonomousMediaPayload>;
   sourceMedia?: Partial<AutonomousMediaPayload>;
 }
@@ -194,7 +224,7 @@ export interface CancelQueueJobsFilter {
   jobIds?: string[];
   platform?: string;
   seriesId?: string;
-  status?: "pending" | "waiting_quota_window" | "paused_human_action" | "failed" | "all_active";
+  status?: "draft" | "pending" | "waiting_quota_window" | "paused_human_action" | "failed" | "all_active";
 }
 
 export interface PurgeQueueHistoryFilter {
@@ -448,6 +478,23 @@ export class AutonomousDripScheduler {
     try {
       const parsed = JSON.parse(await readFile(this.queueFilePath(), "utf8")) as Partial<PersistedQueueState>;
       if (parsed && Array.isArray(parsed.jobs)) {
+        let normalizedLegacy = false;
+        const normalizedJobs = parsed.jobs.map((rawJob) => {
+          let job =
+            rawJob.status === "running"
+              ? { ...rawJob, status: "pending" as const, updatedAt: new Date(this.now()).toISOString() }
+              : { ...rawJob };
+          if (typeof job.profileId === "string" && /^browser-[a-z0-9_-]+$/i.test(job.profileId.trim())) {
+            const { profileId: _stripped, ...rest } = job;
+            job = rest;
+            normalizedLegacy = true;
+          }
+          if (typeof job.accountId === "string" && /:browser-[a-z0-9_-]+:/i.test(job.accountId)) {
+            job = { ...job, accountId: job.accountId.replace(/:browser-[a-z0-9_-]+:/gi, ":profile-default:") };
+            normalizedLegacy = true;
+          }
+          return job;
+        });
         this.state = {
           schema: "postpilot.autonomous-queue/v1",
           updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date(this.now()).toISOString(),
@@ -459,12 +506,11 @@ export class AutonomousDripScheduler {
             parsed.platformRecentDispatches && typeof parsed.platformRecentDispatches === "object"
               ? parsed.platformRecentDispatches
               : {},
-          jobs: parsed.jobs.map((job) =>
-            job.status === "running"
-              ? { ...job, status: "pending", updatedAt: new Date(this.now()).toISOString() }
-              : job,
-          ),
+          jobs: normalizedJobs,
         };
+        if (normalizedLegacy) {
+          await this.save();
+        }
       }
     } catch {
       // First run or clean state
@@ -618,6 +664,13 @@ export class AutonomousDripScheduler {
       }
       if (Array.isArray(m.imagePaths)) {
         for (const p of m.imagePaths) activeFiles.add(p);
+      }
+      if (Array.isArray(job.comments)) {
+        for (const c of job.comments) {
+          if (Array.isArray(c.mediaPaths)) {
+            for (const p of c.mediaPaths) activeFiles.add(p);
+          }
+        }
       }
     }
     const entries = await readdir(dir).catch(() => []);
@@ -929,7 +982,109 @@ export class AutonomousDripScheduler {
               : typeof request.firstComment === "string"
                 ? request.firstComment
                 : undefined;
-        const jobFirstComment = rawFirstComment?.trim() || undefined;
+        const rawCommentsInput =
+          variant && Array.isArray(variant.comments)
+            ? variant.comments
+            : Array.isArray(item.comments)
+              ? item.comments
+              : Array.isArray(request.comments)
+                ? request.comments
+                : undefined;
+        const defaultCommentDelay =
+          typeof variant?.commentDelayMinutes === "number" && Number.isFinite(variant.commentDelayMinutes)
+            ? Math.max(0, Math.floor(variant.commentDelayMinutes))
+            : typeof item.commentDelayMinutes === "number" && Number.isFinite(item.commentDelayMinutes)
+              ? Math.max(0, Math.floor(item.commentDelayMinutes))
+              : typeof request.commentDelayMinutes === "number" && Number.isFinite(request.commentDelayMinutes)
+                ? Math.max(0, Math.floor(request.commentDelayMinutes))
+                : 0;
+        const normalizedComments: AutonomousCommentItem[] = [];
+        if (rawCommentsInput && rawCommentsInput.length > 0) {
+          for (const rawEntry of rawCommentsInput) {
+            if (typeof rawEntry === "string") {
+              const txt = rawEntry.trim();
+              if (txt) {
+                normalizedComments.push({
+                  content: txt,
+                  delayMinutes: defaultCommentDelay,
+                  status: "pending",
+                });
+              }
+            } else if (rawEntry && typeof rawEntry === "object") {
+              const rec = rawEntry as { content?: unknown; mediaPaths?: unknown; delayMinutes?: unknown };
+              const txt = typeof rec.content === "string" ? rec.content.trim() : "";
+              if (!txt) continue;
+              const stagedCommentMedia = Array.isArray(rec.mediaPaths)
+                ? ((
+                    await Promise.all(
+                      rec.mediaPaths
+                        .filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+                        .map((p) => this.stageOneFile(p, stagedCache)),
+                    )
+                  ).filter(Boolean) as string[])
+                : undefined;
+              const itemDelay =
+                typeof rec.delayMinutes === "number" && Number.isFinite(rec.delayMinutes)
+                  ? Math.max(0, Math.floor(rec.delayMinutes))
+                  : defaultCommentDelay;
+              normalizedComments.push({
+                content: txt,
+                ...(stagedCommentMedia?.length ? { mediaPaths: stagedCommentMedia } : {}),
+                delayMinutes: itemDelay,
+                status: "pending",
+              });
+            }
+          }
+        }
+        const jobFirstComment = rawFirstComment?.trim() || normalizedComments[0]?.content || undefined;
+        if (jobFirstComment && normalizedComments.length === 0) {
+          normalizedComments.push({
+            content: jobFirstComment,
+            delayMinutes: defaultCommentDelay,
+            status: "pending",
+          });
+        }
+
+        const rawSettingsCandidate =
+          variant?.settings && typeof variant.settings === "object" && !Array.isArray(variant.settings)
+            ? (variant.settings as Record<string, unknown>)
+            : item.settings && typeof item.settings === "object" && !Array.isArray(item.settings)
+              ? item.settings
+              : request.settings && typeof request.settings === "object" && !Array.isArray(request.settings)
+                ? request.settings
+                : undefined;
+        let validatedSettings: Record<string, unknown> | undefined;
+        if (rawSettingsCandidate && Object.keys(rawSettingsCandidate).length > 0) {
+          const check = validateAndMergePlatformSettings(platform, undefined, rawSettingsCandidate, {
+            hasVideo: Boolean(platMedia?.videoPath),
+            hasImages: Boolean(platMedia?.imagePaths?.length),
+          });
+          if (!check.valid) {
+            throw new Error(`INVALID_PLATFORM_SETTINGS: ${check.errors.join("; ")}`);
+          }
+          if (Object.keys(check.settings).length > 0) {
+            validatedSettings = check.settings;
+          }
+        }
+        const sigText = typeof validatedSettings?.signature === "string" ? validatedSettings.signature.trim() : "";
+        const finalJobContent =
+          sigText && !jobContent.endsWith(sigText)
+            ? jobContent
+              ? `${jobContent}\n\n${sigText}`
+              : sigText
+            : jobContent;
+        const jobGroupId =
+          typeof variant?.groupId === "string" && variant.groupId.trim()
+            ? variant.groupId.trim()
+            : typeof item.groupId === "string" && item.groupId.trim()
+              ? item.groupId.trim()
+              : typeof request.groupId === "string" && request.groupId.trim()
+                ? request.groupId.trim()
+                : undefined;
+        const jobScheduleMode: "schedule" | "draft" =
+          variant?.scheduleMode === "draft" || item.scheduleMode === "draft" || request.scheduleMode === "draft"
+            ? "draft"
+            : "schedule";
 
         for (const targetAcct of targetAccounts) {
           const officialReady =
@@ -962,24 +1117,35 @@ export class AutonomousDripScheduler {
               ? Math.max(now, effectiveScheduledMs)
               : now;
 
+          const normalizedAccountId =
+            typeof targetAcct.accountId === "string" && targetAcct.accountId.trim()
+              ? targetAcct.accountId.trim().replace(/:browser-[a-z0-9_-]+:/gi, ":profile-default:")
+              : undefined;
+          const normalizedProfileId =
+            typeof targetAcct.profileId === "string" &&
+            targetAcct.profileId.trim() &&
+            !/^browser-[a-z0-9_-]+$/i.test(targetAcct.profileId.trim())
+              ? targetAcct.profileId.trim()
+              : undefined;
           const job: AutonomousQueueJob = {
             id: `job_${randomUUID().slice(0, 12)}`,
             seriesId,
             ...(item.clipId ? { clipId: item.clipId } : {}),
             platform,
-            ...(targetAcct.accountId ? { accountId: targetAcct.accountId } : {}),
+            ...(normalizedAccountId ? { accountId: normalizedAccountId } : {}),
             ...(targetAcct.accountName ? { accountName: targetAcct.accountName } : {}),
-            ...(targetAcct.profileId ? { profileId: targetAcct.profileId } : {}),
+            ...(normalizedProfileId ? { profileId: normalizedProfileId } : {}),
+            ...(jobGroupId ? { groupId: jobGroupId } : {}),
             contentType,
             strategy,
-            status: "pending",
+            status: jobScheduleMode === "draft" ? "draft" : "pending",
             scheduledAt: new Date(effectiveScheduledMs).toISOString(),
             scheduledAtMs: effectiveScheduledMs,
             nextAttemptAtMs,
             attempts: 0,
             maxAttempts: 3,
             title: jobTitle,
-            content: jobContent,
+            content: finalJobContent,
             ...(jobDescription !== undefined ? { description: jobDescription } : {}),
             ...(item.digest ? { digest: item.digest } : {}),
             ...(item.htmlContent ? { htmlContent: item.htmlContent } : {}),
@@ -987,7 +1153,9 @@ export class AutonomousDripScheduler {
             tags: jobTags,
             ...(jobCategory ? { category: jobCategory } : {}),
             ...(typeof item.original === "boolean" ? { original: item.original } : {}),
+            ...(validatedSettings ? { settings: validatedSettings } : {}),
             ...(jobFirstComment ? { firstComment: jobFirstComment, firstCommentStatus: "pending" as const } : {}),
+            ...(normalizedComments.length > 0 ? { comments: normalizedComments.map((c) => ({ ...c })) } : {}),
             ...(platMedia ? { media: platMedia } : {}),
             ...(platSourceMedia ? { sourceMedia: platSourceMedia } : {}),
             autoPublish: baseAutoPublish,
@@ -1005,17 +1173,30 @@ export class AutonomousDripScheduler {
     return { seriesId, jobs: createdJobs, summary: this.getSummary() };
   }
 
-  async listJobs(filter?: { status?: string; platform?: string }): Promise<AutonomousQueueJob[]> {
+  async listJobs(filter?: {
+    status?: string;
+    platform?: string;
+    groupId?: string;
+    startDate?: string | number;
+    endDate?: string | number;
+  }): Promise<AutonomousQueueJob[]> {
     await this.load();
+    const startMs = filter?.startDate !== undefined ? parseTimestampMs(filter.startDate) : undefined;
+    const endMs = filter?.endDate !== undefined ? parseTimestampMs(filter.endDate) : undefined;
+    const targetGroup = filter?.groupId?.trim().toLowerCase();
     return this.state.jobs.filter((job) => {
       if (filter?.status && job.status !== filter.status) return false;
       if (filter?.platform && job.platform !== filter.platform) return false;
+      if (targetGroup && (job.groupId || "").toLowerCase() !== targetGroup) return false;
+      if (startMs !== undefined && job.scheduledAtMs < startMs) return false;
+      if (endMs !== undefined && job.scheduledAtMs > endMs) return false;
       return true;
     });
   }
 
   getSummary(): AutonomousQueueSummary {
     const counts = {
+      draft: 0,
       pending: 0,
       waitingQuota: 0,
       pausedHuman: 0,
@@ -1043,6 +1224,7 @@ export class AutonomousDripScheduler {
       if (!row) {
         row = {
           platform,
+          draft: 0,
           pending: 0,
           running: 0,
           waitingQuota: 0,
@@ -1060,6 +1242,10 @@ export class AutonomousDripScheduler {
       const platRow = ensurePlatform(job.platform);
       const acctRow = job.accountId ? ensureAccount(job.accountId) : null;
       switch (job.status) {
+        case "draft":
+          counts.draft += 1;
+          platRow.draft += 1;
+          break;
         case "pending":
           counts.pending += 1;
           platRow.pending += 1;
@@ -1088,6 +1274,13 @@ export class AutonomousDripScheduler {
           platRow.completed += 1;
           if (job.firstCommentStatus === "scheduled_followup" && typeof job.firstCommentDueAtMs === "number") {
             nextRunMs = Math.min(nextRunMs, job.firstCommentDueAtMs);
+          }
+          if (Array.isArray(job.comments)) {
+            for (const c of job.comments) {
+              if (c.status === "scheduled_followup" && typeof c.dueAtMs === "number") {
+                nextRunMs = Math.min(nextRunMs, c.dueAtMs);
+              }
+            }
           }
           if (acctRow) {
             acctRow.publishedCount += 1;
@@ -1518,6 +1711,56 @@ export class AutonomousDripScheduler {
       target.profileId = patch.profileId.trim() || undefined;
       changed = true;
     }
+    if (typeof patch.groupId === "string") {
+      target.groupId = patch.groupId.trim() || undefined;
+      changed = true;
+    }
+    if (patch.settings && typeof patch.settings === "object" && !Array.isArray(patch.settings)) {
+      const check = validateAndMergePlatformSettings(target.platform, target.settings, patch.settings, {
+        hasVideo: Boolean(target.media?.videoPath),
+        hasImages: Boolean(target.media?.imagePaths?.length),
+      });
+      if (!check.valid) {
+        return {
+          updated: false,
+          error: `INVALID_PLATFORM_SETTINGS: ${check.errors.join("; ")}`,
+          summary: this.getSummary(),
+        };
+      }
+      target.settings = Object.keys(check.settings).length > 0 ? check.settings : undefined;
+      changed = true;
+    }
+    if (Array.isArray(patch.comments)) {
+      const nextComments: AutonomousCommentItem[] = [];
+      for (const raw of patch.comments) {
+        if (typeof raw === "string") {
+          const txt = raw.trim();
+          if (txt) nextComments.push({ content: txt, delayMinutes: 0, status: "pending" });
+        } else if (raw && typeof raw === "object") {
+          const txt = typeof raw.content === "string" ? raw.content.trim() : "";
+          if (!txt) continue;
+          const stagedMedia = Array.isArray(raw.mediaPaths)
+            ? ((await Promise.all(raw.mediaPaths.map((p) => this.stageOneFile(p)))).filter(Boolean) as string[])
+            : undefined;
+          nextComments.push({
+            content: txt,
+            ...(stagedMedia?.length ? { mediaPaths: stagedMedia } : {}),
+            delayMinutes:
+              typeof raw.delayMinutes === "number" && Number.isFinite(raw.delayMinutes)
+                ? Math.max(0, Math.floor(raw.delayMinutes))
+                : 0,
+            status: "pending",
+          });
+        }
+      }
+      target.comments = nextComments.length > 0 ? nextComments : undefined;
+      target.firstComment = nextComments[0]?.content;
+      target.firstCommentStatus = nextComments[0] ? "pending" : undefined;
+      target.firstCommentId = undefined;
+      target.firstCommentError = undefined;
+      target.firstCommentDueAtMs = undefined;
+      changed = true;
+    }
     if (typeof patch.firstComment === "string") {
       const trimmedFc = patch.firstComment.trim();
       target.firstComment = trimmedFc || undefined;
@@ -1525,6 +1768,15 @@ export class AutonomousDripScheduler {
       target.firstCommentId = undefined;
       target.firstCommentError = undefined;
       target.firstCommentDueAtMs = undefined;
+      if (trimmedFc) {
+        if (Array.isArray(target.comments) && target.comments.length > 0) {
+          target.comments[0] = { ...target.comments[0], content: trimmedFc, status: "pending", error: undefined };
+        } else {
+          target.comments = [{ content: trimmedFc, delayMinutes: 0, status: "pending" }];
+        }
+      } else {
+        target.comments = undefined;
+      }
       changed = true;
     }
 
@@ -1578,6 +1830,479 @@ export class AutonomousDripScheduler {
       await this.cleanupUnusedMedia();
     }
     return { updated: true, job: target, summary: this.getSummary() };
+  }
+
+  async setJobScheduleMode(
+    jobId: string,
+    mode: "draft" | "schedule",
+  ): Promise<{ updated: boolean; error?: string; job?: AutonomousQueueJob; summary: AutonomousQueueSummary }> {
+    await this.load();
+    const now = this.now();
+    const target = this.state.jobs.find((j) => j.id === jobId);
+    if (!target) {
+      return { updated: false, error: "JOB_NOT_FOUND", summary: this.getSummary() };
+    }
+    if (target.status === "completed") {
+      return { updated: false, error: "ALREADY_PUBLISHED_IMMUTABLE", summary: this.getSummary() };
+    }
+    if (target.status === "running" || target.status === "cancelled") {
+      return { updated: false, error: "JOB_NOT_EDITABLE", summary: this.getSummary() };
+    }
+    if (mode === "draft") {
+      target.status = "draft";
+      target.lastReason = "moved_to_draft";
+      target.updatedAt = new Date(now).toISOString();
+      await this.save();
+      return { updated: true, job: target, summary: this.getSummary() };
+    }
+    target.status = "pending";
+    target.lastReason = undefined;
+    target.lastError = undefined;
+    target.humanActionReason = undefined;
+    target.nextAttemptAtMs =
+      target.strategy === "due_time_direct" ||
+      (target.strategy === "official_api" && target.platform !== "VIDEO_YOUTUBE")
+        ? Math.max(now, target.scheduledAtMs)
+        : now;
+    target.updatedAt = new Date(now).toISOString();
+    await this.save();
+    return { updated: true, job: target, summary: this.getSummary() };
+  }
+
+  async patchJobSettings(
+    jobId: string,
+    partialSettings: Record<string, unknown>,
+  ): Promise<{
+    updated: boolean;
+    error?: string;
+    errors?: string[];
+    strippedLegacyType?: boolean;
+    job?: AutonomousQueueJob;
+    summary: AutonomousQueueSummary;
+  }> {
+    await this.load();
+    const now = this.now();
+    const target = this.state.jobs.find((j) => j.id === jobId);
+    if (!target) {
+      return { updated: false, error: "JOB_NOT_FOUND", summary: this.getSummary() };
+    }
+    if (target.status === "completed") {
+      return { updated: false, error: "ALREADY_PUBLISHED_IMMUTABLE", summary: this.getSummary() };
+    }
+    if (target.status === "running" || target.status === "cancelled") {
+      return { updated: false, error: "JOB_NOT_EDITABLE", summary: this.getSummary() };
+    }
+    const check = validateAndMergePlatformSettings(target.platform, target.settings, partialSettings, {
+      hasVideo: Boolean(target.media?.videoPath),
+      hasImages: Boolean(target.media?.imagePaths?.length),
+    });
+    if (!check.valid) {
+      return {
+        updated: false,
+        error: `INVALID_PLATFORM_SETTINGS: ${check.errors.join("; ")}`,
+        errors: check.errors,
+        strippedLegacyType: check.strippedLegacyType,
+        summary: this.getSummary(),
+      };
+    }
+    target.settings = Object.keys(check.settings).length > 0 ? check.settings : undefined;
+    target.updatedAt = new Date(now).toISOString();
+    await this.save();
+    return {
+      updated: true,
+      strippedLegacyType: check.strippedLegacyType,
+      job: target,
+      summary: this.getSummary(),
+    };
+  }
+
+  async replaceJobAttachments(
+    jobId: string,
+    mediaPaths: string[],
+  ): Promise<{ updated: boolean; error?: string; job?: AutonomousQueueJob; summary: AutonomousQueueSummary }> {
+    await this.load();
+    const now = this.now();
+    const target = this.state.jobs.find((j) => j.id === jobId);
+    if (!target) {
+      return { updated: false, error: "JOB_NOT_FOUND", summary: this.getSummary() };
+    }
+    if (target.status === "completed") {
+      return { updated: false, error: "ALREADY_PUBLISHED_IMMUTABLE", summary: this.getSummary() };
+    }
+    if (target.status === "running" || target.status === "cancelled") {
+      return { updated: false, error: "JOB_NOT_EDITABLE", summary: this.getSummary() };
+    }
+    const cleanPaths = mediaPaths.map((p) => String(p || "").trim()).filter(Boolean);
+    const schema = getPlatformIntegrationSettings(target.platform);
+    if (cleanPaths.length === 0) {
+      if (schema.mediaRules.requiresMedia && target.status !== "draft") {
+        return {
+          updated: false,
+          error: `MEDIA_REQUIRED_FOR_PLATFORM: ${target.platform} requires at least one media attachment when scheduled.`,
+          summary: this.getSummary(),
+        };
+      }
+      if (!target.content.trim() && !target.title.trim()) {
+        return {
+          updated: false,
+          error: "EMPTY_POST_INVALID: Cannot remove all attachments from a post with empty text.",
+          summary: this.getSummary(),
+        };
+      }
+      target.media = undefined;
+      target.sourceMedia = undefined;
+      target.updatedAt = new Date(now).toISOString();
+      await this.save();
+      await this.cleanupUnusedMedia();
+      return { updated: true, job: target, summary: this.getSummary() };
+    }
+
+    const nextMedia: AutonomousMediaPayload = {};
+    const nextSource: AutonomousMediaPayload = {};
+    const imagePaths: string[] = [];
+    const srcImagePaths: string[] = [];
+    const stageDir = this.mediaStageDir();
+    for (const rawPath of cleanPaths) {
+      const staged = await this.stageOneFile(rawPath);
+      if (!staged) continue;
+      const lower = rawPath.toLowerCase();
+      const origLocal = resolveLocalPath(rawPath);
+      const isNonStagedLocal = Boolean(origLocal && !origLocal.startsWith(`${stageDir}/`));
+      if (/\.(?:mp4|mov|m4v|webm|mkv)(?:$|\?)/i.test(lower)) {
+        nextMedia.videoPath = staged;
+        if (isNonStagedLocal && origLocal) nextSource.videoPath = origLocal;
+      } else if (/\.(?:mp3|m4a|wav|ogg|aac|flac)(?:$|\?)/i.test(lower)) {
+        nextMedia.audioPath = staged;
+        if (isNonStagedLocal && origLocal) nextSource.audioPath = origLocal;
+      } else {
+        imagePaths.push(staged);
+        if (isNonStagedLocal && origLocal) srcImagePaths.push(origLocal);
+      }
+    }
+    if (imagePaths.length > 0) nextMedia.imagePaths = imagePaths;
+    if (srcImagePaths.length > 0) nextSource.imagePaths = srcImagePaths;
+
+    if (target.settings && Object.keys(target.settings).length > 0) {
+      const recheck = validateAndMergePlatformSettings(target.platform, target.settings, undefined, {
+        hasVideo: Boolean(nextMedia.videoPath),
+        hasImages: Boolean(nextMedia.imagePaths?.length),
+      });
+      if (!recheck.valid) {
+        return {
+          updated: false,
+          error: `INVALID_PLATFORM_SETTINGS: ${recheck.errors.join("; ")}`,
+          summary: this.getSummary(),
+        };
+      }
+    }
+
+    target.media = nextMedia;
+    target.sourceMedia = Object.keys(nextSource).length > 0 ? nextSource : undefined;
+    target.updatedAt = new Date(now).toISOString();
+    await this.save();
+    await this.cleanupUnusedMedia();
+    return { updated: true, job: target, summary: this.getSummary() };
+  }
+
+  async findNextFreeSlot(
+    platform: string,
+    accountId?: string,
+    intervalMinutes = DEFAULT_DRIP_INTERVAL_MINUTES,
+  ): Promise<{
+    platform: string;
+    accountId: string | null;
+    date: string;
+    timestampMs: number;
+    strategy: AutonomousJobStrategy;
+    dailyCap: number;
+    usedLast24h: number;
+    remainingLast24h: number;
+  }> {
+    await this.load();
+    const now = this.now();
+    this.prunePlatformCounters(now);
+    const policy = getPlatformRateLimitPolicy(platform);
+    const effectiveIntervalMs = Math.max(intervalMinutes, policy.minIntervalMinutes) * 60_000;
+    const isNative = NATIVE_SCHEDULE_PLATFORMS.has(platform);
+    const dailyCap = this.resolveDailyCap(platform);
+    const recent24h = this.collectPlatformRecent24hTimestamps(now, platform, accountId);
+    const latestDispatch = recent24h.length > 0 ? (recent24h[recent24h.length - 1] ?? 0) : 0;
+    let baseMs = Math.max(now, latestDispatch > 0 ? latestDispatch + effectiveIntervalMs : now);
+    if (recent24h.length >= dailyCap) {
+      const releaseBase = recent24h[recent24h.length - dailyCap] ?? recent24h[0] ?? now;
+      baseMs = Math.max(baseMs, releaseBase + ONE_DAY_MS + 60_000);
+    }
+    const occupied = this.collectOccupiedPlatformSlots(platform, now, new Set(), accountId);
+    const minPreferred = isNative ? ceilTo15Min(baseMs + MIN_NATIVE_SCHEDULE_LEAD_MS) : baseMs;
+    const freeMs = this.allocateFreeSlot(minPreferred, isNative, occupied, effectiveIntervalMs);
+    return {
+      platform,
+      accountId: accountId ?? null,
+      date: new Date(freeMs).toISOString(),
+      timestampMs: freeMs,
+      strategy: isNative ? "native_schedule" : "due_time_direct",
+      dailyCap,
+      usedLast24h: recent24h.length,
+      remainingLast24h: Math.max(0, dailyCap - recent24h.length),
+    };
+  }
+
+  async listMissingReleaseJobs(jobId?: string): Promise<
+    Array<{
+      jobId: string;
+      platform: string;
+      title: string;
+      accountId?: string;
+      completedAt?: string;
+      resultUrl?: string;
+      releaseId?: string;
+      missing: true;
+      hint: string;
+    }>
+  > {
+    await this.load();
+    return this.state.jobs
+      .filter((job) => {
+        if (job.status !== "completed") return false;
+        if (jobId && job.id !== jobId) return false;
+        const hasRelease = Boolean(
+          job.releaseId?.trim() || job.officialApiRemoteId?.trim() || job.wechatPublishId?.trim(),
+        );
+        const hasDirectUrl = isDirectPublicPostUrlForScheduler(job.resultUrl);
+        return !hasRelease && !hasDirectUrl;
+      })
+      .map((job) => ({
+        jobId: job.id,
+        platform: job.platform,
+        title: job.title,
+        ...(job.accountId ? { accountId: job.accountId } : {}),
+        ...(job.completedAt ? { completedAt: job.completedAt } : {}),
+        ...(job.resultUrl ? { resultUrl: job.resultUrl } : {}),
+        missing: true as const,
+        hint: `Run posts:connect ${job.id} --release-id "<platform-post-id>" [--url "<public-url>"] to enable post analytics and re-arm pending follow-up comments.`,
+      }));
+  }
+
+  async connectJobRelease(
+    jobId: string,
+    input: { releaseId: string; url?: string },
+  ): Promise<{
+    connected: boolean;
+    rearmedComments: number;
+    error?: string;
+    job?: AutonomousQueueJob;
+    summary: AutonomousQueueSummary;
+  }> {
+    await this.load();
+    const now = this.now();
+    const target = this.state.jobs.find((j) => j.id === jobId);
+    if (!target) {
+      return { connected: false, rearmedComments: 0, error: "JOB_NOT_FOUND", summary: this.getSummary() };
+    }
+    const cleanReleaseId = String(input.releaseId || "").trim();
+    if (!cleanReleaseId) {
+      return { connected: false, rearmedComments: 0, error: "RELEASE_ID_REQUIRED", summary: this.getSummary() };
+    }
+    target.releaseId = cleanReleaseId;
+    if (!target.officialApiRemoteId) {
+      target.officialApiRemoteId = cleanReleaseId;
+    }
+    if (typeof input.url === "string" && input.url.trim()) {
+      target.resultUrl = input.url.trim();
+    }
+
+    // Re-arm any pending or skipped comments that were blocked waiting for a direct post URL / releaseId
+    let rearmedComments = 0;
+    if (Array.isArray(target.comments) && target.comments.length > 0) {
+      let armedFirst = false;
+      for (let i = 0; i < target.comments.length; i += 1) {
+        const c = target.comments[i];
+        if (c.status === "skipped" || c.status === "pending") {
+          if (!armedFirst) {
+            c.status = "scheduled_followup";
+            c.dueAtMs = now + Math.max(0, c.delayMinutes ?? 0) * 60_000;
+            c.error = undefined;
+            armedFirst = true;
+            if (i === 0) {
+              target.firstCommentStatus = "scheduled_followup";
+              target.firstCommentDueAtMs = c.dueAtMs;
+              target.firstCommentError = undefined;
+            }
+          } else {
+            c.status = "pending";
+            c.error = undefined;
+          }
+          rearmedComments += 1;
+        }
+      }
+    } else if (
+      target.firstComment?.trim() &&
+      (target.firstCommentStatus === "skipped" || target.firstCommentStatus === "pending")
+    ) {
+      target.firstCommentStatus = "scheduled_followup";
+      target.firstCommentDueAtMs = now;
+      target.firstCommentError = undefined;
+      rearmedComments = 1;
+    }
+
+    target.updatedAt = new Date(now).toISOString();
+    await this.save();
+    return {
+      connected: true,
+      rearmedComments,
+      job: target,
+      summary: this.getSummary(),
+    };
+  }
+
+  async getPlatformAnalytics(platformOrAccountId: string, days = 7): Promise<Record<string, unknown>> {
+    await this.load();
+    const now = this.now();
+    this.prunePlatformCounters(now);
+    const lookbackDays = Math.max(1, Math.min(365, Math.floor(Number(days) || 7)));
+    const cutoffMs = now - lookbackDays * ONE_DAY_MS;
+    const rawTarget = String(platformOrAccountId || "").trim();
+    const targetKey = resolvePlatformSettingsKey(rawTarget);
+    const isExactAccountId = rawTarget.includes(":");
+
+    const matched = this.state.jobs.filter((job) => {
+      if (isExactAccountId) return job.accountId === rawTarget;
+      return job.platform === rawTarget || resolvePlatformSettingsKey(job.platform) === targetKey;
+    });
+    const inWindow = matched.filter((job) => {
+      const ts = Date.parse(job.completedAt || job.updatedAt || job.createdAt || "");
+      return Number.isFinite(ts) && ts >= cutoffMs;
+    });
+
+    const dailyMap = new Map<string, { date: string; published: number; failed: number; queued: number }>();
+    for (let i = lookbackDays - 1; i >= 0; i -= 1) {
+      const dayIso = new Date(now - i * ONE_DAY_MS).toISOString().slice(0, 10);
+      dailyMap.set(dayIso, { date: dayIso, published: 0, failed: 0, queued: 0 });
+    }
+    let published = 0;
+    let failed = 0;
+    let queued = 0;
+    let draft = 0;
+    let commentsPosted = 0;
+    let missingReleaseCount = 0;
+
+    for (const job of inWindow) {
+      const dayKey = (job.completedAt || job.scheduledAt || job.createdAt).slice(0, 10);
+      const bucket = dailyMap.get(dayKey);
+      if (job.status === "completed") {
+        published += 1;
+        if (bucket) bucket.published += 1;
+        const hasRelease = Boolean(
+          job.releaseId ||
+            job.officialApiRemoteId ||
+            job.wechatPublishId ||
+            isDirectPublicPostUrlForScheduler(job.resultUrl),
+        );
+        if (!hasRelease) missingReleaseCount += 1;
+      } else if (job.status === "failed") {
+        failed += 1;
+        if (bucket) bucket.failed += 1;
+      } else if (job.status === "draft") {
+        draft += 1;
+      } else if (job.status !== "cancelled") {
+        queued += 1;
+        if (bucket) bucket.queued += 1;
+      }
+      if (Array.isArray(job.comments)) {
+        commentsPosted += job.comments.filter((c) => c.status === "posted").length;
+      } else if (job.firstCommentStatus === "posted") {
+        commentsPosted += 1;
+      }
+    }
+
+    const policy = getPlatformRateLimitPolicy(rawTarget);
+    const canonicalPlatform = getPlatformIntegrationSettings(rawTarget).canonicalPlatformId;
+    const recent24h = this.collectPlatformRecent24hTimestamps(
+      now,
+      canonicalPlatform,
+      isExactAccountId ? rawTarget : undefined,
+    );
+
+    return {
+      target: rawTarget,
+      platformKey: targetKey,
+      days: lookbackDays,
+      source: "local-delivery-ledger",
+      totals: {
+        totalJobs: inWindow.length,
+        published,
+        failed,
+        queued,
+        draft,
+        commentsPosted,
+        missingReleaseCount,
+        deliveryRate: published + failed > 0 ? Math.round((published / (published + failed)) * 1000) / 10 : null,
+      },
+      quotaHeadroom: {
+        safeDailyMax: policy.safeDailyMax,
+        usedLast24h: recent24h.length,
+        remainingLast24h: Math.max(0, policy.safeDailyMax - recent24h.length),
+      },
+      series: [...dailyMap.values()],
+    };
+  }
+
+  async getPostAnalytics(jobId: string, days = 7): Promise<Record<string, unknown>> {
+    await this.load();
+    const target = this.state.jobs.find((j) => j.id === jobId);
+    if (!target) {
+      return { ok: false, error: "JOB_NOT_FOUND", jobId };
+    }
+    const releaseId = target.releaseId || target.officialApiRemoteId || target.wechatPublishId || undefined;
+    const hasDirectUrl = isDirectPublicPostUrlForScheduler(target.resultUrl);
+    if (target.status === "completed" && !releaseId && !hasDirectUrl) {
+      return {
+        missing: true,
+        jobId: target.id,
+        platform: target.platform,
+        title: target.title,
+        status: target.status,
+        completedAt: target.completedAt ?? null,
+        hint: `Release ID/URL missing. Run posts:missing ${target.id} and posts:connect ${target.id} --release-id "<rid>" [--url "<url>"] to link it.`,
+      };
+    }
+    const comments = Array.isArray(target.comments)
+      ? target.comments
+      : target.firstComment
+        ? [
+            {
+              content: target.firstComment,
+              status: target.firstCommentStatus ?? "pending",
+              commentId: target.firstCommentId,
+              dueAtMs: target.firstCommentDueAtMs,
+              error: target.firstCommentError,
+            },
+          ]
+        : [];
+    return {
+      missing: false,
+      jobId: target.id,
+      platform: target.platform,
+      title: target.title,
+      status: target.status,
+      days: Math.max(1, Math.min(365, Math.floor(Number(days) || 7))),
+      releaseId: releaseId ?? null,
+      resultUrl: target.resultUrl ?? null,
+      strategy: target.strategy,
+      scheduledAt: target.scheduledAt,
+      completedAt: target.completedAt ?? null,
+      attempts: target.attempts,
+      commentsSummary: {
+        total: comments.length,
+        posted: comments.filter((c) => c.status === "posted").length,
+        scheduledFollowup: comments.filter((c) => c.status === "scheduled_followup").length,
+        pending: comments.filter((c) => c.status === "pending").length,
+        failed: comments.filter((c) => c.status === "failed").length,
+        items: comments,
+      },
+      settings: target.settings ?? {},
+      source: "local-delivery-ledger",
+    };
   }
 
   async cancelJobs(filter: CancelQueueJobsFilter): Promise<{
@@ -1787,6 +2512,7 @@ export class AutonomousDripScheduler {
       tags: job.tags,
       ...(job.category ? { category: job.category } : {}),
       ...(typeof job.original === "boolean" ? { original: job.original } : {}),
+      ...(job.settings && Object.keys(job.settings).length > 0 ? { platformSettings: job.settings } : {}),
       ...(job.firstComment ? { firstComment: job.firstComment } : {}),
       ...(isFutureNativeSchedule ? { scheduledPublishTime: job.scheduledAtMs } : {}),
       ...(job.media?.videoPath ? { videoPath: job.media.videoPath } : {}),
@@ -1865,42 +2591,76 @@ export class AutonomousDripScheduler {
 
       let stateMutated = false;
 
-      // 0) Sweep completed jobs whose scheduled follow-up first-comment is now due
+      // 0) Sweep completed jobs whose scheduled follow-up comments (multi-comment chain or firstComment) are due
       if (this.deps.dispatchFirstComment) {
-        const dueFollowup = this.state.jobs.find(
-          (job) =>
-            job.status === "completed" &&
+        let dueJob: AutonomousQueueJob | undefined;
+        let dueCommentIdx = -1;
+        for (const job of this.state.jobs) {
+          if (job.status !== "completed") continue;
+          if (Array.isArray(job.comments) && job.comments.length > 0) {
+            const idx = job.comments.findIndex(
+              (c) => c.status === "scheduled_followup" && typeof c.dueAtMs === "number" && c.dueAtMs <= now,
+            );
+            if (idx >= 0) {
+              dueJob = job;
+              dueCommentIdx = idx;
+              break;
+            }
+          } else if (
             Boolean(job.firstComment?.trim()) &&
             job.firstCommentStatus === "scheduled_followup" &&
             typeof job.firstCommentDueAtMs === "number" &&
-            job.firstCommentDueAtMs <= now,
-        );
-        if (dueFollowup?.firstComment) {
+            job.firstCommentDueAtMs <= now
+          ) {
+            dueJob = job;
+            dueCommentIdx = 0;
+            break;
+          }
+        }
+        if (dueJob) {
+          const commentText =
+            Array.isArray(dueJob.comments) && dueJob.comments[dueCommentIdx]
+              ? dueJob.comments[dueCommentIdx].content
+              : (dueJob.firstComment ?? "");
           const fcRes = await this.deps
             .dispatchFirstComment({
-              platform: dueFollowup.platform,
-              url: dueFollowup.resultUrl,
-              remoteId: dueFollowup.officialApiRemoteId,
-              comment: dueFollowup.firstComment,
-              accountId: dueFollowup.accountId,
-              profileId: dueFollowup.profileId,
+              platform: dueJob.platform,
+              url: dueJob.resultUrl,
+              remoteId: dueJob.releaseId || dueJob.officialApiRemoteId,
+              comment: commentText,
+              accountId: dueJob.accountId,
+              profileId: dueJob.profileId,
             })
             .catch((err) => ({
               ok: false,
               status: "failed" as const,
               reason: err instanceof Error ? err.message : String(err),
             }));
-          dueFollowup.firstCommentStatus = fcRes.status;
-          dueFollowup.firstCommentId = "commentId" in fcRes ? fcRes.commentId : undefined;
-          dueFollowup.firstCommentError = fcRes.ok ? undefined : fcRes.reason;
-          dueFollowup.updatedAt = new Date(this.now()).toISOString();
+          const commentFinishedNow = this.now();
+          if (Array.isArray(dueJob.comments) && dueJob.comments[dueCommentIdx]) {
+            dueJob.comments[dueCommentIdx].status = fcRes.status;
+            dueJob.comments[dueCommentIdx].commentId = "commentId" in fcRes ? fcRes.commentId : undefined;
+            dueJob.comments[dueCommentIdx].error = fcRes.ok ? undefined : fcRes.reason;
+            const nextComment = dueJob.comments[dueCommentIdx + 1];
+            if (nextComment && nextComment.status === "pending") {
+              nextComment.status = "scheduled_followup";
+              nextComment.dueAtMs = commentFinishedNow + Math.max(0, nextComment.delayMinutes ?? 0) * 60_000;
+            }
+          }
+          if (dueCommentIdx === 0) {
+            dueJob.firstCommentStatus = fcRes.status;
+            dueJob.firstCommentId = "commentId" in fcRes ? fcRes.commentId : undefined;
+            dueJob.firstCommentError = fcRes.ok ? undefined : fcRes.reason;
+          }
+          dueJob.updatedAt = new Date(commentFinishedNow).toISOString();
           await this.save();
           return {
             processed: 1,
-            jobId: dueFollowup.id,
-            platform: dueFollowup.platform,
-            status: dueFollowup.status,
-            reason: `first_comment_${fcRes.status}`,
+            jobId: dueJob.id,
+            platform: dueJob.platform,
+            status: dueJob.status,
+            reason:
+              dueCommentIdx === 0 ? `first_comment_${fcRes.status}` : `comment_${dueCommentIdx + 1}_${fcRes.status}`,
           };
         }
       }
@@ -2024,6 +2784,7 @@ export class AutonomousDripScheduler {
           if (receipt.ok) {
             job.status = "completed";
             job.resultUrl = receipt.url;
+            job.releaseId = receipt.remoteId;
             job.officialApiProvider = receipt.provider;
             job.officialApiRemoteId = receipt.remoteId;
             job.lastReason = receipt.scheduled ? "official_api_scheduled" : "official_api_published";
@@ -2045,6 +2806,16 @@ export class AutonomousDripScheduler {
                 job.firstCommentError = receipt.firstCommentError;
               } else {
                 job.firstCommentStatus = "skipped";
+              }
+              if (Array.isArray(job.comments) && job.comments[0]) {
+                job.comments[0].status = job.firstCommentStatus;
+                job.comments[0].commentId = job.firstCommentId;
+                job.comments[0].dueAtMs = job.firstCommentDueAtMs;
+                job.comments[0].error = job.firstCommentError;
+                if (job.comments[0].status === "posted" && job.comments[1] && job.comments[1].status === "pending") {
+                  job.comments[1].status = "scheduled_followup";
+                  job.comments[1].dueAtMs = finishedNow + Math.max(0, job.comments[1].delayMinutes ?? 0) * 60_000;
+                }
               }
             }
             this.recordPlatformDispatch(job.platform, job.accountId, finishedNow);
@@ -2220,18 +2991,23 @@ export class AutonomousDripScheduler {
           job.completedAt = new Date(finishedNow).toISOString();
           job.updatedAt = job.completedAt;
           if (job.firstComment?.trim()) {
+            const firstDelayMin = Math.max(0, job.comments?.[0]?.delayMinutes ?? 0);
             if (outcome.firstCommentStatus === "posted") {
               job.firstCommentStatus = "posted";
               job.firstCommentError = undefined;
             } else if (job.scheduledAtMs > finishedNow + 5 * 60_000) {
               if (isDirectPublicPostUrlForScheduler(outcome.url)) {
                 job.firstCommentStatus = "scheduled_followup";
-                job.firstCommentDueAtMs = job.scheduledAtMs + 2 * 60_000;
+                job.firstCommentDueAtMs = job.scheduledAtMs + Math.max(2, firstDelayMin) * 60_000;
                 job.firstCommentError = undefined;
               } else {
                 job.firstCommentStatus = "skipped";
                 job.firstCommentError = "native_schedule_url_pending";
               }
+            } else if (firstDelayMin > 0 && isDirectPublicPostUrlForScheduler(outcome.url)) {
+              job.firstCommentStatus = "scheduled_followup";
+              job.firstCommentDueAtMs = finishedNow + firstDelayMin * 60_000;
+              job.firstCommentError = undefined;
             } else if (this.deps.dispatchFirstComment && isDirectPublicPostUrlForScheduler(outcome.url)) {
               const fcRes = await this.deps
                 .dispatchFirstComment({
@@ -2252,6 +3028,16 @@ export class AutonomousDripScheduler {
             } else {
               job.firstCommentStatus = outcome.firstCommentStatus ?? "skipped";
               job.firstCommentError = outcome.firstCommentReason || "post_url_not_direct";
+            }
+            if (Array.isArray(job.comments) && job.comments[0]) {
+              job.comments[0].status = job.firstCommentStatus;
+              job.comments[0].commentId = job.firstCommentId;
+              job.comments[0].dueAtMs = job.firstCommentDueAtMs;
+              job.comments[0].error = job.firstCommentError;
+              if (job.comments[0].status === "posted" && job.comments[1] && job.comments[1].status === "pending") {
+                job.comments[1].status = "scheduled_followup";
+                job.comments[1].dueAtMs = finishedNow + Math.max(0, job.comments[1].delayMinutes ?? 0) * 60_000;
+              }
             }
           }
           if (job.platform === "VIDEO_BILIBILI" && job.scheduledAtMs > finishedNow) {

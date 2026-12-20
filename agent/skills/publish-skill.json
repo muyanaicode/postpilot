@@ -119,6 +119,54 @@
           "fallbackToBrowser": { "type": "boolean", "default": true }
         }
       }
+    },
+    {
+      "name": "platformSettingsDiscovery",
+      "description": "发现平台动态 settings Schema、反坑规则与工具，支持局部 settings 校验合并、draft↔schedule 切换与下一空槽计算",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "method": { "type": "string" },
+          "jobId": { "type": "string" },
+          "status": { "type": "string", "enum": ["draft", "schedule"] },
+          "settings": { "type": "object" }
+        }
+      }
+    },
+    {
+      "name": "reconcileAndAnalytics",
+      "description": "查询平台与单帖交付统计（缺 releaseId 时返回 missing:true）、补挂 releaseId/直链并重武装延迟评论链",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string", "enum": ["platform", "post", "missing", "connect"] },
+          "id": { "type": "string" },
+          "jobId": { "type": "string" },
+          "releaseId": { "type": "string" },
+          "url": { "type": "string" },
+          "days": { "type": "number" }
+        }
+      }
+    },
+    {
+      "name": "accountGroupsAndEvergreen",
+      "description": "多品牌客户分组管理（Customer Groups）与 30 天 Evergreen 防重复刷屏台账",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["groups", "assign_group", "evergreen_check", "evergreen_record", "evergreen_history"]
+          },
+          "accountId": { "type": "string" },
+          "groupId": { "type": ["string", "null"] },
+          "groupName": { "type": "string" },
+          "contentKey": { "type": "string" },
+          "platform": { "type": "string" },
+          "minCooldownDays": { "type": "number", "default": 30 }
+        }
+      }
     }
   ],
   "triggers": [
@@ -129,12 +177,18 @@
     "recipes",
     "biliup",
     "cdp",
+    "settings",
+    "analytics",
+    "evergreen",
+    "groups",
     "发布",
     "适配",
     "同步",
     "配方",
     "双引擎",
     "draft",
-    "草稿"
+    "草稿",
+    "分组",
+    "常青"
   ]
 }
