@@ -19,6 +19,8 @@ export interface PublicationTarget {
   // "extension" means the adapter observed a platform-side success signal.
   // "user" means a human checked the platform and confirmed it.
   evidence?: { source: "extension" | "user"; url?: string; timestamp: number };
+  firstCommentStatus?: "pending" | "posted" | "scheduled_followup" | "skipped" | "failed";
+  firstCommentReason?: string;
 }
 
 export interface PublicationTask {
@@ -68,6 +70,12 @@ export function publicationUrl(value?: string): string | undefined {
   try {
     const url = new URL(value);
     if (!/^https?:$/.test(url.protocol) || url.username || url.password) return undefined;
+    if ((url.hostname === "youtube.com" || url.hostname.endsWith(".youtube.com")) && url.pathname === "/watch") {
+      const videoId = url.searchParams.get("v")?.trim();
+      if (videoId && /^[A-Za-z0-9_-]{6,32}$/.test(videoId)) {
+        return `https://youtu.be/${encodeURIComponent(videoId)}`;
+      }
+    }
     return `${url.origin}${url.pathname}`;
   } catch {
     return undefined;

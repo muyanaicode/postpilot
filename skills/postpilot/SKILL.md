@@ -55,6 +55,11 @@ node agent/dist/cli.js account-update --profile-id <profileId> --label "Brand Ac
 node agent/dist/cli.js wechat-mp-config
 node agent/dist/cli.js wechat-mp-publish --input article.json
 
+# Global Official APIs (YouTube / LinkedIn / X) with automatic browser fallback & Auto First-Comment CTA
+node agent/dist/cli.js official-api-config
+node agent/dist/cli.js official-api-publish --input post.json --first-comment "Full repo & docs: https://github.com/..."
+node agent/dist/cli.js post-comment --platform VIDEO_YOUTUBE --url "https://youtu.be/<id>" --comment "Pinned CTA link..."
+
 # Reload unpacked extension after local build
 node agent/dist/cli.js extension-reload
 ```
@@ -65,6 +70,7 @@ node agent/dist/cli.js extension-reload
 2. **Zero Screen Hijacking & Zero Occlusion Freeze**: Dedicated `focused: false` silent worker window paired with MV3 service-worker unthrottled timers (`POSTPILOT_UNTHROTTLED_SLEEP`) and `crbug.com/1271527` cross-document redirect self-healing.
 3. **True Per-Platform Adaptation**: Platform-native copy/tag/title rewriting (including strict **zero-punctuation 6–16 char** short-title sanitization for WeChat Channels `VIDEO_WEIXINCHANNEL`, rewriting `0.32%` → `百分之0点32` so Tencent's validator never blocks publishing) + lossless 3:4 & 16:9 canvas cover generation (no cropped faces/titles).
 4. **Open-Core + Cloud Managed Commercial Bridge**: Local MCP/CLI/A2A/BYOK stays free forever; optional Cloud Managed Pro (`$19/mo` / `¥68/mo`), Founders Lifetime Seat Pass (`$79` / `¥299`), and Team Suite (`$79/mo` / `¥399/mo`) add hosted AI copy rewriting credits, unlimited lossless dual-ratio cover studio, fixed-IP WeChat MP API proxy, and Cloud Social Workbench.
+5. **Hybrid Official API + Browser Fallback & Auto First-Comment CTA**: Configure optional OAuth credentials (`~/.postpilot/official-apis.json`, `0600`) for YouTube Data API v3, LinkedIn Posts API v2, and X API v2 for zero-browser headless publishing, with automatic zero-penalty fallback to your signed-in local Chrome whenever quotas (`429`/`403`) or media tiers block API delivery. Attach `firstComment` on any post or queue job to keep external links out of main captions and auto-post the CTA in the comment section (or automatically fire at due time for scheduled posts).
 
 ## 5. Browser Session Persistence & 3-Tier Platform Cookie Lifecycles
 

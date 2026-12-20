@@ -14,8 +14,12 @@ import {
   bridgeDraftVersions,
   bridgeDrafts,
   bridgeEngineExecute,
+  bridgeOfficialApiDeleteConfig,
+  bridgeOfficialApiGetConfig,
+  bridgeOfficialApiSaveConfig,
   bridgeOpenAccountProfile,
   bridgePlatforms,
+  bridgePostComment,
   bridgePublish,
   bridgeQueueCancel,
   bridgeQueueEnqueue,
@@ -73,6 +77,10 @@ const TOOLS = [
         tags: { type: "array", items: { type: "string" } },
         category: { type: "string", description: "可选：平台分区，如 知识 -> 商业财经" },
         original: { type: "boolean", description: "可选：是否声明自制/原创" },
+        firstComment: {
+          type: "string",
+          description: "可选：主帖发布成功后自动发表的第一条评论 CTA（外链放评论区防降权）",
+        },
         scheduledPublishTime: {
           oneOf: [{ type: "number" }, { type: "string" }],
           description: "可选：定时发布时间戳（毫秒）或 ISO 8601 字符串，如 2026-12-17T01:00:00+08:00",
@@ -214,6 +222,7 @@ const TOOLS = [
         contentType: { type: "string", enum: ["dynamic", "article", "video", "podcast"] },
         platforms: { type: "array", items: { type: "string" } },
         autoPublish: { type: "boolean" },
+        firstComment: { type: "string", description: "可选：自动首评 CTA 文案" },
         variants: { type: "object", additionalProperties: true },
         draft: { type: "object", additionalProperties: true, description: "可选：完整 Draft 对象" },
       },
@@ -320,6 +329,7 @@ const TOOLS = [
         content: { type: "string" },
         videoPath: { type: "string" },
         coverPath: { type: "string" },
+        firstComment: { type: "string", description: "可选：发布成功后自动发送的第一条评论 CTA（可含外链）" },
         variants: { type: "object", additionalProperties: true },
       },
     },
@@ -359,6 +369,7 @@ const TOOLS = [
         description: { type: "string" },
         tags: { type: "array", items: { type: "string" } },
         category: { type: "string" },
+        firstComment: { type: "string", description: "可选：更新自动首评 CTA 文案（传空字符串可清除）" },
         scheduledPublishTime: { type: ["string", "number"], description: "新的排期 ISO 时间或毫秒时间戳" },
         accountId: { type: "string" },
         accountName: { type: "string" },
@@ -449,6 +460,49 @@ const TOOLS = [
         publishMode: { type: "string", enum: ["freepublish", "draft_only"] },
       },
       required: ["title", "contentHtml"],
+    },
+  },
+  {
+    name: "postpilot_official_api_config",
+    description:
+      "读取、保存或删除海外官方 API（YouTube Data API v3 / LinkedIn Posts API v2 / X API v2）本地凭据（0600 存储，绝不回显明文；默认开启配额/限流自动回退本地浏览器）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        action: { type: "string", enum: ["get", "save", "delete"], default: "get" },
+        id: { type: "string", description: "可选：连接器 ID" },
+        provider: { type: "string", enum: ["youtube", "linkedin", "x"], description: "官方 API 平台" },
+        label: { type: "string" },
+        enabled: { type: "boolean", default: true },
+        fallbackToBrowser: { type: "boolean", default: true },
+        clientId: { type: "string" },
+        clientSecret: { type: "string" },
+        accessToken: { type: "string" },
+        refreshToken: { type: "string" },
+        authorUrn: { type: "string", description: "可选：LinkedIn urn:li:person:... 或 urn:li:organization:..." },
+        privacyStatus: { type: "string", enum: ["public", "unlisted", "private"] },
+        verify: { type: "boolean", default: true },
+      },
+    },
+  },
+  {
+    name: "postpilot_post_comment",
+    description:
+      "在已发布的帖子/视频下自动追加第一条评论 CTA（优先走官方 API，未配置或受限时自动使用本地登录浏览器）。",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        platform: {
+          type: "string",
+          description: "平台 ID，如 VIDEO_YOUTUBE / DYNAMIC_X / DYNAMIC_LINKEDIN / VIDEO_BILIBILI",
+        },
+        url: { type: "string", description: "帖子或视频公开链接" },
+        remoteId: { type: "string", description: "可选：官方 API 返回的远端 ID（视频 ID / Tweet ID / URN）" },
+        comment: { type: "string", description: "第一条评论正文" },
+        accountId: { type: "string" },
+        profileId: { type: "string" },
+      },
+      required: ["platform", "comment"],
     },
   },
 ];
@@ -556,6 +610,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
               tags: Array.isArray(a.tags) ? a.tags.filter((tag: unknown) => typeof tag === "string") : [],
               ...(typeof a.category === "string" ? { category: a.category } : {}),
               ...(typeof a.original === "boolean" ? { original: a.original } : {}),
+              ...(typeof a.firstComment === "string" && a.firstComment.trim()
+                ? { firstComment: a.firstComment.trim() }
+                : {}),
               ...(a.scheduledPublishTime !== undefined ? { scheduledPublishTime: a.scheduledPublishTime } : {}),
               ...(typeof a.videoPath === "string" ? { videoPath: a.videoPath } : {}),
               ...(typeof a.coverPath === "string" ? { coverPath: a.coverPath } : {}),
@@ -701,6 +758,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
               contentType: a.contentType ?? "dynamic",
               platforms: Array.isArray(a.platforms) ? a.platforms : [],
               autoPublish: a.autoPublish === true,
+              ...(typeof a.firstComment === "string" ? { firstComment: a.firstComment } : {}),
               variants: a.variants && typeof a.variants === "object" ? a.variants : {},
             };
       if (Number.isInteger(a.version)) draft.version = a.version;
@@ -921,6 +979,47 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
       try {
         return jsonResult(await bridgeWeChatMpPublish(a));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_official_api_config": {
+      const op = a.action === "save" || a.action === "delete" ? a.action : "get";
+      try {
+        if (op === "get") {
+          return jsonResult(await bridgeOfficialApiGetConfig());
+        }
+        if (op === "delete") {
+          const key = typeof a.id === "string" ? a.id : typeof a.provider === "string" ? a.provider : undefined;
+          return jsonResult(await bridgeOfficialApiDeleteConfig(key));
+        }
+        const { action: _action, ...payload } = a;
+        return jsonResult(await bridgeOfficialApiSaveConfig(payload));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_post_comment": {
+      const platform = typeof a.platform === "string" ? a.platform.trim() : "";
+      const comment = typeof a.comment === "string" ? a.comment.trim() : "";
+      const postUrl = typeof a.url === "string" && a.url.trim() ? a.url.trim() : undefined;
+      const remoteId = typeof a.remoteId === "string" && a.remoteId.trim() ? a.remoteId.trim() : undefined;
+      if (!platform || !comment || (!postUrl && !remoteId)) {
+        return bridgeFailure(new Error("INVALID_INPUT"));
+      }
+      try {
+        return jsonResult(
+          await bridgePostComment({
+            platform,
+            comment,
+            ...(postUrl ? { url: postUrl } : {}),
+            ...(remoteId ? { remoteId } : {}),
+            ...(typeof a.accountId === "string" && a.accountId.trim() ? { accountId: a.accountId.trim() } : {}),
+            ...(typeof a.profileId === "string" && a.profileId.trim() ? { profileId: a.profileId.trim() } : {}),
+          }),
+        );
       } catch (error) {
         return bridgeFailure(error);
       }

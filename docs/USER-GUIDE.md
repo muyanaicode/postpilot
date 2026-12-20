@@ -62,6 +62,8 @@ PostPilot 内置持久化自主排期队列，遵循「单飞防抢焦点 + 跨�
   - **高频宽松档（单号 8–15 条/24h）**：Threads `8` 条、微博 `15` 条（平台公域推荐红线 50 条）、X `15` 条（免费号硬上限 50 条）。
   - 如在同平台接入了多个隔离账号空间，每个账号独立计算上述配额，互不抢占。
 - **平台时长与短标题硬规则**：抖音单条视频硬上限 **60 分钟**、快手硬上限 **15 分钟**；超长视频（如 95 分钟原版）请投放支持长片的 B 站、视频号、小红书、知乎、微博、YouTube。**微信视频号短标题（6–16 字）严禁任何标点或特殊符号**（仅允许中文、英文字母、数字与空格），PostPilot 会在工作台体检、AI 改写、排期入队与页面填充全链路自动把小数与百分比改写为纯文字（如 `0.32%` → `百分之0点32`），并实时防错避免短标题锁死「发表」按钮。
+- **发布后自动首评引流（Auto First-Comment CTA）**：在工作台、排期编辑弹窗、CLI（`--first-comment`）或 MCP（`firstComment` / `variants.<platform>.firstComment`）中填写首评文案，即可把 GitHub / 官网 / 预约链接移至评论区，避免正文外链降权；主贴发出或到点生效后自动补发首评，且评论受限绝不影响主贴成功结果。
+- **海外官方 OAuth API + 真实浏览器双轨自动回退（YouTube / LinkedIn / X）**：在 **「智能体中心 → 海外官方 API 混合双轨连接器」** 或 CLI（`official-api-save` / `official-api-status` / `official-api-remove`）中可按需填写 YouTube、LinkedIn、X 官方 OAuth 凭据（仅保存在本机 `~/.postpilot/official-apis.json`，绝不上传云端、保存后永不回显）；遇到未配置、配额/频率受限（429/401）或不支持的媒体类型时，调度器会自动零惩罚回退至本机已登录浏览器完成发布。
 
 ---
 
@@ -147,6 +149,8 @@ The answer has two layers: **100% persistent locally in your browser profile**, 
 | **Tier C · Short-Lived Strict Security** | **WeChat Channels** (`channels.weixin.qq.com`) | **~1–3 days** | Tencent enforces short web session TTLs and offers no official passwordless creator video API. **Workaround**: Batch-schedule upcoming videos via PostPilot's **Native Scheduling** while signed in—once scheduled, Tencent servers publish on time even after the web tab expires. |
 
 - **Exception — Certified WeChat Official Account Articles**: Configure Official `AppID` + `AppSecret` + fixed egress IP whitelist in **Agent Hub** for **truly permanent, QR-free official API publishing**.
+- **Auto First-Comment CTA (`firstComment`)**: Add an optional first comment in Workbench, Queue Edit, CLI (`--first-comment`), or MCP (`firstComment`) so external links stay in comments instead of main copy—posted automatically right after main publication without ever failing a succeeded main post.
+- **Hybrid Global Official APIs (`YouTube`, `LinkedIn`, `X`)**: Configure optional local-only OAuth tokens in **Agent Hub** or via CLI (`official-api-save` -> `~/.postpilot/official-apis.json`, never uploaded or echoed) for quiet background delivery; whenever unconfigured, rate-limited, or handling unsupported media formats, PostPilot automatically falls back to your signed-in local browser with zero retry penalty.
 
 ### Layer 3 — Habits to Maximize Session Longevity
 1. **Keep a stable egress IP** (especially for Meta platforms, X, and TikTok; avoid frequent cross-country proxy hopping).

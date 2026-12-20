@@ -38,6 +38,7 @@ export function applyVariant<T extends object>(data: T, v?: Variant): T {
     "category",
     "original",
     "collectionId",
+    "firstComment",
   ] as const) {
     if (v[key] !== undefined) (patch as Record<string, unknown>)[key] = v[key];
   }

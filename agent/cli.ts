@@ -13,8 +13,13 @@ import {
   bridgeDraftSave,
   bridgeDrafts,
   bridgeEngineExecute,
+  bridgeOfficialApiDeleteConfig,
+  bridgeOfficialApiGetConfig,
+  bridgeOfficialApiPublish,
+  bridgeOfficialApiSaveConfig,
   bridgeOpenAccountProfile,
   bridgePlatforms,
+  bridgePostComment,
   bridgePublish,
   bridgeQueueCancel,
   bridgeQueueEnqueue,
@@ -110,6 +115,11 @@ async function main() {
       hash: { type: "string" },
       "ui-action": { type: "string" },
       "job-id": { type: "string" },
+      "first-comment": { type: "string" },
+      provider: { type: "string" },
+      url: { type: "string" },
+      comment: { type: "string" },
+      delete: { type: "boolean" },
       help: { type: "boolean" },
     },
   });
@@ -148,6 +158,9 @@ async function main() {
         "extension-reload",
         "wechat-mp-config",
         "wechat-mp-publish",
+        "official-api-config",
+        "official-api-publish",
+        "post-comment",
         "recipes",
         "recipes-sync",
         "engine-publish",
@@ -160,7 +173,7 @@ async function main() {
         ai: "cloud-console",
         iam: "rfc8628-device-flow",
         recipes: "ed25519-cloud",
-        engines: ["dom-recipe", "biliup", "cdp"],
+        engines: ["dom-recipe", "biliup", "cdp", "wechat-mp-api", "official-apis"],
         drafts: "bridge",
         publish: "bridge",
         accounts: "bridge",
@@ -362,6 +375,9 @@ async function main() {
   }
   if (command === "queue-enqueue") {
     const data = await readInput(values);
+    if (typeof values["first-comment"] === "string" && values["first-comment"].trim()) {
+      data.firstComment = values["first-comment"].trim();
+    }
     return await bridgeQueueEnqueue(data);
   }
   if (command === "queue-resume") {
@@ -403,6 +419,9 @@ async function main() {
     }
     if (typeof values["account-id"] === "string" && values["account-id"].trim()) {
       basePatch.accountId = values["account-id"].trim();
+    }
+    if (typeof values["first-comment"] === "string") {
+      basePatch.firstComment = values["first-comment"];
     }
     return await bridgeQueueUpdate(jobId, basePatch);
   }
@@ -527,6 +546,71 @@ async function main() {
     const data = await readInput(values);
     return await bridgeWeChatMpPublish(data);
   }
+  if (command === "official-api-config") {
+    const data = await readOptionalInput(values);
+    const shouldDelete = values.delete === true || data.delete === true;
+    const providerKey =
+      (typeof values.provider === "string" && values.provider.trim()) ||
+      (typeof values.id === "string" && values.id.trim()) ||
+      (typeof data.id === "string" && data.id.trim()) ||
+      (typeof data.provider === "string" && data.provider.trim()) ||
+      undefined;
+    if (shouldDelete) {
+      return await bridgeOfficialApiDeleteConfig(providerKey);
+    }
+    if (Object.keys(data).length === 0 && !values.provider) {
+      return await bridgeOfficialApiGetConfig();
+    }
+    return await bridgeOfficialApiSaveConfig({
+      ...data,
+      ...(values.provider ? { provider: values.provider } : {}),
+      ...(values.label ? { label: values.label } : {}),
+    });
+  }
+  if (command === "official-api-publish") {
+    const data = await readInput(values);
+    if (typeof values.platform === "string" && values.platform.trim()) {
+      data.platform = values.platform.trim();
+    }
+    if (typeof values["first-comment"] === "string" && values["first-comment"].trim()) {
+      data.firstComment = values["first-comment"].trim();
+    }
+    return await bridgeOfficialApiPublish(data);
+  }
+  if (command === "post-comment") {
+    const data = await readOptionalInput(values);
+    const platform =
+      (typeof values.platform === "string" && values.platform.trim()) ||
+      (typeof data.platform === "string" && data.platform.trim()) ||
+      "";
+    const comment =
+      (typeof values.comment === "string" && values.comment.trim()) ||
+      (typeof values["first-comment"] === "string" && values["first-comment"].trim()) ||
+      (typeof data.comment === "string" && data.comment.trim()) ||
+      "";
+    const postUrl =
+      (typeof values.url === "string" && values.url.trim()) ||
+      (typeof data.url === "string" && data.url.trim()) ||
+      undefined;
+    const remoteId = typeof data.remoteId === "string" && data.remoteId.trim() ? data.remoteId.trim() : undefined;
+    if (!platform || !comment || (!postUrl && !remoteId)) fail("INVALID_INPUT");
+    return await bridgePostComment({
+      platform,
+      comment,
+      ...(postUrl ? { url: postUrl } : {}),
+      ...(remoteId ? { remoteId } : {}),
+      ...(typeof values["account-id"] === "string" && values["account-id"].trim()
+        ? { accountId: values["account-id"].trim() }
+        : typeof data.accountId === "string"
+          ? { accountId: data.accountId }
+          : {}),
+      ...(typeof values["profile-id"] === "string" && values["profile-id"].trim()
+        ? { profileId: values["profile-id"].trim() }
+        : typeof data.profileId === "string"
+          ? { profileId: data.profileId }
+          : {}),
+    });
+  }
   if (command === "recipes") return await bridgeRecipes();
   if (command === "recipes-sync") {
     const data = await readOptionalInput(values);
@@ -603,6 +687,11 @@ async function main() {
             tags: Array.isArray(data.tags) ? data.tags : [],
             ...(typeof data.category === "string" ? { category: data.category } : {}),
             ...(typeof data.original === "boolean" ? { original: data.original } : {}),
+            ...(typeof values["first-comment"] === "string" && values["first-comment"].trim()
+              ? { firstComment: values["first-comment"].trim() }
+              : typeof data.firstComment === "string" && data.firstComment.trim()
+                ? { firstComment: data.firstComment.trim() }
+                : {}),
             ...(data.scheduledPublishTime !== undefined ? { scheduledPublishTime: data.scheduledPublishTime } : {}),
             ...(typeof data.videoPath === "string" ? { videoPath: data.videoPath } : {}),
             ...(typeof data.coverPath === "string" ? { coverPath: data.coverPath } : {}),

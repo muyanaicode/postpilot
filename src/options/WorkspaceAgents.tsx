@@ -183,6 +183,35 @@ interface AutonomousJobItem {
   humanActionReason?: string;
   lastReason?: string;
   lastError?: string;
+  firstComment?: string;
+  firstCommentStatus?: "pending" | "posted" | "scheduled_followup" | "skipped" | "failed";
+  firstCommentError?: string;
+}
+
+interface OfficialApiConnectorSummaryItem {
+  id: string;
+  provider: "youtube" | "linkedin" | "x";
+  label: string;
+  enabled: boolean;
+  fallbackToBrowser: boolean;
+  configured: boolean;
+  tokenMasked?: string;
+  clientIdMasked?: string;
+  hasRefreshToken: boolean;
+  authorUrn?: string;
+  channelTitle?: string;
+  username?: string;
+  privacyStatus?: "public" | "unlisted" | "private";
+  verifiedAt: string | null;
+  lastError: string | null;
+  updatedAt: string;
+}
+
+interface OfficialApiConfigResponse {
+  ok?: boolean;
+  configured?: boolean;
+  connectors?: OfficialApiConnectorSummaryItem[];
+  error?: string;
 }
 
 function toLocalDatetimeInput(value?: string | number): string {
@@ -357,6 +386,7 @@ export default function WorkspaceAgents({
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
   const [editTags, setEditTags] = useState("");
+  const [editFirstComment, setEditFirstComment] = useState("");
   const [editScheduledAt, setEditScheduledAt] = useState("");
   const [editAccountId, setEditAccountId] = useState("");
   const [editErrors, setEditErrors] = useState<{ title?: string; scheduledAt?: string; form?: string }>({});
@@ -376,6 +406,33 @@ export default function WorkspaceAgents({
   const [wechatPublishMode, setWechatPublishMode] = useState<"freepublish" | "draft_only">("freepublish");
   const [savingWechat, setSavingWechat] = useState(false);
   const [wechatNotice, setWechatNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [officialApiConfig, setOfficialApiConfig] = useState<OfficialApiConfigResponse | null>(null);
+  const [officialProvider, setOfficialProvider] = useState<"youtube" | "linkedin" | "x">("youtube");
+  const [officialLabel, setOfficialLabel] = useState("");
+  const [officialAccessToken, setOfficialAccessToken] = useState("");
+  const [officialRefreshToken, setOfficialRefreshToken] = useState("");
+  const [officialClientId, setOfficialClientId] = useState("");
+  const [officialClientSecret, setOfficialClientSecret] = useState("");
+  const [officialAuthorUrn, setOfficialAuthorUrn] = useState("");
+  const [officialPrivacy, setOfficialPrivacy] = useState<"public" | "unlisted" | "private">("public");
+  const [officialFallback, setOfficialFallback] = useState(true);
+  const [officialErrors, setOfficialErrors] = useState<{
+    token?: string;
+    refreshPair?: string;
+    authorUrn?: string;
+    form?: string;
+  }>({});
+  const [officialTouched, setOfficialTouched] = useState<{
+    token?: boolean;
+    refreshPair?: boolean;
+    authorUrn?: boolean;
+  }>({});
+  const [savingOfficialApi, setSavingOfficialApi] = useState(false);
+  const [officialNotice, setOfficialNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const officialTokenInputRef = useRef<HTMLInputElement | null>(null);
+  const officialClientIdInputRef = useRef<HTMLInputElement | null>(null);
+  const officialAuthorUrnInputRef = useRef<HTMLInputElement | null>(null);
 
   const [accountsSnapshot, setAccountsSnapshot] = useState<ConnectedAccountsSnapshot | null>(null);
   const [probingAccounts, setProbingAccounts] = useState(false);
@@ -429,7 +486,7 @@ export default function WorkspaceAgents({
       const base = imgCfg.url?.trim() ? imgCfg.url.trim().replace(/\/+$/, "") : DEFAULT_STUDIO_ENDPOINT;
       setStudioUrl(base);
 
-      const [extRes, relayInfo, nextCatalog, autoStatus, wxCfg, acctRes] = await Promise.all([
+      const [extRes, relayInfo, nextCatalog, autoStatus, wxCfg, officialCfg, acctRes] = await Promise.all([
         sendRuntimeMessage<ExtensionAgentStatus>({ action: "POSTPILOT_AGENT_STATUS" }),
         sendRuntimeMessage<CloudRelayResponse>({ action: "POSTPILOT_CLOUD_AGENT_INFO" }),
         fetchCommercialCatalog(activeBrand, lang),
@@ -438,6 +495,7 @@ export default function WorkspaceAgents({
           action: "POSTPILOT_WECHAT_MP_GET_CONFIG",
           preferredOrigin: activeOrigin,
         }),
+        sendRuntimeMessage<OfficialApiConfigResponse>({ action: "POSTPILOT_OFFICIAL_API_GET_CONFIG" }),
         sendRuntimeMessage<{ ok?: boolean; snapshot?: ConnectedAccountsSnapshot }>({
           action: "POSTPILOT_GET_CONNECTED_ACCOUNTS",
         }),
@@ -455,6 +513,9 @@ export default function WorkspaceAgents({
         setWechatConfig(wxCfg);
         if (wxCfg.accountType) setWechatAccountType(wxCfg.accountType);
         if (wxCfg.defaultPublishMode) setWechatPublishMode(wxCfg.defaultPublishMode);
+      }
+      if (officialCfg?.ok) {
+        setOfficialApiConfig(officialCfg);
       }
       if (acctRes?.ok && acctRes.snapshot) {
         setAccountsSnapshot(acctRes.snapshot);
@@ -1136,6 +1197,7 @@ export default function WorkspaceAgents({
     setEditTitle(job.title || "");
     setEditContent(job.content || "");
     setEditTags(Array.isArray(job.tags) ? job.tags.join(", ") : "");
+    setEditFirstComment(job.firstComment || "");
     setEditScheduledAt(toLocalDatetimeInput(job.scheduledAt || job.scheduledAtMs));
     setEditAccountId(job.accountId || "");
     setEditErrors({});
@@ -1173,6 +1235,7 @@ export default function WorkspaceAgents({
         title: editTitle.trim(),
         content: editContent,
         tags: parsedTags,
+        firstComment: editFirstComment.trim(),
       };
       if (editScheduledAt.trim()) {
         const parsedMs = new Date(editScheduledAt).getTime();
@@ -1674,6 +1737,148 @@ export default function WorkspaceAgents({
       });
     } finally {
       setSavingWechat(false);
+    }
+  }
+
+  function validateOfficialApiFields(
+    provider: "youtube" | "linkedin" | "x",
+    accessToken: string,
+    refreshToken: string,
+    clientId: string,
+    authorUrn: string,
+  ): { token?: string; refreshPair?: string; authorUrn?: string } {
+    const next: { token?: string; refreshPair?: string; authorUrn?: string } = {};
+    if (!accessToken.trim() && !refreshToken.trim()) {
+      next.token = isZh ? "请至少填写 Access Token 或 Refresh Token。" : "Provide an Access Token or Refresh Token.";
+    }
+    if (refreshToken.trim() && !clientId.trim()) {
+      next.refreshPair = isZh
+        ? "使用 Refresh Token 自动续期时请填写 Client ID。"
+        : "Client ID is required when using a Refresh Token.";
+    }
+    if (provider === "linkedin" && authorUrn.trim() && !authorUrn.trim().startsWith("urn:li:")) {
+      next.authorUrn = isZh
+        ? "LinkedIn 作者标识需以 urn:li: 开头（例如 urn:li:person:...）。"
+        : "LinkedIn Author URN must start with urn:li: (e.g. urn:li:person:...).";
+    }
+    return next;
+  }
+
+  async function handleSaveOfficialApiConfig(event: React.FormEvent) {
+    event.preventDefault();
+    const errs = validateOfficialApiFields(
+      officialProvider,
+      officialAccessToken,
+      officialRefreshToken,
+      officialClientId,
+      officialAuthorUrn,
+    );
+    if (errs.token || errs.refreshPair || errs.authorUrn) {
+      setOfficialErrors(errs);
+      setOfficialTouched({ token: true, refreshPair: true, authorUrn: true });
+      if (errs.token) {
+        officialTokenInputRef.current?.focus();
+      } else if (errs.refreshPair) {
+        officialClientIdInputRef.current?.focus();
+      } else if (errs.authorUrn) {
+        officialAuthorUrnInputRef.current?.focus();
+      }
+      return;
+    }
+    setSavingOfficialApi(true);
+    setOfficialErrors({});
+    setOfficialNotice(null);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        saved?: boolean;
+        verified?: boolean;
+        summary?: OfficialApiConfigResponse;
+        error?: string;
+        verifyError?: string | { code?: string; errmsg?: string };
+      }>({
+        action: "POSTPILOT_OFFICIAL_API_SAVE_CONFIG",
+        provider: officialProvider,
+        label: officialLabel.trim() || undefined,
+        enabled: true,
+        fallbackToBrowser: officialFallback,
+        accessToken: officialAccessToken.trim() || undefined,
+        refreshToken: officialRefreshToken.trim() || undefined,
+        clientId: officialClientId.trim() || undefined,
+        clientSecret: officialClientSecret.trim() || undefined,
+        authorUrn: officialProvider === "linkedin" ? officialAuthorUrn.trim() || undefined : undefined,
+        privacyStatus: officialProvider === "youtube" ? officialPrivacy : undefined,
+        verify: true,
+      });
+      if (resp?.ok || resp?.saved) {
+        if (resp.summary) {
+          setOfficialApiConfig({ ok: true, ...resp.summary });
+        } else {
+          const refreshed = await sendRuntimeMessage<OfficialApiConfigResponse>({
+            action: "POSTPILOT_OFFICIAL_API_GET_CONFIG",
+          });
+          if (refreshed?.ok) setOfficialApiConfig(refreshed);
+        }
+        setOfficialAccessToken("");
+        setOfficialRefreshToken("");
+        setOfficialClientSecret("");
+        setOfficialTouched({});
+        const verifyErrText = typeof resp.verifyError === "string" ? resp.verifyError : resp.verifyError?.errmsg || "";
+        setOfficialNotice({
+          ok: true,
+          text:
+            resp.verified === false
+              ? isZh
+                ? `已本地保存凭据，但在线校验未通过（${verifyErrText || "请核对权限或 Token"}）；若开启自动回退仍可经浏览器发布。`
+                : `Saved locally, but verification failed (${verifyErrText || "check scopes/token"}); browser fallback stays active.`
+              : isZh
+                ? "已保存并验证官方 API 凭据（仅存于本机私密配置，绝不回显明文）。"
+                : "Saved and verified Official API credentials locally (never echoed in plaintext).",
+        });
+      } else {
+        setOfficialErrors({
+          form:
+            resp?.error ||
+            (isZh
+              ? "保存失败，请确认本机发布服务在线后重试。"
+              : "Failed to save credentials. Make sure the local service is online."),
+        });
+      }
+    } finally {
+      setSavingOfficialApi(false);
+    }
+  }
+
+  async function handleDeleteOfficialApiConfig(idOrProvider: string) {
+    setSavingOfficialApi(true);
+    setOfficialNotice(null);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        deleted?: boolean;
+        summary?: OfficialApiConfigResponse;
+      }>({
+        action: "POSTPILOT_OFFICIAL_API_SAVE_CONFIG",
+        delete: true,
+        id: idOrProvider,
+        provider: idOrProvider,
+      });
+      if (resp?.summary) {
+        setOfficialApiConfig({ ok: true, ...resp.summary });
+      } else {
+        const refreshed = await sendRuntimeMessage<OfficialApiConfigResponse>({
+          action: "POSTPILOT_OFFICIAL_API_GET_CONFIG",
+        });
+        if (refreshed?.ok) setOfficialApiConfig(refreshed);
+      }
+      setOfficialNotice({
+        ok: true,
+        text: isZh
+          ? "已移除该官方 API 连接器，该渠道已恢复为本地浏览器直连发布。"
+          : "Disconnected Official API connector; channel reverted to local browser delivery.",
+      });
+    } finally {
+      setSavingOfficialApi(false);
     }
   }
 
@@ -2695,6 +2900,11 @@ export default function WorkspaceAgents({
                           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
                             <strong>{getPlainPlatformName(job.platform, isZh)}</strong>
                             <span className={badgeClass}>{statusLabel}</span>
+                            {job.firstComment?.trim() && (
+                              <span className="pp-pill-badge pp-pill-ok" data-first-comment-badge>
+                                {isZh ? "首评 CTA" : "1st Comment"}
+                              </span>
+                            )}
                             <span style={{ fontWeight: 500 }}>{job.title || (isZh ? "未命名内容" : "Untitled")}</span>
                           </div>
                           <small className="pp-muted">
@@ -2962,6 +3172,7 @@ export default function WorkspaceAgents({
                 </label>
                 <input
                   id="pp-edit-job-tags-input"
+                  name="tags"
                   type="text"
                   data-field="edit-job-tags"
                   style={{ fontSize: 16 }}
@@ -2969,6 +3180,27 @@ export default function WorkspaceAgents({
                   onChange={(e) => setEditTags(e.target.value)}
                   placeholder={
                     isZh ? "例如：AI工具, 跨境运营, 内容增长" : "e.g. AI tools, creator workflow, publishing"
+                  }
+                />
+              </div>
+
+              <div className="pp-field">
+                <label htmlFor="pp-edit-job-first-comment-input">
+                  {isZh ? "自动首评 CTA（可选 · 外链放评论区防降权）" : "Auto First-Comment CTA (Optional)"}
+                </label>
+                <textarea
+                  id="pp-edit-job-first-comment-input"
+                  name="firstComment"
+                  rows={2}
+                  maxLength={1000}
+                  data-field="edit-job-first-comment"
+                  style={{ fontSize: 16 }}
+                  value={editFirstComment}
+                  onChange={(e) => setEditFirstComment(e.target.value)}
+                  placeholder={
+                    isZh
+                      ? "主帖发布后自动追加的第一条评论（留空则不发首评）"
+                      : "Posted automatically as the first comment after publishing (leave blank to disable)"
                   }
                 />
               </div>
@@ -3329,6 +3561,332 @@ export default function WorkspaceAgents({
             </output>
           )}
         </form>
+      </div>
+
+      {/* Panel 3c: Global Official API Hybrid Connectors (YouTube / LinkedIn / X with Seamless Browser Fallback) */}
+      <div className="pp-panel pp-settings-panel" data-panel="global-official-apis">
+        <div className="pp-agent-hero-head">
+          <h2>
+            <Globe size={16} aria-hidden="true" />
+            <span>
+              {isZh
+                ? "海外官方 API 混合直连（YouTube / LinkedIn / X）"
+                : "Global Official API Hybrid Connectors (YouTube / LinkedIn / X)"}
+            </span>
+          </h2>
+          <span className={`pp-pill-badge ${officialApiConfig?.configured ? "pp-pill-ok" : "pp-pill-warn"}`}>
+            {officialApiConfig?.configured
+              ? isZh
+                ? `已配置 ${officialApiConfig.connectors?.length ?? 0} 个`
+                : `${officialApiConfig.connectors?.length ?? 0} Configured`
+              : isZh
+                ? "未配置（默认走本地浏览器）"
+                : "Browser Mode (Default)"}
+          </span>
+        </div>
+        <p className="pp-muted">
+          {isZh
+            ? "可选接入官方 OAuth 凭据实现无浏览器静默发布与自动首评；若遇到 API 日配额耗尽、权限受限或媒体类型限制，调度器将自动无损回退至本地已登录 Chrome 完成投递。所有令牌仅存于本机且保存后永不回显。"
+            : "Optionally connect OAuth credentials for headless API publishing and first-comment CTAs. Whenever API quotas, scopes, or media tiers block delivery, PostPilot seamlessly falls back to your signed-in local Chrome with zero retry loss. Tokens stay local and are never echoed back."}
+        </p>
+        {Array.isArray(officialApiConfig?.connectors) && officialApiConfig.connectors.length > 0 && (
+          <ul className="pp-auto-matrix" style={{ marginBottom: 12 }} data-official-api-list>
+            {officialApiConfig.connectors.map((conn) => (
+              <li key={conn.id}>
+                <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                  <span className={`pp-dot ${conn.lastError ? "pp-dot-warn" : "pp-dot-ok"}`} aria-hidden="true" />
+                  <strong>{conn.label}</strong>
+                  <span className="pp-account-meta">{conn.provider.toUpperCase()}</span>
+                  {conn.tokenMasked && <span className="pp-account-meta">{conn.tokenMasked}</span>}
+                  {conn.fallbackToBrowser && (
+                    <span className="pp-pill-badge pp-pill-ok">{isZh ? "自动回退浏览器" : "Browser Fallback"}</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={savingOfficialApi}
+                  onClick={() => void handleDeleteOfficialApiConfig(conn.id)}>
+                  {isZh ? "解绑" : "Disconnect"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <details data-official-api-form-disclosure>
+          <summary style={{ cursor: "pointer", fontWeight: 500 }}>
+            {isZh ? "添加或更新官方 API 连接器" : "Add or Update Official API Connector"}
+          </summary>
+          <form
+            noValidate
+            onSubmit={(e) => void handleSaveOfficialApiConfig(e)}
+            className="pp-settings-fields"
+            style={{ marginTop: 10 }}>
+            <div className="pp-field">
+              <label htmlFor="pp-official-api-provider">{isZh ? "目标平台" : "Platform Provider"}</label>
+              <select
+                id="pp-official-api-provider"
+                name="provider"
+                data-field="official-api-provider"
+                style={{ fontSize: 16 }}
+                value={officialProvider}
+                onChange={(e) => {
+                  const nextProv = e.target.value as "youtube" | "linkedin" | "x";
+                  setOfficialProvider(nextProv);
+                  setOfficialErrors({});
+                }}>
+                <option value="youtube">YouTube Data API v3</option>
+                <option value="linkedin">LinkedIn Posts API v2</option>
+                <option value="x">X API v2</option>
+              </select>
+            </div>
+            <div className="pp-field">
+              <label htmlFor="pp-official-api-label">
+                {isZh ? "连接器备注名称（可选）" : "Connector Label (Optional)"}
+              </label>
+              <input
+                id="pp-official-api-label"
+                name="label"
+                type="text"
+                data-field="official-api-label"
+                style={{ fontSize: 16 }}
+                value={officialLabel}
+                onChange={(e) => setOfficialLabel(e.target.value)}
+                placeholder={isZh ? "例如：YouTube 主频道" : "e.g. Main YouTube Channel"}
+              />
+            </div>
+            <div className="pp-field">
+              <label htmlFor="pp-official-api-access-token">
+                {isZh ? "Access Token（仅存本机，不回显）" : "Access Token (Local Only, Never Echoed)"}
+              </label>
+              <input
+                ref={officialTokenInputRef}
+                id="pp-official-api-access-token"
+                name="accessToken"
+                type="password"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                data-field="official-api-access-token"
+                style={{ fontSize: 16 }}
+                value={officialAccessToken}
+                aria-invalid={Boolean(officialErrors.token)}
+                aria-describedby={officialErrors.token ? "pp-official-api-token-error" : undefined}
+                onBlur={() => {
+                  setOfficialTouched((prev) => ({ ...prev, token: true }));
+                  const nextErr = validateOfficialApiFields(
+                    officialProvider,
+                    officialAccessToken,
+                    officialRefreshToken,
+                    officialClientId,
+                    officialAuthorUrn,
+                  );
+                  setOfficialErrors((prev) => ({ ...prev, token: nextErr.token }));
+                }}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setOfficialAccessToken(val);
+                  if (officialTouched.token && (val.trim() || officialRefreshToken.trim())) {
+                    setOfficialErrors((prev) => ({ ...prev, token: undefined }));
+                  }
+                }}
+                placeholder="OAuth 2.0 Access Token"
+              />
+              {officialErrors.token && (
+                <p id="pp-official-api-token-error" className="pp-field-error" role="alert">
+                  {officialErrors.token}
+                </p>
+              )}
+            </div>
+            <div className="pp-field">
+              <label htmlFor="pp-official-api-refresh-token">
+                {isZh ? "Refresh Token（可选 · 自动续期）" : "Refresh Token (Optional · Auto-Refresh)"}
+              </label>
+              <input
+                id="pp-official-api-refresh-token"
+                name="refreshToken"
+                type="password"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                data-field="official-api-refresh-token"
+                style={{ fontSize: 16 }}
+                value={officialRefreshToken}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setOfficialRefreshToken(val);
+                  if (officialTouched.token && (val.trim() || officialAccessToken.trim())) {
+                    setOfficialErrors((prev) => ({ ...prev, token: undefined }));
+                  }
+                }}
+                placeholder="OAuth 2.0 Refresh Token"
+              />
+            </div>
+            <div className="pp-field">
+              <label htmlFor="pp-official-api-client-id">
+                {isZh ? "OAuth Client ID（配合 Refresh Token 续期）" : "OAuth Client ID (For Refresh Token)"}
+              </label>
+              <input
+                ref={officialClientIdInputRef}
+                id="pp-official-api-client-id"
+                name="clientId"
+                type="text"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                data-field="official-api-client-id"
+                style={{ fontSize: 16 }}
+                value={officialClientId}
+                aria-invalid={Boolean(officialErrors.refreshPair)}
+                aria-describedby={officialErrors.refreshPair ? "pp-official-api-client-error" : undefined}
+                onBlur={() => {
+                  setOfficialTouched((prev) => ({ ...prev, refreshPair: true }));
+                  const nextErr = validateOfficialApiFields(
+                    officialProvider,
+                    officialAccessToken,
+                    officialRefreshToken,
+                    officialClientId,
+                    officialAuthorUrn,
+                  );
+                  setOfficialErrors((prev) => ({ ...prev, refreshPair: nextErr.refreshPair }));
+                }}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setOfficialClientId(val);
+                  if (officialTouched.refreshPair && (val.trim() || !officialRefreshToken.trim())) {
+                    setOfficialErrors((prev) => ({ ...prev, refreshPair: undefined }));
+                  }
+                }}
+                placeholder="Client ID"
+              />
+              {officialErrors.refreshPair && (
+                <p id="pp-official-api-client-error" className="pp-field-error" role="alert">
+                  {officialErrors.refreshPair}
+                </p>
+              )}
+            </div>
+            <div className="pp-field">
+              <label htmlFor="pp-official-api-client-secret">
+                {isZh ? "OAuth Client Secret（可选）" : "OAuth Client Secret (Optional)"}
+              </label>
+              <input
+                id="pp-official-api-client-secret"
+                name="clientSecret"
+                type="password"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                data-field="official-api-client-secret"
+                style={{ fontSize: 16 }}
+                value={officialClientSecret}
+                onChange={(e) => setOfficialClientSecret(e.target.value)}
+                placeholder="Client Secret"
+              />
+            </div>
+            {officialProvider === "linkedin" && (
+              <div className="pp-field">
+                <label htmlFor="pp-official-api-author-urn">
+                  {isZh ? "LinkedIn 作者 URN（留空则自动识别）" : "LinkedIn Author URN (Auto-detected if blank)"}
+                </label>
+                <input
+                  ref={officialAuthorUrnInputRef}
+                  id="pp-official-api-author-urn"
+                  name="authorUrn"
+                  type="text"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  data-field="official-api-author-urn"
+                  style={{ fontSize: 16 }}
+                  value={officialAuthorUrn}
+                  aria-invalid={Boolean(officialErrors.authorUrn)}
+                  aria-describedby={officialErrors.authorUrn ? "pp-official-api-urn-error" : undefined}
+                  onBlur={() => {
+                    setOfficialTouched((prev) => ({ ...prev, authorUrn: true }));
+                    const nextErr = validateOfficialApiFields(
+                      officialProvider,
+                      officialAccessToken,
+                      officialRefreshToken,
+                      officialClientId,
+                      officialAuthorUrn,
+                    );
+                    setOfficialErrors((prev) => ({ ...prev, authorUrn: nextErr.authorUrn }));
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setOfficialAuthorUrn(val);
+                    if (officialTouched.authorUrn && (!val.trim() || val.trim().startsWith("urn:li:"))) {
+                      setOfficialErrors((prev) => ({ ...prev, authorUrn: undefined }));
+                    }
+                  }}
+                  placeholder="urn:li:person:..."
+                />
+                {officialErrors.authorUrn && (
+                  <p id="pp-official-api-urn-error" className="pp-field-error" role="alert">
+                    {officialErrors.authorUrn}
+                  </p>
+                )}
+              </div>
+            )}
+            {officialProvider === "youtube" && (
+              <div className="pp-field">
+                <label htmlFor="pp-official-api-privacy">
+                  {isZh ? "YouTube 默认可见性" : "YouTube Default Visibility"}
+                </label>
+                <select
+                  id="pp-official-api-privacy"
+                  name="privacyStatus"
+                  data-field="official-api-privacy"
+                  style={{ fontSize: 16 }}
+                  value={officialPrivacy}
+                  onChange={(e) => setOfficialPrivacy(e.target.value as "public" | "unlisted" | "private")}>
+                  <option value="public">{isZh ? "公开（Public）" : "Public"}</option>
+                  <option value="unlisted">{isZh ? "不公开列出（Unlisted）" : "Unlisted"}</option>
+                  <option value="private">{isZh ? "私享（Private）" : "Private"}</option>
+                </select>
+              </div>
+            )}
+            <label className="pp-auto">
+              <input
+                type="checkbox"
+                name="fallbackToBrowser"
+                data-field="official-api-fallback"
+                checked={officialFallback}
+                onChange={(e) => setOfficialFallback(e.target.checked)}
+              />
+              {isZh
+                ? "API 配额耗尽或受限时自动无损回退至本地浏览器发布（推荐）"
+                : "Automatically fall back to signed-in Chrome when API quota/tier blocks (Recommended)"}
+            </label>
+            {officialErrors.form && (
+              <p className="pp-check-error" role="alert">
+                {officialErrors.form}
+              </p>
+            )}
+            <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
+              <button
+                type="submit"
+                className="pp-primary"
+                data-action="save-official-api-config"
+                disabled={savingOfficialApi}>
+                {savingOfficialApi
+                  ? isZh
+                    ? "正在保存并校验…"
+                    : "Saving & Verifying…"
+                  : isZh
+                    ? "保存并验证官方 API"
+                    : "Save & Verify Official API"}
+              </button>
+            </div>
+            {officialNotice && (
+              <output className={officialNotice.ok ? "pp-check-ok" : "pp-check-error"} data-official-api-notice>
+                {officialNotice.text}
+              </output>
+            )}
+          </form>
+        </details>
       </div>
 
       {/* Panel 4: Open-Core Local Free vs Cloud Managed Plans (Dynamic Single-Source Catalog) */}

@@ -26,7 +26,9 @@ PostPilot 是一款本地优先、**面向智能体（Agent-First）** 的多平
   - Strict 1-hour staggered slots across batches (`intervalMinutes: 60`), native schedule lead time (`≥ now + 2h5m`), automatic rollover of expired slots on retry/resume.
   - Platform-aware quota guards: Bilibili 7-slot rolling window, Kuaishou 24h rolling cap, Zhihu/Weibo/LinkedIn/X due-time direct publishing, Certified WeChat Official Account official API publishing.
   - Durable media staging (APFS copy-on-write clone) that preserves failed-job media and original `sourceMedia` for 1-click auto-restage retries.
-- **Zero Screen Hijacking & Large-Video Streaming**: Silent `focused: false` worker window, unthrottled MV3 timers, and zero-copy `Blob` / chunked streaming (`media-chunk-v1`) supporting multi-hundred-MB long videos.
+- **Auto First-Comment CTA (`firstComment`)**: Keep external links (GitHub, landing pages, booking URLs) out of main post copy to avoid feed throttling—PostPilot automatically posts your first comment right after publish (or at scheduled go-live time) across web channels and native X reply / YouTube top-level comment / LinkedIn comment APIs, and never fails a succeeded main post if comments are restricted.
+- **Hybrid Global Official APIs + Automatic Browser Fallback (`YouTube`, `LinkedIn`, `X`)**: Optionally store local-only OAuth credentials in `~/.postpilot/official-apis.json` for silent background API publishing, with automatic zero-penalty fallback to your signed-in local browser whenever unconfigured, rate-limited (`429`/`401`), or handling unsupported media formats.
+- **Zero Screen Hijacking & Large-Video Streaming**: Silent `focused: false` worker window, unthrottled MV3 timers, zero profile self-forwarding loop protection, and zero-copy `Blob` / chunked streaming (`media-chunk-v1`) supporting multi-hundred-MB long videos.
 - **Per-Platform Adaptation & Cover Studio**: Native copy/tag rewriting, lossless 16:9 / 3:4 / 4:3 cover generation from real video frames, and pre-flight lint checks.
 
 ## Session Persistence & Platform Lifecycles / 登录态能永久保持吗？

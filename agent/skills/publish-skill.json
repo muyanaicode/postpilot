@@ -26,6 +26,7 @@
           "contentType": { "type": "string", "enum": ["dynamic", "article", "video", "podcast"] },
           "variants": { "type": "object" },
           "platforms": { "type": "array", "items": { "type": "string" } },
+          "firstComment": { "type": "string", "description": "可选：发布后自动发送的第一条评论 CTA" },
           "autoPublish": { "type": "boolean", "default": false }
         },
         "required": ["contentType", "variants", "platforms"]
@@ -92,6 +93,32 @@
       "name": "listDrafts",
       "description": "列出扩展内的草稿列表",
       "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "postFirstComment",
+      "description": "在已发布的帖子或视频下自动发送第一条评论 CTA（支持官方 API 与本地浏览器双轨）",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "platform": { "type": "string" },
+          "url": { "type": "string" },
+          "remoteId": { "type": "string" },
+          "comment": { "type": "string" }
+        },
+        "required": ["platform", "comment"]
+      }
+    },
+    {
+      "name": "officialApiConfig",
+      "description": "配置 YouTube / LinkedIn / X 官方 API 凭据，并默认开启受限时自动回退本地浏览器",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string", "enum": ["get", "save", "delete"] },
+          "provider": { "type": "string", "enum": ["youtube", "linkedin", "x"] },
+          "fallbackToBrowser": { "type": "boolean", "default": true }
+        }
+      }
     }
   ],
   "triggers": [

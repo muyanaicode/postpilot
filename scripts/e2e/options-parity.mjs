@@ -367,21 +367,35 @@ async function main() {
       const appIdInput = wechatPanel?.querySelector('[data-field="wechat-mp-appid"]');
       const secretInput = wechatPanel?.querySelector('[data-field="wechat-mp-secret"]');
       const modeSelect = wechatPanel?.querySelector('[data-field="wechat-mp-publish-mode"]');
+      const globalApiPanel = document.querySelector('[data-panel="global-official-apis"]');
+      const globalProvider = globalApiPanel?.querySelector('[data-field="official-api-provider"]');
+      const globalToken = globalApiPanel?.querySelector('[data-field="official-api-access-token"]');
+      const globalFallback = globalApiPanel?.querySelector('[data-field="official-api-fallback"]');
       const leakedInternal = /\\b(?:VIDEO|DYNAMIC|ARTICLE)_[A-Z]+\\b|wsAutoPublish|wsPublication/.test(reviewText);
       return {
         hasToggle: Boolean(toggle),
         toggleDefaultChecked: Boolean(toggle?.checked),
         hasWeChatPanel: Boolean(wechatPanel),
         hasWeChatFields: Boolean(appIdInput && secretInput && secretInput.type === "password" && modeSelect),
+        hasGlobalApiPanel: Boolean(globalApiPanel),
+        hasGlobalApiFields: Boolean(
+          globalProvider &&
+            globalToken &&
+            globalToken.type === "password" &&
+            globalFallback &&
+            globalFallback.checked === true,
+        ),
         leakedInternal,
       };
     })()`);
     check(
-      "Agent Hub exposes 24/7 autonomous publish toggle (default on), WeChat Official Account API card, and zero internal enum/error jargon",
+      "Agent Hub exposes 24/7 autonomous publish toggle (default on), WeChat + Global Official API cards, and zero internal enum/error jargon",
       autonomousUiCheck.hasToggle &&
         autonomousUiCheck.toggleDefaultChecked &&
         autonomousUiCheck.hasWeChatPanel &&
         autonomousUiCheck.hasWeChatFields &&
+        autonomousUiCheck.hasGlobalApiPanel &&
+        autonomousUiCheck.hasGlobalApiFields &&
         !autonomousUiCheck.leakedInternal,
       JSON.stringify(autonomousUiCheck),
     );
@@ -393,23 +407,45 @@ async function main() {
       await new Promise((r) => setTimeout(r, 300));
       const reviewText = document.querySelector('[data-panel="agent-review-queue"]')?.innerText ?? "";
       const wechatText = document.querySelector('[data-panel="wechat-official-api"]')?.innerText ?? "";
-      const hasCjk = /[\\u4e00-\\u9fff]/.test(reviewText + " " + wechatText);
+      const globalApiText = document.querySelector('[data-panel="global-official-apis"]')?.innerText ?? "";
+      const hasCjk = /[\\u4e00-\\u9fff]/.test(reviewText + " " + wechatText + " " + globalApiText);
       const leakedInternal = /\\b(?:VIDEO|DYNAMIC|ARTICLE)_[A-Z]+\\b|wsAutoPublish|wsPublication/.test(reviewText);
       setter.call(sel, "auto");
       sel.dispatchEvent(new Event("change", { bubbles: true }));
       await new Promise((r) => setTimeout(r, 250));
-      return { hasCjk, leakedInternal, reviewLen: reviewText.length, wechatLen: wechatText.length };
+      return {
+        hasCjk,
+        leakedInternal,
+        reviewLen: reviewText.length,
+        wechatLen: wechatText.length,
+        globalApiLen: globalApiText.length,
+      };
     })()`);
     check(
-      "Autonomous Queue and WeChat Official API panels render clean English with zero CJK or internal jargon in EN locale",
+      "Autonomous Queue, WeChat Official API, and Global Official API panels render clean English with zero CJK or internal jargon in EN locale",
       !enAutonomousCheck.hasCjk &&
         !enAutonomousCheck.leakedInternal &&
         enAutonomousCheck.reviewLen > 40 &&
-        enAutonomousCheck.wechatLen > 40,
+        enAutonomousCheck.wechatLen > 40 &&
+        enAutonomousCheck.globalApiLen > 40,
       JSON.stringify(enAutonomousCheck),
     );
     await pp.evaluate(`document.querySelector('button[data-nav="workbench"]').click()`);
     await pp.waitFor(`document.querySelectorAll('button[data-kind]').length === ${MODES.length}`);
+    const firstCommentUi = await pp.evaluate(`(() => {
+      const disclosure = document.querySelector('[data-first-comment-disclosure]');
+      const field = document.querySelector('textarea[data-field="firstComment"]');
+      return {
+        hasDisclosure: Boolean(disclosure),
+        hasField: Boolean(field),
+        nameAttr: field?.getAttribute("name") || "",
+      };
+    })()`);
+    check(
+      "Compose Workbench exposes collapsible Auto First-Comment CTA textarea with semantic name attribute",
+      firstCommentUi.hasDisclosure && firstCommentUi.hasField && firstCommentUi.nameAttr === "firstComment",
+      JSON.stringify(firstCommentUi),
+    );
 
     // ---- capability surface -------------------------------------------------
     check("options page loads", await pp.evaluate(`document.title.length > 0`), await pp.evaluate("document.title"));
@@ -1280,6 +1316,7 @@ async function main() {
           data: {
             title: "Console Handoff Verification Draft",
             content: "Draft staged from dual-brand MarTech Console.",
+            firstComment: "GitHub 开源免费体验：https://github.com/muyanaicode/postpilot",
             contentType: "dynamic",
             openWorkspace: false,
           },
@@ -1290,12 +1327,14 @@ async function main() {
     await new Promise((resolve) => setTimeout(resolve, 500));
     const stagedState = await pp.evaluate(`({
       title: document.querySelector('textarea[data-field="title"]')?.value ?? "",
+      firstComment: document.querySelector('textarea[data-field="firstComment"]')?.value ?? "",
       autoPublish: document.querySelector('.pp-auto input[type="checkbox"]')?.checked ?? true,
     })`);
     check(
       "MULTIPOST_EXTENSION_STAGE_DRAFT loads staged Console draft into workbench with auto-publish off",
       Boolean(stageResp?.ok && stageResp?.draftId) &&
         stagedState.title === "Console Handoff Verification Draft" &&
+        stagedState.firstComment === "GitHub 开源免费体验：https://github.com/muyanaicode/postpilot" &&
         stagedState.autoPublish === false,
       JSON.stringify({ stageResp, stagedState }),
     );

@@ -15,6 +15,7 @@ import { AUTO_PUBLISH_CAPABILITIES } from "~postpilot/publish-capabilities";
 import { getPublication, publicationId } from "~publications/storage";
 import { getAllAccountInfo, refreshCoreAccountInfos } from "~sync/account";
 import { type SyncData, getPlatformInfos } from "~sync/common";
+import { postFirstCommentInTab } from "~sync/first-comment";
 import { TRUSTED_RECIPE_PUBLIC_KEYS } from "../../../agent/recipes/public-keys";
 
 // Local-only bridge: the Node process binds 127.0.0.1 and the extension polls
@@ -100,6 +101,7 @@ type SignedEnvelopeLike = {
 
 type BridgeHandlers = {
   publish: (data: SyncData, sourceWindowId?: number) => Promise<unknown>;
+  getWorkerWindowId?: () => Promise<number>;
 };
 
 type BridgeCommand = {
@@ -120,10 +122,12 @@ type BridgeCommand = {
     | "drafts.versions"
     | "drafts.restore"
     | "drafts.delete"
-    | "workspace.ui";
+    | "workspace.ui"
+    | "comment.post";
   payload?: {
     data?: SyncData;
     sourceWindowId?: number;
+    forwarded?: boolean;
     taskId?: string;
     id?: string;
     status?: string;
@@ -137,6 +141,8 @@ type BridgeCommand = {
     uiAction?: "heal" | "probe-accounts" | "resume" | "retry-failed" | "reload-extension";
     platform?: string;
     jobId?: string;
+    url?: string;
+    comment?: string;
   };
 };
 
@@ -223,6 +229,7 @@ function draftFromInput(value: unknown, existing?: Draft): Draft {
         ? parseScheduledPublishTime(source.scheduledPublishTime)
         : existing?.scheduledPublishTime,
     description: typeof source.description === "string" ? source.description : existing?.description,
+    firstComment: typeof source.firstComment === "string" ? source.firstComment : existing?.firstComment,
     category:
       typeof source.category === "string" && source.category.trim() ? source.category.trim() : existing?.category,
     version: existing?.version ?? 0,
@@ -239,7 +246,12 @@ let started = false;
 let paired = false;
 let lastHelloAt = 0;
 let lastError = "";
+let bridgeAssignedProfileId: string | null = null;
 let activeAbort: AbortController | null = null;
+
+export function getBridgeAssignedProfileId(): string | null {
+  return bridgeAssignedProfileId;
+}
 let wakeSleep: (() => void) | null = null;
 let lastCloudRelaySyncAt = 0;
 let lastCoreAccountProbeAt = 0;
@@ -366,6 +378,7 @@ async function forwardDraftToLocalAutonomousQueue(rawDraft: Record<string, unkno
           title: typeof rawDraft.title === "string" ? rawDraft.title : "",
           content: typeof rawDraft.content === "string" ? rawDraft.content : "",
           description: typeof rawDraft.description === "string" ? rawDraft.description : undefined,
+          firstComment: typeof rawDraft.firstComment === "string" ? rawDraft.firstComment : undefined,
           category: typeof rawDraft.category === "string" ? rawDraft.category : undefined,
           contentType: typeof rawDraft.contentType === "string" ? rawDraft.contentType : "dynamic",
           tags: Array.isArray(rawDraft.tags) ? rawDraft.tags : [],
@@ -520,6 +533,7 @@ async function syncCloudAgentRelay(options?: {
           title: typeof rawDraft.title === "string" ? rawDraft.title : "",
           content: typeof rawDraft.content === "string" ? rawDraft.content : "",
           description: typeof rawDraft.description === "string" ? rawDraft.description : undefined,
+          firstComment: typeof rawDraft.firstComment === "string" ? rawDraft.firstComment : undefined,
           category:
             typeof rawDraft.category === "string" && rawDraft.category.trim() ? rawDraft.category.trim() : undefined,
           contentType: typeof rawDraft.contentType === "string" ? rawDraft.contentType : "dynamic",
@@ -762,7 +776,7 @@ export async function dispatchRemoteProfilePublish(
   const resp = await fetch(`${BRIDGE_URL}/v1/extension/publish-profile`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ key: secret, profileId, data }),
+    body: JSON.stringify({ key: secret, profileId, data, forwarded: true }),
     signal: AbortSignal.timeout(35_000),
   });
   const payload = (await resp.json().catch(() => ({}))) as {
@@ -921,8 +935,13 @@ async function execute(command: BridgeCommand): Promise<unknown> {
       // A local API delivery has no editor draft. Give it a synthetic, durable
       // publication reference so status and the target ledger keep working.
       const draftId = `bridge:${crypto.randomUUID()}`;
+      const normalizedPlatforms =
+        command.payload?.forwarded === true
+          ? incoming.platforms.map(({ profileId: _stripped, ...rest }) => rest)
+          : incoming.platforms;
       const data: SyncData = {
         ...incoming,
+        platforms: normalizedPlatforms,
         publication: {
           id: publicationId(draftId, 0),
           draftId,
@@ -1001,6 +1020,33 @@ async function execute(command: BridgeCommand): Promise<unknown> {
       await deleteDraftData(draft);
       return { deleted: true, id: draft.id };
     }
+    case "comment.post": {
+      const platform = typeof command.payload?.platform === "string" ? command.payload.platform.trim() : "";
+      const targetUrl = typeof command.payload?.url === "string" ? command.payload.url.trim() : "";
+      const comment = typeof command.payload?.comment === "string" ? command.payload.comment.trim() : "";
+      if (!platform || !targetUrl || !comment || !/^https?:\/\//i.test(targetUrl)) {
+        throw new Error("INVALID_INPUT");
+      }
+      const windowId = await handlers?.getWorkerWindowId?.().catch(() => undefined);
+      const tab = await chrome.tabs.create({
+        url: targetUrl,
+        active: false,
+        ...(windowId !== undefined ? { windowId } : {}),
+      });
+      const tabId = tab.id;
+      if (tabId === undefined) throw new Error("COMMENT_TAB_CREATE_FAILED");
+      try {
+        return await postFirstCommentInTab({
+          tabId,
+          platformName: platform,
+          comment,
+          postUrl: targetUrl,
+          navigateIfNeeded: false,
+        });
+      } finally {
+        await chrome.tabs.remove(tabId).catch(() => undefined);
+      }
+    }
     default:
       throw new Error("UNSUPPORTED_ACTION");
   }
@@ -1073,6 +1119,10 @@ async function loop(): Promise<void> {
         signal: AbortSignal.timeout(5000),
       });
       if (!helloRes.ok) throw new Error(`HELLO_HTTP_${helloRes.status}`);
+      const helloBody = (await helloRes.json().catch(() => null)) as { profileId?: unknown } | null;
+      if (typeof helloBody?.profileId === "string" && helloBody.profileId.trim()) {
+        bridgeAssignedProfileId = helloBody.profileId.trim();
+      }
       const wasPaired = paired;
       paired = true;
       lastHelloAt = Date.now();
@@ -1215,6 +1265,7 @@ export function startLocalBridge(next: BridgeHandlers): void {
             version: chrome.runtime.getManifest().version || "1.0.1",
             bridgeUrl: BRIDGE_URL,
             paired,
+            assignedProfileId: bridgeAssignedProfileId,
             lastHelloAt,
             lastError,
             audit,
@@ -1642,6 +1693,88 @@ export function startLocalBridge(next: BridgeHandlers): void {
             void syncLocalAccountsToBridge({ probeCore: false }).catch(() => undefined);
           }
           return { ok: true, deleted: true };
+        })()
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return true;
+      }
+      if (action === "POSTPILOT_OFFICIAL_API_GET_CONFIG") {
+        if (!isTrustedExtensionSender(sender)) {
+          sendResponse({ ok: false, error: "UNAUTHORIZED_SENDER" });
+          return true;
+        }
+        void (async () => {
+          if (!paired) return { ok: false, error: "LOCAL_BRIDGE_OFFLINE" };
+          const secret = await key();
+          const res = await fetch(`${BRIDGE_URL}/v1/extension/official-apis/config?key=${encodeURIComponent(secret)}`, {
+            signal: AbortSignal.timeout(5000),
+          });
+          const data = (await res.json().catch(() => null)) as {
+            ok?: boolean;
+            result?: unknown;
+            error?: unknown;
+          } | null;
+          if (!res.ok || !data?.ok) {
+            return {
+              ok: false,
+              error: (data?.error as { message?: string } | undefined)?.message || `HTTP_${res.status}`,
+            };
+          }
+          return { ok: true, ...(data.result as Record<string, unknown>) };
+        })()
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return true;
+      }
+      if (action === "POSTPILOT_OFFICIAL_API_SAVE_CONFIG") {
+        if (!isTrustedExtensionSender(sender)) {
+          sendResponse({ ok: false, error: "UNAUTHORIZED_SENDER" });
+          return true;
+        }
+        const reqObj = request as Record<string, unknown>;
+        void (async () => {
+          if (!paired) return { ok: false, error: "LOCAL_BRIDGE_OFFLINE" };
+          const secret = await key();
+          const res = await fetch(`${BRIDGE_URL}/v1/extension/official-apis/config`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              key: secret,
+              ...(reqObj.delete === true
+                ? {
+                    delete: true,
+                    ...(typeof reqObj.provider === "string" ? { provider: reqObj.provider } : {}),
+                    ...(typeof reqObj.id === "string" ? { id: reqObj.id } : {}),
+                  }
+                : {
+                    id: typeof reqObj.id === "string" ? reqObj.id : undefined,
+                    provider: typeof reqObj.provider === "string" ? reqObj.provider : undefined,
+                    label: typeof reqObj.label === "string" ? reqObj.label : undefined,
+                    enabled: typeof reqObj.enabled === "boolean" ? reqObj.enabled : true,
+                    fallbackToBrowser: typeof reqObj.fallbackToBrowser === "boolean" ? reqObj.fallbackToBrowser : true,
+                    clientId: typeof reqObj.clientId === "string" ? reqObj.clientId : undefined,
+                    clientSecret: typeof reqObj.clientSecret === "string" ? reqObj.clientSecret : undefined,
+                    accessToken: typeof reqObj.accessToken === "string" ? reqObj.accessToken : undefined,
+                    refreshToken: typeof reqObj.refreshToken === "string" ? reqObj.refreshToken : undefined,
+                    authorUrn: typeof reqObj.authorUrn === "string" ? reqObj.authorUrn : undefined,
+                    privacyStatus: typeof reqObj.privacyStatus === "string" ? reqObj.privacyStatus : undefined,
+                    verify: reqObj.verify !== false,
+                  }),
+            }),
+            signal: AbortSignal.timeout(20_000),
+          });
+          const data = (await res.json().catch(() => null)) as {
+            ok?: boolean;
+            result?: unknown;
+            error?: unknown;
+          } | null;
+          if (!res.ok || !data?.ok) {
+            return {
+              ok: false,
+              error: (data?.error as { message?: string } | undefined)?.message || `HTTP_${res.status}`,
+            };
+          }
+          return { ok: true, ...(data.result as Record<string, unknown>) };
         })()
           .then(sendResponse)
           .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));

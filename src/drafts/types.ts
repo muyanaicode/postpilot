@@ -20,6 +20,7 @@ export interface DraftVariant {
   tags?: string[];
   description?: string;
   keywords?: string[];
+  firstComment?: string;
 }
 
 export interface PublishResult {
@@ -68,6 +69,7 @@ export interface Draft {
   scheduledPublishTime?: number;
   sourceLanguage?: string;
   targetLanguages?: Record<string, string>;
+  firstComment?: string;
 }
 
 export interface DraftVersion {

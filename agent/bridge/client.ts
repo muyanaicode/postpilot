@@ -797,3 +797,43 @@ export async function bridgeWeChatMpPublish(payload: Record<string, unknown>): P
     body: JSON.stringify(next),
   });
 }
+
+export async function bridgeOfficialApiGetConfig(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/official-apis/config");
+}
+
+export async function bridgeOfficialApiSaveConfig(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/official-apis/config", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeOfficialApiDeleteConfig(providerOrId?: string): Promise<Record<string, unknown>> {
+  const qs = providerOrId ? `?provider=${encodeURIComponent(providerOrId)}` : "";
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/official-apis/config${qs}`, {
+    method: "DELETE",
+  });
+}
+
+export async function bridgeOfficialApiPublish(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const next = await stageMediaObject(payload);
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/official-apis/publish", {
+    method: "POST",
+    body: JSON.stringify(next),
+  });
+}
+
+export async function bridgePostComment(payload: {
+  platform: string;
+  url?: string;
+  remoteId?: string;
+  comment: string;
+  accountId?: string;
+  profileId?: string;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/comments/post", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}

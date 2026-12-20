@@ -974,7 +974,13 @@ export default function Workspace() {
       const videos = files.filter((file) => file.type?.startsWith("video/"));
       const audios = files.filter((file) => file.type?.startsWith("audio/"));
       const cover = snapshot.cover ? resolveFile(snapshot.cover) : images[0];
-      const base = { title: snapshot.title, content: snapshot.content, tags: snapshot.tags };
+      const firstComment = snapshot.firstComment?.trim() || undefined;
+      const base = {
+        title: snapshot.title,
+        content: snapshot.content,
+        tags: snapshot.tags,
+        ...(firstComment ? { firstComment } : {}),
+      };
       let data: SyncData["data"];
       switch (snapshot.contentType) {
         case "article":
@@ -992,6 +998,7 @@ export default function Workspace() {
             tags: snapshot.tags,
             wordFileData: snapshot.sourceFile ? resolveFile(snapshot.sourceFile) : undefined,
             scheduledPublishTime: snapshot.scheduledPublishTime,
+            ...(firstComment ? { firstComment } : {}),
           };
           break;
         case "video":
@@ -2431,6 +2438,7 @@ export default function Workspace() {
                       <label className="pp-auto">
                         <input
                           type="checkbox"
+                          name="autoPublish"
                           data-field="autoPublish"
                           aria-label={t("wsAutoPublish")}
                           checked={Boolean(draft.autoPublish)}
@@ -2438,6 +2446,35 @@ export default function Workspace() {
                         />
                         {t("wsAutoPublish")}
                       </label>
+                      <details data-first-comment-disclosure style={{ marginTop: 8 }}>
+                        <summary style={{ cursor: "pointer", fontSize: 13 }}>
+                          {locale.toLowerCase().startsWith("zh")
+                            ? `自动首评 CTA（可选 · 外链放评论区防降权）${draft.firstComment?.trim() ? " · 已填写" : ""}`
+                            : `Auto First-Comment CTA (Optional · Keep links in comments)${draft.firstComment?.trim() ? " · Set" : ""}`}
+                        </summary>
+                        <div className="pp-field" style={{ marginTop: 6 }}>
+                          <label htmlFor="pp-compose-first-comment">
+                            {locale.toLowerCase().startsWith("zh")
+                              ? "主帖发布成功后自动追加第一条评论"
+                              : "Auto-posted as the first comment right after publishing"}
+                          </label>
+                          <textarea
+                            id="pp-compose-first-comment"
+                            name="firstComment"
+                            data-field="firstComment"
+                            rows={2}
+                            maxLength={1000}
+                            style={{ fontSize: 16 }}
+                            value={draft.firstComment ?? ""}
+                            onChange={(event) => editor.update({ firstComment: event.target.value })}
+                            placeholder={
+                              locale.toLowerCase().startsWith("zh")
+                                ? "例如：项目开源地址与文档见评论区：https://github.com/..."
+                                : "e.g. Open-source repo & docs link: https://github.com/..."
+                            }
+                          />
+                        </div>
+                      </details>
                       {draft.scheduledPublishTime ? (
                         <p className="pp-muted">{t("wsScheduleNeedsConfirmation")}</p>
                       ) : null}

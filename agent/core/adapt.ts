@@ -21,6 +21,7 @@ export interface Variant {
   original?: boolean;
   collectionId?: string | number;
   platformAssets?: Record<string, unknown>;
+  firstComment?: string;
 }
 
 export interface Issue {

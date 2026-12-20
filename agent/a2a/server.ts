@@ -10,7 +10,11 @@ import {
   bridgeDraftSave,
   bridgeDrafts,
   bridgeEngineExecute,
+  bridgeOfficialApiDeleteConfig,
+  bridgeOfficialApiGetConfig,
+  bridgeOfficialApiSaveConfig,
   bridgePlatforms,
+  bridgePostComment,
   bridgePublish,
   bridgeQueueCancel,
   bridgeQueueEnqueue,
@@ -51,6 +55,16 @@ const AGENT_CARD = {
     { id: "rebalance-queue", name: "重排自主队列", description: "按跨平台公平轮转与单日安全上限重排在途任务" },
     { id: "queue-management", name: "自主队列管理", description: "列出/入队/编辑/自愈/批量取消/清理历史排期任务" },
     { id: "draft-management", name: "草稿管理", description: "通过本机 bridge 列出/读取/保存/恢复/删除草稿" },
+    {
+      id: "official-api-management",
+      name: "海外官方 API 混合配置",
+      description: "读取/保存/删除 YouTube/LinkedIn/X 官方 API 凭据（受限时自动回退本地浏览器）",
+    },
+    {
+      id: "post-first-comment",
+      name: "自动首评 CTA",
+      description: "在已发布帖子/视频下自动发表第一条评论（支持官方 API 与本地浏览器双轨）",
+    },
   ],
 };
 
@@ -104,6 +118,9 @@ async function handleTask(task: any): Promise<any> {
                       title: data.title ?? "",
                       content: data.content ?? "",
                       tags: Array.isArray(data.tags) ? data.tags : [],
+                      ...(typeof data.firstComment === "string" && data.firstComment.trim()
+                        ? { firstComment: data.firstComment.trim() }
+                        : {}),
                       images: [],
                       videos: [],
                     },
@@ -261,6 +278,46 @@ async function handleTask(task: any): Promise<any> {
       }
     }
 
+    case "official-api-management": {
+      try {
+        const op = typeof data.action === "string" ? data.action : "get";
+        if (op === "save") {
+          const { action: _action, ...payload } = data;
+          return await bridgeOfficialApiSaveConfig(payload);
+        }
+        if (op === "delete") {
+          const targetKey =
+            typeof data.id === "string" ? data.id : typeof data.provider === "string" ? data.provider : undefined;
+          return await bridgeOfficialApiDeleteConfig(targetKey);
+        }
+        return await bridgeOfficialApiGetConfig();
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "post-first-comment": {
+      const platform = typeof data.platform === "string" ? data.platform.trim() : "";
+      const comment = typeof data.comment === "string" ? data.comment.trim() : "";
+      const postUrl = typeof data.url === "string" && data.url.trim() ? data.url.trim() : undefined;
+      const remoteId = typeof data.remoteId === "string" && data.remoteId.trim() ? data.remoteId.trim() : undefined;
+      if (!platform || !comment || (!postUrl && !remoteId)) {
+        return { error: "platform, comment, and url (or remoteId) are required" };
+      }
+      try {
+        return await bridgePostComment({
+          platform,
+          comment,
+          ...(postUrl ? { url: postUrl } : {}),
+          ...(remoteId ? { remoteId } : {}),
+          ...(typeof data.accountId === "string" ? { accountId: data.accountId } : {}),
+          ...(typeof data.profileId === "string" ? { profileId: data.profileId } : {}),
+        });
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
     default:
       return { error: `Unknown skill: ${skill}` };
   }
@@ -268,6 +325,10 @@ async function handleTask(task: any): Promise<any> {
 
 function detectSkill(message: string): string {
   const lower = message.toLowerCase();
+  if (lower.includes("官方 api") || lower.includes("official api") || lower.includes("oauth"))
+    return "official-api-management";
+  if (lower.includes("首评") || lower.includes("first comment") || lower.includes("发评论"))
+    return "post-first-comment";
   if (lower.includes("重排") || lower.includes("rebalance")) return "rebalance-queue";
   if (lower.includes("队列") || lower.includes("排期") || lower.includes("queue")) return "queue-management";
   if (lower.includes("频率") || lower.includes("限流") || lower.includes("rate limit") || lower.includes("上限"))

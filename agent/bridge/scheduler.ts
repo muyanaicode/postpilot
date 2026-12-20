@@ -13,6 +13,13 @@ import { fileURLToPath } from "node:url";
 import { sanitizeWeixinChannelShortTitle } from "../core/adapt.js";
 import { getPlatformRateLimitPolicy } from "../core/rate-limits.js";
 import {
+  type OfficialApiPublishParams,
+  type OfficialApiPublishReceipt,
+  executeLocalOfficialApiPublish,
+  isLocalOfficialApiConfiguredForPlatform,
+  resolveOfficialProviderForPlatform,
+} from "../engines/official-apis.js";
+import {
   type WeChatMpPublishParams,
   type WeChatMpPublishReceipt,
   executeLocalWeChatMpPublish,
@@ -21,7 +28,7 @@ import {
 } from "../engines/wechat-mp.js";
 import { normalizeAccountKey } from "./accounts-registry.js";
 
-export type AutonomousJobStrategy = "cloud_wechat_mp_api" | "native_schedule" | "due_time_direct";
+export type AutonomousJobStrategy = "cloud_wechat_mp_api" | "official_api" | "native_schedule" | "due_time_direct";
 
 export type AutonomousJobStatus =
   | "pending"
@@ -78,6 +85,13 @@ export interface AutonomousQueueJob {
   resultUrl?: string;
   wechatDraftMediaId?: string;
   wechatPublishId?: string;
+  firstComment?: string;
+  firstCommentStatus?: "pending" | "posted" | "scheduled_followup" | "skipped" | "failed";
+  firstCommentId?: string;
+  firstCommentError?: string;
+  firstCommentDueAtMs?: number;
+  officialApiProvider?: string;
+  officialApiRemoteId?: string;
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
@@ -136,6 +150,7 @@ export interface EnqueueItemInput {
   /** Optional map of platformName -> list of target account descriptors for simultaneous multi-account publishing */
   platformAccounts?: Record<string, Array<string | { accountId: string; accountName?: string; profileId?: string }>>;
   scheduledPublishTime?: string | number;
+  firstComment?: string;
   autoPublish?: boolean;
   videoPath?: string;
   coverPath?: string;
@@ -169,6 +184,7 @@ export interface UpdateQueueJobPatch {
   accountName?: string;
   profileId?: string;
   scheduledPublishTime?: string | number;
+  firstComment?: string;
   media?: Partial<AutonomousMediaPayload>;
   sourceMedia?: Partial<AutonomousMediaPayload>;
 }
@@ -195,6 +211,8 @@ export interface SchedulerDispatchOutcome {
   reason?: string;
   error?: string;
   url?: string;
+  firstCommentStatus?: AutonomousQueueJob["firstCommentStatus"];
+  firstCommentReason?: string;
 }
 
 export interface SchedulerDeps {
@@ -206,6 +224,14 @@ export interface SchedulerDeps {
     accountId?: string;
     profileId?: string;
   }) => Promise<SchedulerDispatchOutcome>;
+  dispatchFirstComment?: (input: {
+    platform: string;
+    url?: string;
+    remoteId?: string;
+    comment: string;
+    accountId?: string;
+    profileId?: string;
+  }) => Promise<{ ok: boolean; status: "posted" | "skipped" | "failed"; commentId?: string; reason?: string }>;
   onHumanGate?: (input: {
     platform: string;
     accountId?: string;
@@ -214,6 +240,8 @@ export interface SchedulerDeps {
   }) => Promise<void> | void;
   executeWeChatMp?: (params: WeChatMpPublishParams) => Promise<WeChatMpPublishReceipt>;
   isWeChatMpConfigured?: () => Promise<boolean>;
+  executeOfficialApi?: (params: OfficialApiPublishParams) => Promise<OfficialApiPublishReceipt>;
+  isOfficialApiConfigured?: (platform: string, accountId?: string) => Promise<boolean>;
   nowMs?: () => number;
   pacingMs?: number;
   perPlatformUploadCooldownMs?: number;
@@ -254,6 +282,14 @@ const HUMAN_GATE_REASONS = new Set([
 
 const TRANSIENT_TRANSPORT_RE =
   /EXTENSION_TIMEOUT|EXTENSION_NOT_CONNECTED|extension_offline|LOCAL_BRIDGE_OFFLINE|PROFILE_OFFLINE|BRIDGE_NOT_READY|Tabs cannot be edited right now/i;
+
+const SCHEDULER_DIRECT_POST_URL_RE =
+  /^https?:\/\/(?:(?:www\.)?youtu\.be\/[A-Za-z0-9_-]{6,}|(?:www\.|m\.)?youtube\.com\/(?:watch\?.*v=[A-Za-z0-9_-]{6,}|shorts\/[A-Za-z0-9_-]{6,})|(?:www\.)?bilibili\.com\/video\/BV[A-Za-z0-9]+|(?:x\.com|twitter\.com)\/[^/]+\/status\/\d+|(?:www\.)?linkedin\.com\/(?:feed\/update\/|posts\/)|(?:www\.)?xiaohongshu\.com\/(?:explore|discovery\/item)\/[A-Za-z0-9]+|(?:www\.)?douyin\.com\/video\/\d+|(?:www\.|zhuanlan\.)?zhihu\.com\/(?:zvideo\/\d+|p\/\d+|pin\/\d+)|(?:www\.)?threads\.(?:com|net)\/@[^/]+\/post\/[A-Za-z0-9_-]+|(?:www\.)?weibo\.com\/\d+\/[A-Za-z0-9]+)/i;
+
+function isDirectPublicPostUrlForScheduler(url?: string): boolean {
+  const raw = (url || "").trim();
+  return Boolean(raw && SCHEDULER_DIRECT_POST_URL_RE.test(raw));
+}
 
 const CORE_PLATFORM_ACCOUNT_KEYS = new Set([
   "bilibili",
@@ -715,6 +751,14 @@ export class AutonomousDripScheduler {
     return Boolean(await readLocalWeChatMpConfig());
   }
 
+  private async isOfficialApiReady(platform: string, accountId?: string): Promise<boolean> {
+    if (!resolveOfficialProviderForPlatform(platform)) return false;
+    if (this.deps.isOfficialApiConfigured) {
+      return this.deps.isOfficialApiConfigured(platform, accountId);
+    }
+    return isLocalOfficialApiConfiguredForPlatform(platform, accountId);
+  }
+
   async enqueue(request: EnqueueRequest): Promise<{
     seriesId: string;
     jobs: AutonomousQueueJob[];
@@ -831,13 +875,6 @@ export class AutonomousDripScheduler {
           }
         }
 
-        const strategy: AutonomousJobStrategy =
-          platform === "ARTICLE_WEIXIN" && wechatReady
-            ? "cloud_wechat_mp_api"
-            : NATIVE_SCHEDULE_PLATFORMS.has(platform)
-              ? "native_schedule"
-              : "due_time_direct";
-
         const rawAccountTargets = item.platformAccounts?.[platform] ?? request.platformAccounts?.[platform];
         const targetAccounts: Array<{ accountId?: string; accountName?: string; profileId?: string }> =
           Array.isArray(rawAccountTargets) && rawAccountTargets.length > 0
@@ -884,11 +921,32 @@ export class AutonomousDripScheduler {
             : [];
         const jobCategory =
           typeof variant?.category === "string" && variant.category.trim() ? variant.category.trim() : item.category;
+        const rawFirstComment =
+          typeof variant?.firstComment === "string"
+            ? variant.firstComment
+            : typeof item.firstComment === "string"
+              ? item.firstComment
+              : typeof request.firstComment === "string"
+                ? request.firstComment
+                : undefined;
+        const jobFirstComment = rawFirstComment?.trim() || undefined;
 
         for (const targetAcct of targetAccounts) {
+          const officialReady =
+            platform !== "ARTICLE_WEIXIN" && (await this.isOfficialApiReady(platform, targetAcct.accountId));
+          const strategy: AutonomousJobStrategy =
+            platform === "ARTICLE_WEIXIN" && wechatReady
+              ? "cloud_wechat_mp_api"
+              : officialReady
+                ? "official_api"
+                : NATIVE_SCHEDULE_PLATFORMS.has(platform)
+                  ? "native_schedule"
+                  : "due_time_direct";
+
           let effectiveScheduledMs = platScheduledMs;
           if (request.autoStagger === true && !explicitVariantMs && !explicitItemMs) {
-            const isNative = strategy === "native_schedule";
+            const isNative =
+              strategy === "native_schedule" || (strategy === "official_api" && platform === "VIDEO_YOUTUBE");
             const minFloor = isNative ? ceilTo15Min(now + MIN_NATIVE_SCHEDULE_LEAD_MS) : now;
             const occupied = this.collectOccupiedPlatformSlots(platform, now, new Set(), targetAcct.accountId);
             effectiveScheduledMs = this.allocateFreeSlot(
@@ -899,7 +957,10 @@ export class AutonomousDripScheduler {
             );
           }
 
-          const nextAttemptAtMs = strategy === "due_time_direct" ? Math.max(now, effectiveScheduledMs) : now;
+          const nextAttemptAtMs =
+            strategy === "due_time_direct" || (strategy === "official_api" && platform !== "VIDEO_YOUTUBE")
+              ? Math.max(now, effectiveScheduledMs)
+              : now;
 
           const job: AutonomousQueueJob = {
             id: `job_${randomUUID().slice(0, 12)}`,
@@ -926,6 +987,7 @@ export class AutonomousDripScheduler {
             tags: jobTags,
             ...(jobCategory ? { category: jobCategory } : {}),
             ...(typeof item.original === "boolean" ? { original: item.original } : {}),
+            ...(jobFirstComment ? { firstComment: jobFirstComment, firstCommentStatus: "pending" as const } : {}),
             ...(platMedia ? { media: platMedia } : {}),
             ...(platSourceMedia ? { sourceMedia: platSourceMedia } : {}),
             autoPublish: baseAutoPublish,
@@ -1024,6 +1086,9 @@ export class AutonomousDripScheduler {
         case "completed":
           counts.completed += 1;
           platRow.completed += 1;
+          if (job.firstCommentStatus === "scheduled_followup" && typeof job.firstCommentDueAtMs === "number") {
+            nextRunMs = Math.min(nextRunMs, job.firstCommentDueAtMs);
+          }
           if (acctRow) {
             acctRow.publishedCount += 1;
             const completedIso = job.completedAt || job.updatedAt;
@@ -1201,7 +1266,10 @@ export class AutonomousDripScheduler {
         job.humanActionReason = undefined;
         job.lastError = undefined;
         job.transportRetries = 0;
-        job.nextAttemptAtMs = job.strategy === "due_time_direct" ? Math.max(now, job.scheduledAtMs) : now;
+        job.nextAttemptAtMs =
+          job.strategy === "due_time_direct" || (job.strategy === "official_api" && job.platform !== "VIDEO_YOUTUBE")
+            ? Math.max(now, job.scheduledAtMs)
+            : now;
         if (job.attempts >= job.maxAttempts || prevStatus === "failed") job.attempts = 0;
         job.updatedAt = new Date(now).toISOString();
         resumed += 1;
@@ -1354,7 +1422,7 @@ export class AutonomousDripScheduler {
         job.attempts = 0;
         job.transportRetries = 0;
         job.nextAttemptAtMs =
-          job.strategy === "due_time_direct"
+          job.strategy === "due_time_direct" || (job.strategy === "official_api" && job.platform !== "VIDEO_YOUTUBE")
             ? Math.max(now, job.scheduledAtMs)
             : readyIndex === 0
               ? firstReadyAtMs
@@ -1450,11 +1518,23 @@ export class AutonomousDripScheduler {
       target.profileId = patch.profileId.trim() || undefined;
       changed = true;
     }
+    if (typeof patch.firstComment === "string") {
+      const trimmedFc = patch.firstComment.trim();
+      target.firstComment = trimmedFc || undefined;
+      target.firstCommentStatus = trimmedFc ? "pending" : undefined;
+      target.firstCommentId = undefined;
+      target.firstCommentError = undefined;
+      target.firstCommentDueAtMs = undefined;
+      changed = true;
+    }
 
     if (parsedScheduleMs !== undefined) {
       target.scheduledAtMs = parsedScheduleMs;
       target.scheduledAt = new Date(parsedScheduleMs).toISOString();
-      if (target.strategy === "due_time_direct") {
+      if (
+        target.strategy === "due_time_direct" ||
+        (target.strategy === "official_api" && target.platform !== "VIDEO_YOUTUBE")
+      ) {
         target.nextAttemptAtMs = Math.max(now, parsedScheduleMs);
         if (target.status === "pending" || target.status === "waiting_quota_window") {
           target.status = target.nextAttemptAtMs > now + 60_000 ? "waiting_quota_window" : "pending";
@@ -1707,6 +1787,7 @@ export class AutonomousDripScheduler {
       tags: job.tags,
       ...(job.category ? { category: job.category } : {}),
       ...(typeof job.original === "boolean" ? { original: job.original } : {}),
+      ...(job.firstComment ? { firstComment: job.firstComment } : {}),
       ...(isFutureNativeSchedule ? { scheduledPublishTime: job.scheduledAtMs } : {}),
       ...(job.media?.videoPath ? { videoPath: job.media.videoPath } : {}),
       ...(isDynamic && job.media?.videoPath ? { videoPaths: [job.media.videoPath], images: [] } : {}),
@@ -1784,6 +1865,46 @@ export class AutonomousDripScheduler {
 
       let stateMutated = false;
 
+      // 0) Sweep completed jobs whose scheduled follow-up first-comment is now due
+      if (this.deps.dispatchFirstComment) {
+        const dueFollowup = this.state.jobs.find(
+          (job) =>
+            job.status === "completed" &&
+            Boolean(job.firstComment?.trim()) &&
+            job.firstCommentStatus === "scheduled_followup" &&
+            typeof job.firstCommentDueAtMs === "number" &&
+            job.firstCommentDueAtMs <= now,
+        );
+        if (dueFollowup?.firstComment) {
+          const fcRes = await this.deps
+            .dispatchFirstComment({
+              platform: dueFollowup.platform,
+              url: dueFollowup.resultUrl,
+              remoteId: dueFollowup.officialApiRemoteId,
+              comment: dueFollowup.firstComment,
+              accountId: dueFollowup.accountId,
+              profileId: dueFollowup.profileId,
+            })
+            .catch((err) => ({
+              ok: false,
+              status: "failed" as const,
+              reason: err instanceof Error ? err.message : String(err),
+            }));
+          dueFollowup.firstCommentStatus = fcRes.status;
+          dueFollowup.firstCommentId = "commentId" in fcRes ? fcRes.commentId : undefined;
+          dueFollowup.firstCommentError = fcRes.ok ? undefined : fcRes.reason;
+          dueFollowup.updatedAt = new Date(this.now()).toISOString();
+          await this.save();
+          return {
+            processed: 1,
+            jobId: dueFollowup.id,
+            platform: dueFollowup.platform,
+            status: dueFollowup.status,
+            reason: `first_comment_${fcRes.status}`,
+          };
+        }
+      }
+
       for (const job of candidates) {
         // 1) Official WeChat MP API jobs never need Chrome extension or browser pacing
         if (job.strategy === "cloud_wechat_mp_api") {
@@ -1838,6 +1959,116 @@ export class AutonomousDripScheduler {
             job.updatedAt = new Date(finishedNow).toISOString();
             await this.save();
             return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: receipt.code };
+          }
+
+          job.status = job.attempts < job.maxAttempts ? "pending" : "failed";
+          job.nextAttemptAtMs = finishedNow + 5 * 60_000 * job.attempts;
+          job.lastReason = receipt.code;
+          job.lastError = receipt.errmsg;
+          job.updatedAt = new Date(finishedNow).toISOString();
+          await this.save();
+          return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: receipt.code };
+        }
+
+        // 1b) Global Official API jobs (YouTube/LinkedIn/X) run headless without Chrome,
+        // and seamlessly fall back to browser-native delivery whenever quota/tier/auth fails.
+        if (job.strategy === "official_api") {
+          if (job.platform !== "VIDEO_YOUTUBE" && job.scheduledAtMs > now) {
+            job.nextAttemptAtMs = job.scheduledAtMs;
+            stateMutated = true;
+            continue;
+          }
+
+          try {
+            if (await this.ensureJobMediaStaged(job)) {
+              stateMutated = true;
+            }
+          } catch (err) {
+            job.status = "failed";
+            job.lastReason = "local_media_missing";
+            job.lastError = err instanceof Error ? err.message : String(err);
+            job.updatedAt = new Date(now).toISOString();
+            await this.save();
+            continue;
+          }
+
+          job.status = "running";
+          job.attempts += 1;
+          job.updatedAt = new Date(now).toISOString();
+          await this.save();
+
+          const runOfficial = this.deps.executeOfficialApi ?? executeLocalOfficialApiPublish;
+          const receipt = await runOfficial({
+            platform: job.platform,
+            ...(job.accountId ? { accountId: job.accountId } : {}),
+            title: job.title,
+            content: job.content,
+            description: job.description,
+            tags: job.tags,
+            videoPath: job.media?.videoPath,
+            coverPath: job.media?.coverPath,
+            horizontalCoverPath: job.media?.horizontalCoverPath,
+            imagePaths: job.media?.imagePaths,
+            scheduledAtMs:
+              job.platform === "VIDEO_YOUTUBE" && job.scheduledAtMs > now + 5 * 60_000 ? job.scheduledAtMs : undefined,
+            firstComment: job.firstComment,
+          }).catch((err) => ({
+            ok: false as const,
+            provider: resolveOfficialProviderForPlatform(job.platform) ?? ("youtube" as const),
+            code: "OFFICIAL_API_EXEC_ERROR",
+            errmsg: err instanceof Error ? err.message : String(err),
+            fallbackToBrowser: true,
+          }));
+
+          const finishedNow = this.now();
+          if (receipt.ok) {
+            job.status = "completed";
+            job.resultUrl = receipt.url;
+            job.officialApiProvider = receipt.provider;
+            job.officialApiRemoteId = receipt.remoteId;
+            job.lastReason = receipt.scheduled ? "official_api_scheduled" : "official_api_published";
+            job.lastError = undefined;
+            job.humanActionReason = undefined;
+            job.completedAt = new Date(finishedNow).toISOString();
+            job.updatedAt = job.completedAt;
+            if (job.firstComment?.trim()) {
+              if (receipt.firstCommentId) {
+                job.firstCommentStatus = "posted";
+                job.firstCommentId = receipt.firstCommentId;
+                job.firstCommentError = undefined;
+              } else if (receipt.scheduled && receipt.url) {
+                job.firstCommentStatus = "scheduled_followup";
+                job.firstCommentDueAtMs = job.scheduledAtMs + 2 * 60_000;
+                job.firstCommentError = receipt.firstCommentError;
+              } else if (receipt.firstCommentError) {
+                job.firstCommentStatus = "failed";
+                job.firstCommentError = receipt.firstCommentError;
+              } else {
+                job.firstCommentStatus = "skipped";
+              }
+            }
+            this.recordPlatformDispatch(job.platform, job.accountId, finishedNow);
+            await this.save();
+            await this.cleanupUnusedMedia();
+            return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };
+          }
+
+          if (receipt.fallbackToBrowser !== false) {
+            job.strategy = NATIVE_SCHEDULE_PLATFORMS.has(job.platform) ? "native_schedule" : "due_time_direct";
+            job.status = "pending";
+            job.attempts = Math.max(0, job.attempts - 1);
+            job.nextAttemptAtMs = finishedNow;
+            job.lastReason = "official_api_fallback_browser";
+            job.lastError = `${receipt.code}: ${receipt.errmsg}`;
+            job.updatedAt = new Date(finishedNow).toISOString();
+            await this.save();
+            return {
+              processed: 1,
+              jobId: job.id,
+              platform: job.platform,
+              status: job.status,
+              reason: "official_api_fallback_browser",
+            };
           }
 
           job.status = job.attempts < job.maxAttempts ? "pending" : "failed";
@@ -1988,6 +2219,41 @@ export class AutonomousDripScheduler {
           job.resultUrl = outcome.url;
           job.completedAt = new Date(finishedNow).toISOString();
           job.updatedAt = job.completedAt;
+          if (job.firstComment?.trim()) {
+            if (outcome.firstCommentStatus === "posted") {
+              job.firstCommentStatus = "posted";
+              job.firstCommentError = undefined;
+            } else if (job.scheduledAtMs > finishedNow + 5 * 60_000) {
+              if (isDirectPublicPostUrlForScheduler(outcome.url)) {
+                job.firstCommentStatus = "scheduled_followup";
+                job.firstCommentDueAtMs = job.scheduledAtMs + 2 * 60_000;
+                job.firstCommentError = undefined;
+              } else {
+                job.firstCommentStatus = "skipped";
+                job.firstCommentError = "native_schedule_url_pending";
+              }
+            } else if (this.deps.dispatchFirstComment && isDirectPublicPostUrlForScheduler(outcome.url)) {
+              const fcRes = await this.deps
+                .dispatchFirstComment({
+                  platform: job.platform,
+                  url: outcome.url,
+                  comment: job.firstComment,
+                  accountId: job.accountId,
+                  profileId: job.profileId,
+                })
+                .catch((err) => ({
+                  ok: false,
+                  status: "failed" as const,
+                  reason: err instanceof Error ? err.message : String(err),
+                }));
+              job.firstCommentStatus = fcRes.status;
+              job.firstCommentId = "commentId" in fcRes ? fcRes.commentId : undefined;
+              job.firstCommentError = fcRes.ok ? undefined : fcRes.reason;
+            } else {
+              job.firstCommentStatus = outcome.firstCommentStatus ?? "skipped";
+              job.firstCommentError = outcome.firstCommentReason || "post_url_not_direct";
+            }
+          }
           if (job.platform === "VIDEO_BILIBILI" && job.scheduledAtMs > finishedNow) {
             const scopeKey = this.quotaScopeKey("VIDEO_BILIBILI", job.accountId);
             const list = this.state.platformActiveSlots[scopeKey] ?? [];

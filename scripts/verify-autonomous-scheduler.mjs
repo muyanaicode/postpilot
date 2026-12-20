@@ -5,11 +5,19 @@
  */
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AutonomousDripScheduler } from "../agent/dist/bridge/scheduler.js";
+import { isSelfProfileForwardLoop } from "../agent/dist/bridge/server.js";
+import {
+  clearLocalOfficialApiTokenCache,
+  deleteLocalOfficialApiConfig,
+  executeLocalOfficialApiPublish,
+  getLocalOfficialApiConfigSummary,
+  saveLocalOfficialApiConfig,
+} from "../agent/dist/engines/official-apis.js";
 import {
   clearLocalWeChatTokenCache,
   executeLocalWeChatMpPublish,
@@ -33,6 +41,7 @@ let mockWeChatMode = "ok";
 let stableTokenHits = 0;
 let lastDraftContent = "";
 let mockServer;
+let mockOfficialServer;
 
 try {
   // ---- Scenario 1: 2-hour series fan-out + durable media staging + persistence reload ----
@@ -780,8 +789,406 @@ try {
   );
   assert.equal(remaining12.some((j) => j.platform === "VIDEO_BILIBILI"), true);
 
-  console.log("PASS verify-autonomous-scheduler (12/12 scenarios verified in isolated POSTPILOT_HOME)");
+  // ---- Scenario 13: Moat 1 — Zero Profile Self-Forwarding Loop Guard ----
+  assert.equal(
+    isSelfProfileForwardLoop("browser-e576621e", "browser-e576621e", false),
+    true,
+    "Same caller & target profile must be detected as a self-forwarding loop",
+  );
+  assert.equal(
+    isSelfProfileForwardLoop("browser-e576621e", "slot-2", true),
+    true,
+    "Already-forwarded command must be blocked at max hop count 1",
+  );
+  assert.equal(
+    isSelfProfileForwardLoop("browser-e576621e", "slot-2", false),
+    false,
+    "Distinct target profile on first hop must be allowed",
+  );
+  assert.equal(
+    isSelfProfileForwardLoop("browser-e576621e", "", false),
+    true,
+    "Empty target profile must be rejected",
+  );
+
+  // ---- Scenario 14: Moat 3 — Global Official API Engine (YouTube/LinkedIn/X + 0600 + Masked Summary) ----
+  clearLocalOfficialApiTokenCache();
+  let ytUploadPutHit = false;
+  let ytThumbHit = false;
+  let ytCommentText = "";
+  let liCommentText = "";
+  let xReplyParentId = "";
+  mockOfficialServer = createServer(async (req, res) => {
+    const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const rawBody = Buffer.concat(chunks).toString("utf8");
+    const addr = mockOfficialServer.address();
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    if (req.method === "POST" && reqUrl.pathname === "/oauth2/token") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ access_token: "ya29_refreshed_mock_token", expires_in: 3600 }));
+      return;
+    }
+    if (req.method === "GET" && reqUrl.pathname === "/youtube/v3/channels") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ items: [{ id: "UC_MOCK", snippet: { title: "PostPilot Official" } }] }));
+      return;
+    }
+    if (req.method === "POST" && reqUrl.pathname === "/upload/youtube/v3/videos") {
+      res.writeHead(200, {
+        location: `${base}/upload/session/yt_1`,
+        "content-type": "application/json",
+      });
+      res.end("{}");
+      return;
+    }
+    if (req.method === "PUT" && reqUrl.pathname === "/upload/session/yt_1") {
+      ytUploadPutHit = true;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "ytVid999" }));
+      return;
+    }
+    if (req.method === "POST" && reqUrl.pathname === "/upload/youtube/v3/thumbnails/set") {
+      ytThumbHit = true;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ items: [{ default: { url: "https://i.ytimg.com/vi/ytVid999/default.jpg" } }] }));
+      return;
+    }
+    if (req.method === "POST" && reqUrl.pathname === "/youtube/v3/commentThreads") {
+      const parsed = JSON.parse(rawBody || "{}");
+      ytCommentText = parsed?.snippet?.topLevelComment?.snippet?.textOriginal || "";
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "ytComment1" }));
+      return;
+    }
+    if (req.method === "GET" && reqUrl.pathname === "/v2/userinfo") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ sub: "member_abc", name: "Clark" }));
+      return;
+    }
+    if (req.method === "POST" && reqUrl.pathname === "/v2/ugcPosts") {
+      res.writeHead(201, { "content-type": "application/json", "x-restli-id": "urn:li:share:777" });
+      res.end(JSON.stringify({ id: "urn:li:share:777" }));
+      return;
+    }
+    if (req.method === "POST" && reqUrl.pathname.startsWith("/v2/socialActions/") && reqUrl.pathname.endsWith("/comments")) {
+      const parsed = JSON.parse(rawBody || "{}");
+      liCommentText = parsed?.message?.text || "";
+      res.writeHead(201, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "liComment1" }));
+      return;
+    }
+    if (req.method === "GET" && reqUrl.pathname === "/2/users/me") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: { id: "x_user_1", username: "postpilot_ai" } }));
+      return;
+    }
+    if (req.method === "POST" && reqUrl.pathname === "/2/tweets") {
+      const parsed = JSON.parse(rawBody || "{}");
+      if (parsed?.reply?.in_reply_to_tweet_id) {
+        xReplyParentId = parsed.reply.in_reply_to_tweet_id;
+        res.writeHead(201, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: { id: "1900000000000000101", text: parsed.text } }));
+        return;
+      }
+      res.writeHead(201, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: { id: "1900000000000000100", text: parsed.text } }));
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "not_found", path: reqUrl.pathname }));
+  });
+  await new Promise((resolve) => mockOfficialServer.listen(0, "127.0.0.1", resolve));
+  const officialPort = mockOfficialServer.address().port;
+  const officialBase = `http://127.0.0.1:${officialPort}`;
+
+  const savedYt = await saveLocalOfficialApiConfig({
+    provider: "youtube",
+    label: "YT Main",
+    clientId: "yt_client_secret_id_12345",
+    clientSecret: "yt_client_secret_value_67890",
+    refreshToken: "yt_refresh_super_secret_token",
+    apiBaseUrl: officialBase,
+    uploadBaseUrl: officialBase,
+    tokenUrl: `${officialBase}/oauth2/token`,
+    verify: true,
+  });
+  assert.equal(savedYt.verified, true, "YouTube OAuth refresh + channels verify must succeed");
+
+  const savedLi = await saveLocalOfficialApiConfig({
+    provider: "linkedin",
+    label: "LI Founder",
+    accessToken: "li_access_super_secret_token",
+    apiBaseUrl: officialBase,
+    verify: true,
+  });
+  assert.equal(savedLi.verified, true, "LinkedIn userinfo verify must succeed");
+
+  const savedX = await saveLocalOfficialApiConfig({
+    provider: "x",
+    label: "X Official",
+    accessToken: "x_access_super_secret_token",
+    apiBaseUrl: officialBase,
+    verify: true,
+  });
+  assert.equal(savedX.verified, true, "X /2/users/me verify must succeed");
+
+  const officialFileStat = await stat(join(tempHome, "official-apis.json"));
+  assert.equal(officialFileStat.mode & 0o777, 0o600, "official-apis.json must be strictly 0600");
+  const officialSummary = await getLocalOfficialApiConfigSummary();
+  const officialSummaryJson = JSON.stringify(officialSummary);
+  assert.equal(officialSummaryJson.includes("yt_refresh_super_secret_token"), false, "Must never echo raw refreshToken");
+  assert.equal(officialSummaryJson.includes("li_access_super_secret_token"), false, "Must never echo raw LinkedIn token");
+  assert.equal(officialSummaryJson.includes("x_access_super_secret_token"), false, "Must never echo raw X token");
+  assert.equal(officialSummary.connectors.length, 3);
+
+  const ytRes = await executeLocalOfficialApiPublish({
+    platform: "VIDEO_YOUTUBE",
+    title: "PostPilot Launch",
+    content: "Open-source multi-platform publishing",
+    videoPath: sampleVideo,
+    coverPath: sampleCover,
+    firstComment: "GitHub: https://github.com/postpilot/postpilot",
+  });
+  assert.equal(ytRes.ok, true);
+  assert.equal(ytRes.remoteId, "ytVid999");
+  assert.equal(ytRes.url, "https://youtu.be/ytVid999");
+  assert.equal(ytRes.firstCommentId, "ytComment1");
+  assert.equal(ytUploadPutHit, true);
+  assert.equal(ytThumbHit, true);
+  assert.equal(ytCommentText, "GitHub: https://github.com/postpilot/postpilot");
+
+  const liRes = await executeLocalOfficialApiPublish({
+    platform: "DYNAMIC_LINKEDIN",
+    content: "PostPilot ships local-first multi-channel publishing.",
+    firstComment: "Try it free: https://github.com/postpilot/postpilot",
+  });
+  assert.equal(liRes.ok, true);
+  assert.equal(liRes.remoteId, "urn:li:share:777");
+  assert.equal(liRes.firstCommentId, "liComment1");
+  assert.equal(liCommentText, "Try it free: https://github.com/postpilot/postpilot");
+
+  const xRes = await executeLocalOfficialApiPublish({
+    platform: "DYNAMIC_X",
+    content: "PostPilot 60s launch demo",
+    firstComment: "Repo link in thread: https://github.com/postpilot/postpilot",
+  });
+  assert.equal(xRes.ok, true);
+  assert.equal(xRes.remoteId, "1900000000000000100");
+  assert.equal(xRes.firstCommentId, "1900000000000000101");
+  assert.equal(xReplyParentId, "1900000000000000100");
+
+  await deleteLocalOfficialApiConfig();
+
+  // ---- Scenario 15: Moat 3 — Seamless Dual-Track Fallback (YouTube 403 Quota + X Media -> Local Browser) ----
+  await rm(join(tempHome, "autonomous-queue.json"), { force: true });
+  clockMs = Date.parse("2026-12-20T10:00:00+08:00");
+  const fallbackBrowserHits = [];
+  const sched15 = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => false,
+    isOfficialApiConfigured: async (plat) => plat === "VIDEO_YOUTUBE" || plat === "DYNAMIC_X",
+    executeOfficialApi: async (params) => {
+      if (params.platform === "VIDEO_YOUTUBE") {
+        return {
+          ok: false,
+          provider: "youtube",
+          code: "HTTP_403",
+          status: 403,
+          errmsg: "quotaExceeded",
+          fallbackToBrowser: true,
+        };
+      }
+      return {
+        ok: false,
+        provider: "x",
+        code: "X_MEDIA_BROWSER_FALLBACK",
+        errmsg: "Media posts use local browser",
+        fallbackToBrowser: true,
+      };
+    },
+    dispatchBrowserPublish: async (input) => {
+      fallbackBrowserHits.push(input.platform);
+      return {
+        ok: true,
+        taskId: `t_fb_${input.platform}`,
+        targetStatus: "confirmed_published",
+        url:
+          input.platform === "VIDEO_YOUTUBE"
+            ? "https://youtu.be/fbVideo01"
+            : "https://x.com/postpilot/status/999000111",
+      };
+    },
+    nowMs: () => clockMs,
+    pacingMs: 0,
+  });
+  const enq15 = await sched15.enqueue({
+    startAt: "2026-12-20T10:00:00+08:00",
+    items: [
+      {
+        title: "YT Quota Fallback",
+        content: "Demo",
+        contentType: "video",
+        platforms: ["VIDEO_YOUTUBE"],
+        videoPath: sampleVideo,
+      },
+      {
+        title: "X Media Fallback",
+        content: "Demo with image",
+        contentType: "dynamic",
+        platforms: ["DYNAMIC_X"],
+        imagePaths: [sampleCover],
+      },
+    ],
+  });
+  assert.equal(enq15.jobs.every((j) => j.strategy === "official_api"), true, "Both must start on official_api");
+
+  const fbTick1 = await sched15.tick();
+  assert.equal(fbTick1.reason, "official_api_fallback_browser");
+  const ytAfterFb = (await sched15.listJobs({ platform: "VIDEO_YOUTUBE" }))[0];
+  assert.equal(ytAfterFb.strategy, "native_schedule");
+  assert.equal(ytAfterFb.attempts, 0, "Zero attempt penalty on YouTube official API fallback");
+  assert.equal(ytAfterFb.status, "pending");
+
+  const fbTick2 = await sched15.tick();
+  assert.equal(fbTick2.status, "completed");
+
+  const fbBeforeDue = await sched15.tick();
+  assert.equal(fbBeforeDue.processed, 0, "Non-YouTube official_api job must wait until scheduledAtMs");
+  clockMs += 60 * 60_000;
+
+  const fbTick3 = await sched15.tick();
+  assert.equal(fbTick3.reason, "official_api_fallback_browser");
+  const xAfterFb = (await sched15.listJobs({ platform: "DYNAMIC_X" }))[0];
+  assert.equal(xAfterFb.strategy, "due_time_direct");
+  assert.equal(xAfterFb.attempts, 0, "Zero attempt penalty on X official API fallback");
+  assert.equal(xAfterFb.status, "pending");
+
+  const fbTick4 = await sched15.tick();
+  assert.equal(fbTick4.status, "completed");
+  assert.deepEqual([...fallbackBrowserHits].sort(), ["DYNAMIC_X", "VIDEO_YOUTUBE"]);
+
+  // ---- Scenario 16: Moat 2 — Auto First-Comment CTA (In-Tab Immediate, Deferred Follow-Up, Non-Fatal Failure) ----
+  await rm(join(tempHome, "autonomous-queue.json"), { force: true });
+  clockMs = Date.parse("2026-12-20T12:00:00+08:00");
+  const dispatchedComments = [];
+  let commentMode = "ok";
+  const sched16 = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => false,
+    isOfficialApiConfigured: async () => false,
+    dispatchBrowserPublish: async (input) => {
+      if (input.platform === "DYNAMIC_X") {
+        // Extension already posted first comment inline!
+        return {
+          ok: true,
+          taskId: "t_fc_x",
+          targetStatus: "confirmed_published",
+          url: "https://x.com/postpilot/status/1234567890",
+          firstCommentStatus: "posted",
+          firstCommentReason: "x_first_comment_posted",
+        };
+      }
+      if (input.platform === "VIDEO_BILIBILI") {
+        return {
+          ok: true,
+          taskId: "t_fc_bili",
+          targetStatus: "confirmed_published",
+          url: "https://www.bilibili.com/video/BV1postpilot99",
+        };
+      }
+      return {
+        ok: true,
+        taskId: "t_fc_li",
+        targetStatus: "confirmed_published",
+        url: "https://www.linkedin.com/feed/update/urn:li:activity:8888",
+      };
+    },
+    dispatchFirstComment: async (input) => {
+      dispatchedComments.push(input);
+      if (commentMode === "throw") {
+        throw new Error("comment_box_timeout");
+      }
+      return { ok: true, status: "posted", commentId: `fc_${dispatchedComments.length}`, reason: "posted" };
+    },
+    nowMs: () => clockMs,
+    pacingMs: 0,
+  });
+
+  await sched16.enqueue({
+    items: [
+      {
+        title: "X Inline Comment",
+        content: "Check link below",
+        contentType: "dynamic",
+        platforms: ["DYNAMIC_X"],
+        scheduledPublishTime: clockMs,
+        firstComment: "Repo: https://github.com/postpilot/postpilot",
+      },
+      {
+        title: "Bili Scheduled Follow-Up",
+        content: "Scheduled 3h later",
+        contentType: "video",
+        platforms: ["VIDEO_BILIBILI"],
+        scheduledPublishTime: clockMs + 3 * 60 * 60_000,
+        videoPath: sampleVideo,
+        firstComment: "Bili CTA: https://github.com/postpilot/postpilot",
+      },
+      {
+        title: "LI Non-Fatal Comment Error",
+        content: "Main post must survive comment error",
+        contentType: "dynamic",
+        platforms: ["DYNAMIC_LINKEDIN"],
+        scheduledPublishTime: clockMs,
+        firstComment: "LI CTA: https://github.com/postpilot/postpilot",
+      },
+    ],
+  });
+
+  // Tick 1: X (in-tab posted -> must NOT double-call dispatchFirstComment)
+  // Tick 2: Bilibili (future scheduled with direct URL -> scheduled_followup)
+  // Tick 3: LinkedIn (dispatchFirstComment throws -> main job STILL completed, firstCommentStatus === "failed")
+  commentMode = "throw";
+  await sched16.tick();
+  await sched16.tick();
+  await sched16.tick();
+
+  const jobs16 = await sched16.listJobs();
+  const xJob16 = jobs16.find((j) => j.platform === "DYNAMIC_X");
+  const biliJob16 = jobs16.find((j) => j.platform === "VIDEO_BILIBILI");
+  const liJob16 = jobs16.find((j) => j.platform === "DYNAMIC_LINKEDIN");
+
+  assert.equal(xJob16?.status, "completed");
+  assert.equal(xJob16?.firstCommentStatus, "posted");
+  assert.equal(
+    dispatchedComments.some((c) => c.platform === "DYNAMIC_X"),
+    false,
+    "In-tab posted first comment must not be duplicated",
+  );
+
+  assert.equal(biliJob16?.status, "completed");
+  assert.equal(biliJob16?.firstCommentStatus, "scheduled_followup");
+  assert.equal(biliJob16?.firstCommentDueAtMs, biliJob16.scheduledAtMs + 2 * 60_000);
+
+  assert.equal(liJob16?.status, "completed", "Comment failure must NEVER fail an already-published main post");
+  assert.equal(liJob16?.firstCommentStatus, "failed");
+  assert.match(liJob16?.firstCommentError || "", /comment_box_timeout/);
+
+  // Advance clock past Bilibili scheduled publish time + 2 min -> sweep must fire follow-up comment!
+  commentMode = "ok";
+  clockMs = biliJob16.firstCommentDueAtMs + 1000;
+  const followupTick = await sched16.tick();
+  assert.equal(followupTick.processed, 1);
+  assert.equal(followupTick.reason, "first_comment_posted");
+  const biliAfter = (await sched16.listJobs({ platform: "VIDEO_BILIBILI" }))[0];
+  assert.equal(biliAfter.firstCommentStatus, "posted");
+  assert.equal(biliAfter.firstCommentId, "fc_2");
+
+  console.log("PASS verify-autonomous-scheduler (16/16 scenarios verified in isolated POSTPILOT_HOME)");
 } finally {
+  if (mockOfficialServer) await new Promise((resolve) => mockOfficialServer.close(resolve));
   if (mockServer) await new Promise((resolve) => mockServer.close(resolve));
   await rm(tempHome, { recursive: true, force: true });
 }

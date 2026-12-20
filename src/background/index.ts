@@ -29,6 +29,7 @@ import QuantumEntanglementKeepAlive from "../utils/keep-alive";
 import { imageGenMessageHandler } from "./services/image-gen";
 import {
   dispatchRemoteProfilePublish,
+  getBridgeAssignedProfileId,
   getLocalProfileMeta,
   startLocalBridge,
   syncLocalAccountsToBridge,
@@ -54,6 +55,7 @@ void publicationRecovery.catch((error) =>
 );
 startLocalBridge({
   publish: (data, sourceWindowId) => startPublicationDelivery(data, { sourceWindowId, internal: true }),
+  getWorkerWindowId: getOrCreatePublishWorkerWindow,
 });
 
 chrome.runtime.onInstalled.addListener((object) => {
@@ -165,15 +167,19 @@ export async function startPublicationDelivery(
     throw uiError("wsPublicationInvalid");
   }
   let data: SyncData = { ...input };
-  if (options.internal) {
+  // Never bounce a Bridge-dispatched job back to /v1/extension/publish-profile:
+  // Bridge already resolved and routed it to this exact browser session.
+  if (options.internal && !data.publication?.bridge) {
     const localMeta = await getLocalProfileMeta().catch(() => ({
       profileId: "profile-default",
       profileLabel: "默认空间",
     }));
+    const assignedId = getBridgeAssignedProfileId();
+    const localProfileIds = new Set<string>([localMeta.profileId, ...(assignedId ? [assignedId] : [])]);
     const remoteByProfile = new Map<string, SyncDataPlatform[]>();
     const localPlatforms: SyncDataPlatform[] = [];
     for (const plat of data.platforms) {
-      if (plat.profileId && plat.profileId !== "official-api" && plat.profileId !== localMeta.profileId) {
+      if (plat.profileId && plat.profileId !== "official-api" && !localProfileIds.has(plat.profileId)) {
         const list = remoteByProfile.get(plat.profileId) ?? [];
         list.push(plat);
         remoteByProfile.set(plat.profileId, list);
@@ -379,6 +385,10 @@ const defaultMessageHandler = (request, sender: chrome.runtime.MessageSender, se
           .map((item) => item.trim())
           .slice(0, 30)
       : [];
+    const firstComment =
+      typeof raw.firstComment === "string" && raw.firstComment.trim()
+        ? raw.firstComment.trim().slice(0, 1000)
+        : undefined;
     const openWorkspace = raw.openWorkspace !== false;
     const now = Date.now();
     const baseDraft: Draft = {
@@ -386,6 +396,7 @@ const defaultMessageHandler = (request, sender: chrome.runtime.MessageSender, se
       title,
       content,
       tags,
+      ...(firstComment ? { firstComment } : {}),
       contentType,
       platforms,
       variants: platforms.length > 0 ? ruleAdaptAll({ title, content, tags }, platforms) : {},

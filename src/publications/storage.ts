@@ -287,6 +287,7 @@ export function recordPublicationAutoResult(
   url?: string,
   reason?: string,
   tabId?: number,
+  firstComment?: { status?: PublicationTarget["firstCommentStatus"]; reason?: string },
 ): Promise<boolean> {
   return changeTarget(id, targetId, (target) => {
     if (target.state !== "running") return null;
@@ -297,6 +298,8 @@ export function recordPublicationAutoResult(
         message: undefined,
         ...(reason ? { reason } : {}),
         ...(tabId === undefined ? {} : { tabId }),
+        ...(firstComment?.status ? { firstCommentStatus: firstComment.status } : {}),
+        ...(firstComment?.reason ? { firstCommentReason: firstComment.reason } : {}),
         evidence: { source: "extension", url: publicationUrl(url), timestamp: Date.now() },
         updatedAt: Date.now(),
       };
@@ -307,6 +310,8 @@ export function recordPublicationAutoResult(
       message,
       ...(reason ? { reason } : {}),
       ...(tabId === undefined ? {} : { tabId }),
+      ...(firstComment?.status ? { firstCommentStatus: firstComment.status } : {}),
+      ...(firstComment?.reason ? { firstCommentReason: firstComment.reason } : {}),
       updatedAt: Date.now(),
     };
   });

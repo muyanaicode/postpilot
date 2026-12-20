@@ -15,6 +15,7 @@ import { getAccountInfoFromPlatformInfo, getAccountInfoFromPlatformInfos } from 
 import { ArticleInfoMap } from "./article";
 import { DynamicInfoMap } from "./dynamic";
 import { getExtraConfigFromPlatformInfo, getExtraConfigFromPlatformInfos } from "./extraconfig";
+import { type FirstCommentStatus, isDirectPublicPostUrl, postFirstCommentInTab } from "./first-comment";
 import { PodcastInfoMap } from "./podcast";
 import { REQUIRED_PUBLISH_TARGETS, normalizePublishTarget } from "./publish-targets";
 import { VideoInfoMap } from "./video";
@@ -49,6 +50,7 @@ export interface DynamicData {
   videos: FileData[];
   tags?: string[];
   scheduledPublishTime?: number;
+  firstComment?: string;
 }
 
 export interface PodcastData {
@@ -82,6 +84,7 @@ export interface ArticleData {
   wordFileData?: FileData;
   author?: string;
   scheduledPublishTime?: number;
+  firstComment?: string;
 }
 
 export interface VideoData {
@@ -98,6 +101,7 @@ export interface VideoData {
   original?: boolean; // 原创声明
   collectionId?: string | number; // 合集/系列 ID（如 B 站 list_id）
   description?: string; // 描述（独立于 content/简介）
+  firstComment?: string;
 }
 
 export interface PlatformInfo {
@@ -239,6 +243,8 @@ type AdapterOutcome = {
   postpilotPublished?: boolean;
   postpilotUrl?: string;
   postpilotReason?: string;
+  firstCommentStatus?: FirstCommentStatus;
+  firstCommentReason?: string;
 };
 
 /**
@@ -310,8 +316,20 @@ async function recordExecutionOutcome(
     return;
   }
   if (autoAllowed) {
+    const firstComment = outcome?.firstCommentStatus
+      ? { status: outcome.firstCommentStatus, reason: outcome.firstCommentReason }
+      : undefined;
     if (outcome?.postpilotPublished === true) {
-      await recordPublicationAutoResult(task.id, targetId, true, undefined, outcome.postpilotUrl, reason, tabId);
+      await recordPublicationAutoResult(
+        task.id,
+        targetId,
+        true,
+        undefined,
+        outcome.postpilotUrl,
+        reason,
+        tabId,
+        firstComment,
+      );
     } else {
       // The adapter may have filled the page and even clicked, but without a
       // platform-side success signal this must stay reviewable.
@@ -323,6 +341,7 @@ async function recordExecutionOutcome(
         outcome?.postpilotUrl,
         reason,
         tabId,
+        firstComment,
       );
     }
     return;
@@ -841,6 +860,31 @@ export async function createTabsForPlatforms(data: SyncData, options: { windowId
       const outcome = await executeInTab(tab, platformInfo, targetData, () => {
         attempted = true;
       });
+      if (outcome?.postpilotPublished === true && tabId !== undefined) {
+        const appliedData = applyVariant(targetData.data, targetData.variants?.[info.name]) as {
+          firstComment?: string;
+          scheduledPublishTime?: number;
+        };
+        const firstCommentText = typeof appliedData.firstComment === "string" ? appliedData.firstComment.trim() : "";
+        const isFutureScheduled =
+          typeof appliedData.scheduledPublishTime === "number" &&
+          appliedData.scheduledPublishTime > Date.now() + 5 * 60_000;
+        if (firstCommentText && !isFutureScheduled) {
+          const fc = await postFirstCommentInTab({
+            tabId,
+            platformName: info.name,
+            comment: firstCommentText,
+            postUrl: outcome.postpilotUrl,
+            navigateIfNeeded: isDirectPublicPostUrl(info.name, outcome.postpilotUrl),
+          }).catch((err) => ({
+            ok: false,
+            status: "failed" as const,
+            reason: err instanceof Error ? err.message.slice(0, 120) : "comment_error",
+          }));
+          outcome.firstCommentStatus = fc.status;
+          outcome.firstCommentReason = fc.reason;
+        }
+      }
       if (task) await recordExecutionOutcome(task, id, autoRequested, autoAllowed, outcome, tabId);
       await new Promise((resolve) => setTimeout(resolve, effective.publication?.bridge ? 1200 : 3000));
       if (

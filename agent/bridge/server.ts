@@ -16,6 +16,16 @@ import { listPlatformRateLimits } from "../core/rate-limits.js";
 import { type BiliupPublishInput, executeBiliupPublish } from "../engines/biliup.js";
 import { type CdpStepAction, executeCdpActions } from "../engines/cdp.js";
 import {
+  deleteLocalOfficialApiConfig,
+  executeLocalOfficialApiPublish,
+  executeOfficialApiComment,
+  extractOfficialTargetId,
+  getLocalOfficialApiConfigSummary,
+  isLocalOfficialApiConfiguredForPlatform,
+  resolveOfficialProviderForPlatform,
+  saveLocalOfficialApiConfig,
+} from "../engines/official-apis.js";
+import {
   deleteLocalWeChatMpConfig,
   executeLocalWeChatMpPublish,
   getLocalWeChatMpConfigSummary,
@@ -56,7 +66,8 @@ type ExtensionCommand = {
     | "drafts.versions"
     | "drafts.restore"
     | "drafts.delete"
-    | "workspace.ui";
+    | "workspace.ui"
+    | "comment.post";
   payload?: Record<string, unknown>;
 };
 
@@ -177,6 +188,18 @@ async function ensureProfileSessionOnline(profileId?: string, platform?: string)
   return null;
 }
 
+export function isSelfProfileForwardLoop(
+  callerProfileId: string,
+  targetProfileId: string,
+  alreadyForwarded?: boolean,
+): boolean {
+  const caller = callerProfileId.trim() ? sanitizeProfileId(callerProfileId) : "";
+  const target = targetProfileId.trim() ? sanitizeProfileId(targetProfileId) : "";
+  if (!target) return true;
+  if (caller && caller === target) return true;
+  return alreadyForwarded === true;
+}
+
 async function dispatchScheduledJobToExtension(input: {
   platform: string;
   syncData: Record<string, unknown>;
@@ -197,7 +220,7 @@ async function dispatchScheduledJobToExtension(input: {
   const normalizedData = await normalizeSyncDataForLocalMedia(input.syncData);
   const pubRes = (await callExtension(
     "publish",
-    { data: normalizedData },
+    { data: normalizedData, forwarded: true },
     90_000,
     targetSession.extensionId,
     targetSession.profileId,
@@ -229,19 +252,27 @@ async function dispatchScheduledJobToExtension(input: {
         reason?: string;
         message?: string;
         url?: string;
+        evidence?: { source?: string; url?: string; timestamp?: number };
+        firstCommentStatus?: string;
+        firstCommentReason?: string;
       }>;
     } | null;
     if (!task || !Array.isArray(task.targets) || task.targets.length === 0) continue;
     const target = task.targets.find((t) => t.platform === input.platform) ?? task.targets[0];
     if (!target) continue;
     if (target.state === "queued" || target.state === "running") continue;
+    const resolvedUrl = target.evidence?.url || target.url;
     if (target.state === "confirmed_published") {
       return {
         ok: true,
         taskId,
         targetStatus: target.state,
         reason: target.reason || "confirmed_published",
-        url: target.url,
+        url: resolvedUrl,
+        ...(target.firstCommentStatus
+          ? { firstCommentStatus: target.firstCommentStatus as SchedulerDispatchOutcome["firstCommentStatus"] }
+          : {}),
+        ...(target.firstCommentReason ? { firstCommentReason: target.firstCommentReason } : {}),
       };
     }
     const blockingReason =
@@ -258,7 +289,7 @@ async function dispatchScheduledJobToExtension(input: {
         taskId,
         targetStatus: target.state,
         reason: target.reason || "confirmed_draft",
-        url: target.url,
+        url: resolvedUrl,
       };
     }
     return {
@@ -267,7 +298,7 @@ async function dispatchScheduledJobToExtension(input: {
       targetStatus: target.state,
       reason: target.reason || target.state || "publish_unconfirmed",
       error: target.message || target.reason || target.state || "publish_unconfirmed",
-      url: target.url,
+      url: resolvedUrl,
     };
   }
   return {
@@ -347,6 +378,81 @@ async function runSmartQueueHeal(input?: {
   };
 }
 
+async function dispatchFirstCommentUnified(input: {
+  platform: string;
+  url?: string;
+  remoteId?: string;
+  comment: string;
+  accountId?: string;
+  profileId?: string;
+}): Promise<{ ok: boolean; status: "posted" | "skipped" | "failed"; commentId?: string; reason?: string }> {
+  const comment = input.comment.trim();
+  if (!comment) {
+    return { ok: false, status: "skipped", reason: "empty_comment" };
+  }
+  const provider = resolveOfficialProviderForPlatform(input.platform);
+  if (provider && (await isLocalOfficialApiConfiguredForPlatform(input.platform, input.accountId))) {
+    const targetId = extractOfficialTargetId(provider, input.remoteId || input.url || "");
+    if (targetId) {
+      const receipt = await executeOfficialApiComment({
+        provider,
+        targetIdOrUrl: targetId,
+        comment,
+        accountId: input.accountId,
+      });
+      if (receipt.ok) {
+        return {
+          ok: true,
+          status: "posted",
+          commentId: receipt.commentId,
+          reason: "official_api_comment_posted",
+        };
+      }
+      if (!receipt.fallbackToBrowser) {
+        return {
+          ok: false,
+          status: "failed",
+          reason: `${receipt.code}: ${receipt.errmsg}`,
+        };
+      }
+    }
+  }
+  const targetUrl = (input.url || "").trim();
+  if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+    return { ok: false, status: "skipped", reason: "comment_target_url_missing" };
+  }
+  const targetSession = await ensureProfileSessionOnline(input.profileId, input.platform);
+  if (!targetSession) {
+    return { ok: false, status: "skipped", reason: "extension_offline" };
+  }
+  try {
+    const res = (await callExtension(
+      "comment.post",
+      { platform: input.platform, url: targetUrl, comment },
+      35_000,
+      targetSession.extensionId,
+      targetSession.profileId,
+    )) as { ok?: boolean; status?: string; reason?: string } | null;
+    const status =
+      res?.status === "posted" || res?.status === "skipped" || res?.status === "failed"
+        ? res.status
+        : res?.ok === true
+          ? "posted"
+          : "failed";
+    return {
+      ok: status === "posted",
+      status,
+      reason: typeof res?.reason === "string" ? res.reason : undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: "failed",
+      reason: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 const autonomousScheduler = new AutonomousDripScheduler({
   isExtensionConnected: (profileId?: string) => {
     const live = activeSessions().filter((s) => s.engineCapabilities.includes("media-chunk-v1"));
@@ -356,6 +462,9 @@ const autonomousScheduler = new AutonomousDripScheduler({
     return live.some((s) => s.profileId === pid) || live.length > 0;
   },
   dispatchBrowserPublish: dispatchScheduledJobToExtension,
+  dispatchFirstComment: dispatchFirstCommentUnified,
+  isOfficialApiConfigured: isLocalOfficialApiConfiguredForPlatform,
+  executeOfficialApi: executeLocalOfficialApiPublish,
   onHumanGate: async ({ platform, accountId, profileId }) => {
     await accountsRegistry.markAccountNeedsReauth({ platform, accountId, profileId });
   },
@@ -868,7 +977,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         engineCapabilities: s.engineCapabilities,
         lastContact: s.lastContact,
       })),
-      engines: ["dom-adapter-100+", "dom-recipe", "biliup", "cdp", "wechat-mp-api", "autonomous-drip-scheduler"],
+      engines: [
+        "dom-adapter-100+",
+        "dom-recipe",
+        "biliup",
+        "cdp",
+        "wechat-mp-api",
+        "official-apis",
+        "autonomous-drip-scheduler",
+      ],
       queueSummary: autonomousScheduler.getSummary(),
       recipeSummary: recipeInfo,
       entrypoints: {
@@ -1365,15 +1482,38 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       return;
     }
     session.lastContact = Date.now();
-    const targetProfileId = typeof body.profileId === "string" ? body.profileId.trim() : "";
+    const targetProfileId =
+      typeof body.profileId === "string" && body.profileId.trim() ? sanitizeProfileId(body.profileId) : "";
     const data = body.data;
     if (!targetProfileId || !data || typeof data !== "object" || Array.isArray(data)) {
       json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "profileId and data are required." } });
       return;
     }
+    const alreadyForwarded =
+      body.alreadyForwarded === true ||
+      Boolean((data as { publication?: { bridge?: boolean } }).publication?.bridge === true && body.forwarded === true);
+    if (isSelfProfileForwardLoop(session.profileId, targetProfileId, alreadyForwarded)) {
+      const isSelfLoop = targetProfileId === sanitizeProfileId(session.profileId);
+      json(res, 409, {
+        ok: false,
+        error: {
+          code: isSelfLoop ? "SELF_PROFILE_FORWARD_LOOP" : "MAX_PROFILE_FORWARD_HOPS",
+          message: isSelfLoop
+            ? "Target profile matches current extension session; execute locally."
+            : "Profile forwarding is limited to a single hop.",
+        },
+      });
+      return;
+    }
     await ensureProfileSessionOnline(targetProfileId);
     const normalizedData = await normalizeSyncDataForLocalMedia(data as Record<string, unknown>);
-    const result = await callExtension("publish", { data: normalizedData }, 90_000, undefined, targetProfileId);
+    const result = await callExtension(
+      "publish",
+      { data: normalizedData, forwarded: true },
+      90_000,
+      undefined,
+      targetProfileId,
+    );
     json(res, 200, { ok: true, result });
     return;
   }
@@ -1407,6 +1547,54 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           ? body.accountType
           : undefined,
       defaultPublishMode: body.defaultPublishMode === "draft_only" ? "draft_only" : "freepublish",
+      verify: body.verify !== false,
+    });
+    json(res, 200, { ok: true, result: saved });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/extension/official-apis/config") {
+    const key = url.searchParams.get("key") || "";
+    const session = key ? findSessionByKey(key) : null;
+    if (!session) {
+      json(res, 401, { ok: false, error: { code: "UNAUTHORIZED", message: "Invalid extension key." } });
+      return;
+    }
+    session.lastContact = Date.now();
+    json(res, 200, { ok: true, result: await getLocalOfficialApiConfigSummary() });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/extension/official-apis/config") {
+    const body = await readBody(req);
+    const session = typeof body.key === "string" ? findSessionByKey(body.key) : null;
+    if (!session) {
+      json(res, 401, { ok: false, error: { code: "UNAUTHORIZED", message: "Invalid extension key." } });
+      return;
+    }
+    session.lastContact = Date.now();
+    if (body.delete === true) {
+      const targetKey =
+        typeof body.id === "string" ? body.id : typeof body.provider === "string" ? body.provider : undefined;
+      const deleted = await deleteLocalOfficialApiConfig(targetKey);
+      json(res, 200, { ok: true, result: { deleted, summary: await getLocalOfficialApiConfigSummary() } });
+      return;
+    }
+    const saved = await saveLocalOfficialApiConfig({
+      id: typeof body.id === "string" ? body.id : undefined,
+      provider: typeof body.provider === "string" ? body.provider : "",
+      label: typeof body.label === "string" ? body.label : undefined,
+      enabled: typeof body.enabled === "boolean" ? body.enabled : true,
+      fallbackToBrowser: typeof body.fallbackToBrowser === "boolean" ? body.fallbackToBrowser : true,
+      clientId: typeof body.clientId === "string" ? body.clientId : undefined,
+      clientSecret: typeof body.clientSecret === "string" ? body.clientSecret : undefined,
+      accessToken: typeof body.accessToken === "string" ? body.accessToken : undefined,
+      refreshToken: typeof body.refreshToken === "string" ? body.refreshToken : undefined,
+      authorUrn: typeof body.authorUrn === "string" ? body.authorUrn : undefined,
+      privacyStatus:
+        body.privacyStatus === "public" || body.privacyStatus === "unlisted" || body.privacyStatus === "private"
+          ? body.privacyStatus
+          : undefined,
       verify: body.verify !== false,
     });
     json(res, 200, { ok: true, result: saved });
@@ -1690,6 +1878,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       ...(typeof patchSource.accountId === "string" ? { accountId: patchSource.accountId } : {}),
       ...(typeof patchSource.accountName === "string" ? { accountName: patchSource.accountName } : {}),
       ...(typeof patchSource.profileId === "string" ? { profileId: patchSource.profileId } : {}),
+      ...(typeof patchSource.firstComment === "string" ? { firstComment: patchSource.firstComment } : {}),
       ...(patchSource.scheduledPublishTime !== undefined
         ? { scheduledPublishTime: patchSource.scheduledPublishTime as string | number }
         : {}),
@@ -1891,6 +2080,100 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
 
+  if (req.method === "GET" && path === "/v1/official-apis/config") {
+    json(res, 200, { ok: true, result: await getLocalOfficialApiConfigSummary() });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/official-apis/config") {
+    const body = await readBody(req);
+    const saved = await saveLocalOfficialApiConfig({
+      id: typeof body.id === "string" ? body.id : undefined,
+      provider: typeof body.provider === "string" ? body.provider : "",
+      label: typeof body.label === "string" ? body.label : undefined,
+      enabled: typeof body.enabled === "boolean" ? body.enabled : true,
+      fallbackToBrowser: typeof body.fallbackToBrowser === "boolean" ? body.fallbackToBrowser : true,
+      clientId: typeof body.clientId === "string" ? body.clientId : undefined,
+      clientSecret: typeof body.clientSecret === "string" ? body.clientSecret : undefined,
+      accessToken: typeof body.accessToken === "string" ? body.accessToken : undefined,
+      refreshToken: typeof body.refreshToken === "string" ? body.refreshToken : undefined,
+      authorUrn: typeof body.authorUrn === "string" ? body.authorUrn : undefined,
+      privacyStatus:
+        body.privacyStatus === "public" || body.privacyStatus === "unlisted" || body.privacyStatus === "private"
+          ? body.privacyStatus
+          : undefined,
+      apiBaseUrl: typeof body.apiBaseUrl === "string" ? body.apiBaseUrl : undefined,
+      uploadBaseUrl: typeof body.uploadBaseUrl === "string" ? body.uploadBaseUrl : undefined,
+      tokenUrl: typeof body.tokenUrl === "string" ? body.tokenUrl : undefined,
+      verify: body.verify !== false,
+    });
+    json(res, 200, { ok: true, result: saved });
+    return;
+  }
+
+  if (req.method === "DELETE" && path === "/v1/official-apis/config") {
+    const targetKey = url.searchParams.get("id") || url.searchParams.get("provider") || undefined;
+    const deleted = await deleteLocalOfficialApiConfig(targetKey);
+    json(res, 200, { ok: true, result: { deleted, summary: await getLocalOfficialApiConfigSummary() } });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/official-apis/publish") {
+    const body = await readBody(req);
+    const platform = typeof body.platform === "string" ? body.platform.trim() : "";
+    if (!platform) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "platform is required." } });
+      return;
+    }
+    const receipt = await executeLocalOfficialApiPublish({
+      platform,
+      accountId: typeof body.accountId === "string" ? body.accountId : undefined,
+      title: typeof body.title === "string" ? body.title : undefined,
+      content: typeof body.content === "string" ? body.content : undefined,
+      description: typeof body.description === "string" ? body.description : undefined,
+      tags: Array.isArray(body.tags) ? body.tags.filter((t): t is string => typeof t === "string") : undefined,
+      videoPath: typeof body.videoPath === "string" ? body.videoPath : undefined,
+      coverPath: typeof body.coverPath === "string" ? body.coverPath : undefined,
+      horizontalCoverPath: typeof body.horizontalCoverPath === "string" ? body.horizontalCoverPath : undefined,
+      imagePaths: Array.isArray(body.imagePaths)
+        ? body.imagePaths.filter((p): p is string => typeof p === "string")
+        : undefined,
+      scheduledAtMs: typeof body.scheduledAtMs === "number" ? body.scheduledAtMs : undefined,
+      firstComment: typeof body.firstComment === "string" ? body.firstComment : undefined,
+      privacyStatus:
+        body.privacyStatus === "public" || body.privacyStatus === "unlisted" || body.privacyStatus === "private"
+          ? body.privacyStatus
+          : undefined,
+    });
+    json(res, 200, { ok: true, result: receipt });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/comments/post") {
+    const body = await readBody(req);
+    const platform = typeof body.platform === "string" ? body.platform.trim() : "";
+    const comment = typeof body.comment === "string" ? body.comment.trim() : "";
+    const postUrl = typeof body.url === "string" ? body.url.trim() : undefined;
+    const remoteId = typeof body.remoteId === "string" ? body.remoteId.trim() : undefined;
+    if (!platform || !comment || (!postUrl && !remoteId)) {
+      json(res, 400, {
+        ok: false,
+        error: { code: "INVALID_INPUT", message: "platform, comment, and url (or remoteId) are required." },
+      });
+      return;
+    }
+    const result = await dispatchFirstCommentUnified({
+      platform,
+      url: postUrl,
+      remoteId,
+      comment,
+      accountId: typeof body.accountId === "string" ? body.accountId : undefined,
+      profileId: typeof body.profileId === "string" ? body.profileId : targetProfile,
+    });
+    json(res, 200, { ok: true, result });
+    return;
+  }
+
   // ---- Existing Extension Bridge Endpoints (Backwards-Compatible with v0.3.0 & v1.0) ----
   if (req.method === "GET" && path === "/v1/platforms") {
     json(res, 200, { ok: true, result: await callExtension("platforms", undefined, 30_000, targetExt, targetProfile) });
@@ -2027,6 +2310,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       "publish",
       {
         data: normalizedData,
+        forwarded: true,
         ...(typeof body.sourceWindowId === "number" ? { sourceWindowId: body.sourceWindowId } : {}),
       },
       90_000,
