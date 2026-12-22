@@ -89,9 +89,27 @@ export async function DynamicX(data: SyncData) {
     return null;
   }
 
+  const COMPOSER_EDITOR_SELECTOR = [
+    '[data-testid="tweetTextarea_0"][contenteditable="true"]',
+    'textarea[data-testid="tweetTextarea_0"]',
+    'textarea[placeholder*="有什么新鲜事"]',
+    'textarea[placeholder*="有什麼新鮮事"]',
+    'textarea[placeholder*="What is happening"]',
+    'textarea[placeholder*="What\'s happening"]',
+    'textarea[aria-label*="Post text"]',
+    'textarea[aria-label*="发帖"]',
+  ].join(", ");
+
+  function findComposerEditor(scope: Document | Element | null): HTMLElement | null {
+    if (!scope) return null;
+    const matched = scope.querySelector(COMPOSER_EDITOR_SELECTOR);
+    if (matched instanceof HTMLElement) return matched;
+    return null;
+  }
+
   function isLoginRequired(): boolean {
     if (/\/i\/flow\/login|\/login(?:[/?#]|$)/i.test(location.href)) return true;
-    const hasEditor = Boolean(document.querySelector('[data-testid="tweetTextarea_0"][contenteditable="true"]'));
+    const hasEditor = Boolean(findComposerEditor(document));
     if (hasEditor) return false;
     const hasLoginBtn = Boolean(
       document.querySelector('[data-testid="loginButton"], a[href="/login"], a[href*="/i/flow/login"]'),
@@ -101,7 +119,9 @@ export async function DynamicX(data: SyncData) {
   }
 
   function getComposerRoot(): Document | Element | null {
-    return document.querySelector('[role="dialog"]') ?? document;
+    const dialog = document.querySelector('[role="dialog"]');
+    if (dialog && findComposerEditor(dialog)) return dialog;
+    return document;
   }
   // 辅助函数：等待元素出现
   function waitForElement(selector: string, timeout = 30_000): Promise<Element> {
@@ -138,10 +158,8 @@ export async function DynamicX(data: SyncData) {
       return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
     }
 
-    // 等待编辑器元素出现
-    const editorFound = await waitForElement('[data-testid="tweetTextarea_0"][contenteditable="true"]', 15_000).catch(
-      () => null,
-    );
+    // 等待编辑器元素出现（同时兼容传统 DraftJS contenteditable 与 X 2026 原生 textarea）
+    const editorFound = await waitForElement(COMPOSER_EDITOR_SELECTOR, 15_000).catch(() => null);
     if (!editorFound) {
       return {
         postpilotPrepared: false,
@@ -153,29 +171,47 @@ export async function DynamicX(data: SyncData) {
 
     // 获取编辑器元素
     const root = getComposerRoot();
-    const editor = root?.querySelector('[data-testid="tweetTextarea_0"][contenteditable="true"]');
+    const editor = findComposerEditor(root);
     if (!editor) {
       throw new Error("Active composer is not ready; no content was changed.");
     }
 
-    // 聚焦编辑器
-    if (editor.textContent?.trim()) throw new Error("Existing editor content detected; no content was changed.");
-    (editor as HTMLElement).focus();
+    // 聚焦编辑器并检查是否已有未清内容
+    const existingText =
+      editor instanceof HTMLTextAreaElement ? editor.value.trim() : (editor.textContent ?? "").trim();
+    if (existingText) throw new Error("Existing editor content detected; no content was changed.");
+    editor.focus();
 
-    // 使用 ClipboardEvent 粘贴文本(X 上 tag 直接用空格隔开的 #tag,无尾巴)
+    // 组装文案（X 上 tag 直接用空格隔开的 #tag，无尾巴）
     const tagSuffix = tags?.length ? ` ${tags.map((t) => `#${t}`).join(" ")}` : "";
     const combinedText = `${title ? `${title}\n` : ""}${content || ""}${tagSuffix}`;
-    const pasteEvent = new ClipboardEvent("paste", {
-      bubbles: true,
-      cancelable: true,
-      clipboardData: new DataTransfer(),
-    });
-    pasteEvent.clipboardData!.setData("text/plain", combinedText);
-    editor.dispatchEvent(pasteEvent);
-    await new Promise((resolve) => setTimeout(resolve, 100));
     const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
-    if (normalizeText((editor as HTMLElement).innerText ?? editor.textContent ?? "") !== normalizeText(combinedText)) {
-      throw new Error("Composer input could not be confirmed; publication was stopped.");
+
+    if (editor instanceof HTMLTextAreaElement) {
+      const nativeSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      if (nativeSetter) {
+        nativeSetter.call(editor, combinedText);
+      } else {
+        editor.value = combinedText;
+      }
+      editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: combinedText }));
+      editor.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      if (normalizeText(editor.value) !== normalizeText(combinedText)) {
+        throw new Error("Composer textarea input could not be confirmed; publication was stopped.");
+      }
+    } else {
+      const pasteEvent = new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: new DataTransfer(),
+      });
+      pasteEvent.clipboardData!.setData("text/plain", combinedText);
+      editor.dispatchEvent(pasteEvent);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      if (normalizeText(editor.innerText ?? editor.textContent ?? "") !== normalizeText(combinedText)) {
+        throw new Error("Composer input could not be confirmed; publication was stopped.");
+      }
     }
 
     // 处理媒体上传（图片和视频）

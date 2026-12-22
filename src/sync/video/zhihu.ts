@@ -98,6 +98,139 @@ export async function VideoZhihu(data: SyncData) {
     return waitForElement(selector, timeout).catch(() => null);
   }
 
+  function textOf(element: Element | null | undefined): string {
+    return (element?.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function clickElement(element: HTMLElement): void {
+    try {
+      element.scrollIntoView({ block: "center", inline: "center" });
+    } catch {}
+    try {
+      element.focus?.();
+    } catch {}
+    element.click();
+  }
+
+  function findVideoMarkField(): HTMLElement | null {
+    for (const title of Array.from(document.querySelectorAll<HTMLElement>(".VideoUploadForm-itemTitle"))) {
+      if (!textOf(title).includes("视频标记")) continue;
+      const item = title.closest<HTMLElement>(".VideoUploadForm-item") ?? title.parentElement;
+      if (item) return item;
+    }
+    const overlay = document.querySelector<HTMLElement>(".VideoUploadForm-videoTypeSelectOverlay");
+    return overlay?.closest<HTMLElement>(".VideoUploadForm-item") ?? overlay;
+  }
+
+  function findVisibleVideoMarkModal(): HTMLElement | null {
+    const candidates = Array.from(
+      document.querySelectorAll<HTMLElement>(".VideoUploadForm-videoTypeModal, [role='dialog'], .Modal"),
+    );
+    for (const element of candidates) {
+      if (!isElementVisible(element)) continue;
+      if (
+        element.classList.contains("VideoUploadForm-videoTypeModal") ||
+        /添加视频标记/.test(textOf(element)) ||
+        element.querySelector(".VideoUploadForm-videoTypeModalOption")
+      ) {
+        return element;
+      }
+    }
+    const option = Array.from(document.querySelectorAll<HTMLElement>(".VideoUploadForm-videoTypeModalOption")).find(
+      (element) => isElementVisible(element),
+    );
+    return (
+      option?.closest<HTMLElement>(".VideoUploadForm-videoTypeModal, [role='dialog'], .Modal") ??
+      option?.parentElement ??
+      null
+    );
+  }
+
+  function isAiGeneratedMarkLabel(text: string): boolean {
+    const normalized = text.replace(/\s+/g, "");
+    return /(?:含|包含)?AI生成内容/i.test(normalized) || /AI生成/i.test(normalized) || /AI辅助创作/i.test(normalized);
+  }
+
+  async function applyAiMarkInOpenModal(modal: HTMLElement): Promise<boolean> {
+    const optionSelector = ".VideoUploadForm-videoTypeModalOption, [role='button']";
+    const options = Array.from(modal.querySelectorAll<HTMLElement>(optionSelector)).filter(
+      (element) => isElementVisible(element) && isAiGeneratedMarkLabel(textOf(element)),
+    );
+    const aiOption = options[0];
+    if (!aiOption) return false;
+    clickElement(aiOption);
+    await sleep(400);
+    if (!aiOption.querySelector("svg")) {
+      const rect = aiOption.getBoundingClientRect();
+      const eventInit = {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        button: 0,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2,
+      };
+      aiOption.dispatchEvent(new MouseEvent("mousedown", eventInit));
+      aiOption.dispatchEvent(new MouseEvent("mouseup", eventInit));
+      aiOption.dispatchEvent(new MouseEvent("click", eventInit));
+      await sleep(300);
+    }
+    const activeModal = findVisibleVideoMarkModal() ?? modal;
+    const confirm = Array.from(
+      activeModal.querySelectorAll<HTMLElement>(".VideoUploadForm-videoTypeModalActions button, button"),
+    ).find((button) => isElementVisible(button) && /^确认$/.test(textOf(button)));
+    if (!confirm) return false;
+    clickElement(confirm);
+    for (let i = 0; i < 25; i++) {
+      await sleep(200);
+      if (!findVisibleVideoMarkModal()) break;
+    }
+    return !findVisibleVideoMarkModal();
+  }
+
+  async function ensureZhihuAiVideoMarkSelected(): Promise<boolean> {
+    let field: HTMLElement | null = null;
+    const lookupStart = Date.now();
+    while (Date.now() - lookupStart < 8000) {
+      field = findVideoMarkField();
+      if (field || findVisibleVideoMarkModal()) break;
+      await sleep(300);
+    }
+    let modal = findVisibleVideoMarkModal();
+    if (!modal) {
+      if (!field) return false;
+      const trigger =
+        field.querySelector<HTMLElement>(
+          ".VideoUploadForm-videoTypeSelectOverlay, .VideoUploadForm-selectContainer, [aria-label='选择视频标记'], button",
+        ) ?? field;
+      clickElement(trigger);
+      const openDeadline = Date.now() + 4000;
+      while (Date.now() < openDeadline) {
+        await sleep(200);
+        modal = findVisibleVideoMarkModal();
+        if (modal) break;
+      }
+    }
+    if (!modal) return false;
+    return applyAiMarkInOpenModal(modal);
+  }
+
+  function findZhihuPublishButton(): HTMLElement | null {
+    const candidates = Array.from(document.querySelectorAll<HTMLElement>("button, [role='button']")).filter(
+      (element) => {
+        if (!isElementVisible(element)) return false;
+        if (element instanceof HTMLButtonElement && element.disabled) return false;
+        if (element.getAttribute("aria-disabled") === "true") return false;
+        return /^(?:发布|发布视频|确认发布)$/.test(textOf(element));
+      },
+    );
+    return (
+      candidates.find((element) => element.classList.contains("VideoUploadForm-submitButton")) ??
+      candidates[candidates.length - 1] ??
+      null
+    );
+  }
+
   async function pasteText(element: HTMLElement, text: string): Promise<void> {
     const before =
       element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
@@ -369,6 +502,13 @@ export async function VideoZhihu(data: SyncData) {
     }
 
     const uploadDone = await waitForUploadComplete();
+    const aiMarkSelected = await ensureZhihuAiVideoMarkSelected().catch((err) => {
+      console.warn("知乎视频 AI 生成标记选择失败:", err);
+      return false;
+    });
+    if (!aiMarkSelected) {
+      console.warn("知乎视频未找到可点击的 AI 生成标记，会在发布弹窗出现时继续尝试。");
+    }
 
     // 知乎视频投稿表单无原生未来排期，未来定时先保存草稿由本地队列到期触发
     if (scheduledPublishTime && scheduledPublishTime > Date.now()) {
@@ -394,41 +534,41 @@ export async function VideoZhihu(data: SyncData) {
     }
 
     await sleep(2000);
-    const buttonMatches = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter(
-      (btn) =>
-        isElementVisible(btn) &&
-        !btn.disabled &&
-        btn.getAttribute("aria-disabled") !== "true" &&
-        /^(?:发布|发布视频|确认发布)$/.test((btn.textContent || "").replace(/\s+/g, "")),
-    );
-    const publishButton: HTMLElement | null =
-      buttonMatches[buttonMatches.length - 1] ??
-      Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find(
-        (el) =>
-          isElementVisible(el) &&
-          /^(?:发布|发布视频|确认发布)$/.test((el.textContent || "").replace(/\s+/g, "")) &&
-          el.getAttribute("aria-disabled") !== "true",
-      ) ??
-      null;
+    const publishButton = findZhihuPublishButton();
     if (!publishButton) {
       return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_unconfirmed" };
     }
 
-    publishButton.click();
+    clickElement(publishButton);
     let confirmed = false;
-    for (let i = 0; i < 35; i++) {
+    let markRetries = 0;
+    for (let i = 0; i < 45; i++) {
       await sleep(1000);
       if (isLoginRequired()) {
         return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
       }
+      const modal = findVisibleVideoMarkModal();
+      if (modal && markRetries < 4) {
+        markRetries++;
+        const applied = await applyAiMarkInOpenModal(modal);
+        if (applied) {
+          await sleep(800);
+          const retryButton = findZhihuPublishButton();
+          if (retryButton && !/发布中/.test(textOf(retryButton))) {
+            clickElement(retryButton);
+          }
+        }
+        continue;
+      }
       const txt = document.body?.innerText || "";
       if (
-        /\/zvideo\/\d+|\/creator\/manage/i.test(location.href) ||
+        /\/zvideo\/\d+|\/pin\/\d+|\/creator\/manage/i.test(location.href) ||
         /发布成功|已发布|视频发布成功|进入审核|审核中/.test(txt) ||
         (i >= 3 &&
           !isLoginRequired() &&
           !/upload-video/i.test(location.pathname) &&
-          !document.querySelector(".VideoUploadForm-submitButton"))
+          !document.querySelector(".VideoUploadForm-submitButton")) ||
+        (i >= 4 && /拖放要上传的视频文件/.test(txt) && !document.querySelector(".VideoUploadForm-submitButton"))
       ) {
         confirmed = true;
         break;
@@ -438,7 +578,7 @@ export async function VideoZhihu(data: SyncData) {
     return {
       postpilotPrepared: true,
       postpilotPublished: confirmed,
-      postpilotUrl: confirmed ? location.href : undefined,
+      postpilotUrl: confirmed && !/upload-video/i.test(location.pathname) ? location.href : undefined,
       postpilotReason: confirmed ? "published_confirmed" : "publish_unconfirmed",
     };
   } catch (error) {

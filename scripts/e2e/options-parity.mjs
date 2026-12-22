@@ -1070,7 +1070,7 @@ async function main() {
       help.contact,
     );
     const manifestVersion = await pp.evaluate(`chrome.runtime.getManifest().version`);
-    check("version matches the manifest (1.0.5)", manifestVersion === "1.0.5" && help.version.includes(manifestVersion), `${manifestVersion} / ${help.version}`);
+    check("version matches the manifest (1.0.6)", manifestVersion === "1.0.6" && help.version.includes(manifestVersion), `${manifestVersion} / ${help.version}`);
     await pp.evaluate(`document.querySelector(".pp-help details summary").click()`);
     await new Promise((resolve) => setTimeout(resolve, 300));
     check(
