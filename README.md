@@ -77,3 +77,7 @@ pnpm build                  # Output: build/chrome-mv3-prod
 ## Upstream & License / 上游与许可
 
 - Forked from [leaper-one/MultiPost-Extension](https://github.com/leaper-one/MultiPost-Extension) under **Apache-2.0**; upstream copyright and attribution are preserved in [LICENSE](LICENSE).
+
+## License
+
+MIT with an additional No-Claude restriction. See [LICENSE](LICENSE). Versions published before this change remain available under the Apache License 2.0.

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "author": "MuYan AI",
   "description": "PostPilot v1.0 clean-room multi-platform publishing workbench on WXT (MIT) with Ed25519 signed cloud DOM recipes and CDP/biliup dual engine.",
   "scripts": {
