@@ -74,10 +74,17 @@ pnpm build                  # Output: build/chrome-mv3-prod
 - `skills/postpilot/` — AI Agent Skill specification
 - `docs/` — [User Guide / 使用手册](docs/USER-GUIDE.md) and localized READMEs
 
+## Cloud & Commercial Ecosystem / 云端与商业生态
+
+PostPilot is the open-source local runtime of the PulseAgent / PaibaoWork product family. The open-core projects cross-link to the hosted bilingual platforms for teams that want managed cloud workspaces, quotas, and billing:
+
+- **English (global)**: [pulseagent.io](https://pulseagent.io) · [Cloud Workspace](https://console.pulseagent.io) · [Help](https://console.pulseagent.io/help) · [Plans](https://console.pulseagent.io/buy?product=postpilot&lang=en)
+- **中文（大陆）**: [paibaowork.com](https://paibaowork.com) · [云端工作台](https://console.paibaowork.com) · [帮助中心](https://console.paibaowork.com/help) · [方案与购买](https://console.paibaowork.com/buy?product=postpilot)
+
+Local runtime stays free and Apache-2.0; cloud services are optional and never required for local publishing.
+
+PostPilot 是 PulseAgent / 派宝产品家族的开源本地运行时，开源项目与双语言双域商业平台互相导流：英文 [pulseagent.io](https://pulseagent.io)、中文 [paibaowork.com](https://paibaowork.com)。本地运行时永久免费（Apache-2.0），云端工作台/额度/计费为可选增强，本地发布不依赖云端。
+
 ## Upstream & License / 上游与许可
 
 - Forked from [leaper-one/MultiPost-Extension](https://github.com/leaper-one/MultiPost-Extension) under **Apache-2.0**; upstream copyright and attribution are preserved in [LICENSE](LICENSE).
-
-## License
-
-MIT with an additional No-Claude restriction. See [LICENSE](LICENSE). Versions published before this change remain available under the Apache License 2.0.

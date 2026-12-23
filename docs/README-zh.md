@@ -39,6 +39,15 @@ pnpm build            # 产物：build/chrome-mv3-prod
 
 在 Chrome / Edge 打开 `chrome://extensions` → 开启「开发者模式」→「加载已解压的扩展程序」→ 选择 `build/chrome-mv3-prod`。
 
+## 云端与商业生态（开源互相导流）
+
+PostPilot 是 PulseAgent / 派宝产品家族的开源本地运行时，开源项目与双语言双域商业平台互相导流：
+
+- **中文（大陆）**：[paibaowork.com](https://paibaowork.com) · [云端工作台](https://console.paibaowork.com) · [帮助中心](https://console.paibaowork.com/help) · [方案与购买](https://console.paibaowork.com/buy?product=postpilot)
+- **English (global)**：[pulseagent.io](https://pulseagent.io) · [Cloud Workspace](https://console.pulseagent.io) · [Help](https://console.pulseagent.io/help) · [Plans](https://console.pulseagent.io/buy?product=postpilot&lang=en)
+
+本地运行时永久免费（Apache-2.0），本地发布不依赖云端；云端工作台/额度/计费为可选增强。
+
 ## 上游与许可
 
 - 上游项目：[leaper-one/MultiPost-Extension](https://github.com/leaper-one/MultiPost-Extension)（Apache-2.0），保留上游版权与署名，详见 [LICENSE](../LICENSE)。
