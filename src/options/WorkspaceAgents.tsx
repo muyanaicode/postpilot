@@ -1460,32 +1460,82 @@ export default function WorkspaceAgents({
     });
   }
 
+  async function openUrlInCurrentBrowser(url: string) {
+    if (!url) return;
+    if (typeof chrome !== "undefined" && chrome.tabs?.create) {
+      try {
+        await chrome.tabs.create({ url, active: true });
+        return;
+      } catch {
+        // Fall through to window.open
+      }
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+
   async function handleLaunchAccountProfile(
     event?: React.FormEvent,
-    directOverride?: { accountKey: string; profileId?: string; profileLabel?: string },
+    directOverride?: {
+      accountKey: string;
+      profileId?: string;
+      profileLabel?: string;
+      mode?: "reauth" | "isolated";
+    },
   ) {
     if (event) event.preventDefault();
     const accountKey = directOverride?.accountKey || addPlatformKey;
+    const isReauth = directOverride?.mode === "reauth";
     const profileId = directOverride?.profileId ?? (addProfileMode !== "new" ? addProfileMode : undefined);
     const profileLabel =
       directOverride?.profileLabel ?? (addProfileMode === "new" ? addProfileLabel.trim() || undefined : undefined);
+    const meta = CORE_ACCOUNT_PLATFORMS.find((p) => p.accountKey === accountKey);
+    const defaultLoginUrl = meta?.homeUrl || getPlatformLoginHref(accountKey);
+
+    // Never launch a blank isolated Chrome profile when re-authenticating the default Chrome browser space.
+    if (profileId === "profile-default" || (isReauth && !profileId)) {
+      await openUrlInCurrentBrowser(defaultLoginUrl);
+      setAccountsNotice({
+        ok: true,
+        text: isZh
+          ? "已在当前 Chrome 打开登录页，确认登录后点「刷新连接状态」即可同步。"
+          : 'Opened the sign-in page in your current Chrome. Confirm sign-in and click "Refresh Connections" to sync.',
+      });
+      return;
+    }
 
     setOpeningProfile(true);
     setAccountsNotice(null);
     try {
       const resp = await sendRuntimeMessage<{
         ok?: boolean;
-        result?: { ok?: boolean; profileId?: string; profileLabel?: string };
+        result?: {
+          ok?: boolean;
+          mode?: "isolated_profile" | "current_browser_tab";
+          profileId?: string;
+          profileLabel?: string;
+          targetUrl?: string;
+        };
         error?: string;
       }>({
         action: "POSTPILOT_OPEN_ACCOUNT_PROFILE_LOGIN",
         accountKey,
+        mode: isReauth ? "reauth" : "isolated",
         ...(profileId ? { profileId } : {}),
         ...(profileLabel ? { profileLabel } : {}),
       });
       if (resp?.ok) {
         addDialogRef.current?.close();
         setAddAccountOpen(false);
+        if (resp.result?.mode === "current_browser_tab") {
+          await openUrlInCurrentBrowser(resp.result.targetUrl || defaultLoginUrl);
+          setAccountsNotice({
+            ok: true,
+            text: isZh
+              ? "已在当前 Chrome 打开登录页，确认登录后点「刷新连接状态」即可同步。"
+              : 'Opened the sign-in page in your current Chrome. Confirm sign-in and click "Refresh Connections" to sync.',
+          });
+          return;
+        }
         const label = resp.result?.profileLabel || profileLabel || (isZh ? "独立账号空间" : "Isolated Account Space");
         setAccountsNotice({
           ok: true,
@@ -1494,9 +1544,8 @@ export default function WorkspaceAgents({
             : `Opened isolated browser window "${label}". Sign in there and click "Refresh Connections" to see the new account listed under the platform.`,
         });
       } else {
-        const meta = CORE_ACCOUNT_PLATFORMS.find((p) => p.accountKey === accountKey);
-        if (meta?.homeUrl) {
-          window.open(meta.homeUrl, "_blank", "noopener,noreferrer");
+        if (defaultLoginUrl) {
+          await openUrlInCurrentBrowser(defaultLoginUrl);
         }
         setAccountsNotice({
           ok: false,
@@ -2225,8 +2274,9 @@ export default function WorkspaceAgents({
                                 onClick={() =>
                                   void handleLaunchAccountProfile(undefined, {
                                     accountKey: group.accountKey,
-                                    profileId: acct.profileId !== "profile-default" ? acct.profileId : undefined,
+                                    profileId: acct.profileId,
                                     profileLabel: acct.profileLabel,
+                                    mode: "reauth",
                                   })
                                 }>
                                 {isZh ? "去重登 ↗" : "Sign In ↗"}

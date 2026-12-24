@@ -1,5 +1,35 @@
 import type { AccountInfo } from "~sync/common";
-import { probeOpenTabAccountFallback } from "./tab-probe-helper";
+import {
+  type TabExtractedAccount,
+  probeOpenTabAccountFallback,
+  probeSilentTabAccountFallback,
+} from "./tab-probe-helper";
+
+function extractXAccountFromTab(): TabExtractedAccount {
+  if (/\/i\/flow\/login|\/login/i.test(location.href)) return { loggedOut: true };
+  const profileLink = document.querySelector<HTMLAnchorElement>('a[data-testid="AppTabBar_Profile_Link"]');
+  const href = profileLink?.getAttribute("href") || "";
+  let handle = href.replace(/^\//, "").split(/[/?#]/)[0] || "";
+  const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+  if (!handle && switcher) {
+    const match = (switcher.textContent || "").match(/@([A-Za-z0-9_]{1,20})/);
+    handle = match?.[1] || "";
+  }
+  if (!handle || /^(home|explore|notifications|messages|login|i)$/i.test(handle)) {
+    if (document.querySelector('a[data-testid="loginButton"], input[autocomplete="username"]')) {
+      return { loggedOut: true };
+    }
+    return null;
+  }
+  const avatarEl = switcher?.querySelector<HTMLImageElement>("img");
+  const displayText = switcher?.querySelector("span")?.textContent?.trim() || `@${handle}`;
+  return {
+    accountId: handle,
+    username: displayText,
+    avatarUrl: avatarEl?.src || undefined,
+    profileUrl: `https://x.com/${handle}`,
+  };
+}
 
 export async function getXAccountInfo(): Promise<AccountInfo | null> {
   // 直接使用fetch API获取 X 页面HTML
@@ -11,7 +41,7 @@ export async function getXAccountInfo(): Promise<AccountInfo | null> {
         "Content-Type": "text/html",
       },
       credentials: "include", // 包含cookie以确保认证
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(5_000),
     });
 
     if (response.ok && !/\/i\/flow\/login|\/login/i.test(response.url)) {
@@ -95,22 +125,17 @@ export async function getXAccountInfo(): Promise<AccountInfo | null> {
     // Fall through to open-tab fallback
   }
 
-  const fromTab = await probeOpenTabAccountFallback(["https://x.com/*", "https://twitter.com/*"], () => {
-    if (/\/i\/flow\/login|\/login/i.test(location.href)) return null;
-    const profileLink = document.querySelector<HTMLAnchorElement>('a[data-testid="AppTabBar_Profile_Link"]');
-    const href = profileLink?.getAttribute("href") || "";
-    const handle = href.replace(/^\//, "").split(/[/?#]/)[0] || "";
-    if (!handle || /^(home|explore|notifications|messages|login|i)$/i.test(handle)) return null;
-    const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
-    const avatarEl = switcher?.querySelector<HTMLImageElement>("img");
-    const displayText = switcher?.querySelector("span")?.textContent?.trim() || `@${handle}`;
-    return {
-      accountId: handle,
-      username: displayText,
-      avatarUrl: avatarEl?.src || undefined,
-      profileUrl: `https://x.com/${handle}`,
-    };
-  });
+  const fromTab = await probeOpenTabAccountFallback(
+    ["https://x.com/*", "https://twitter.com/*"],
+    extractXAccountFromTab,
+  );
   if (fromTab) return { ...fromTab, provider: "x" };
-  return null;
+
+  const silentTab = await probeSilentTabAccountFallback("https://x.com/home", extractXAccountFromTab, {
+    initialDelayMs: 650,
+    maxAttempts: 5,
+    intervalMs: 500,
+    timeoutMs: 7_500,
+  });
+  return silentTab ? { ...silentTab, provider: "x" } : null;
 }

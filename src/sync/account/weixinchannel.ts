@@ -1,5 +1,53 @@
 import type { AccountInfo } from "~sync/common";
-import { probeOpenTabAccountFallback } from "./tab-probe-helper";
+import {
+  type TabExtractedAccount,
+  probeOpenTabAccountFallback,
+  probeSilentTabAccountFallback,
+} from "./tab-probe-helper";
+
+function extractWeixinChannelFromTab(): TabExtractedAccount {
+  if (/\/login(?:\.html|[/?#]|$)/i.test(location.href)) return { loggedOut: true };
+  const findName = (root: Document | ShadowRoot): { name: string; avatar?: string; sawLoginText: boolean } | null => {
+    const nameEl =
+      root.querySelector(".finder-nickname") ||
+      root.querySelector(".account-info .name") ||
+      root.querySelector("[class*='nickname']");
+    const avatarEl = root.querySelector<HTMLImageElement>(
+      ".finder-avatar img, .account-info img, img[class*='avatar']",
+    );
+    const text = nameEl?.textContent?.trim() || "";
+    if (text && text.length <= 40 && !/登录|扫码/.test(text)) {
+      return { name: text, avatar: avatarEl?.src || undefined, sawLoginText: false };
+    }
+    let sawLoginText = false;
+    if (root.querySelector('iframe[src*="login"]')) {
+      sawLoginText = true;
+    }
+    for (const el of Array.from(root.querySelectorAll("*"))) {
+      if (el.shadowRoot) {
+        const found = findName(el.shadowRoot);
+        if (found?.name) return found;
+        if (found?.sawLoginText) sawLoginText = true;
+      }
+    }
+    if (!sawLoginText && root instanceof Document) {
+      const bodyText = root.body?.innerText || "";
+      if (/扫码登录|微信扫码登录/.test(bodyText)) sawLoginText = true;
+    }
+    return sawLoginText ? { name: "", sawLoginText: true } : null;
+  };
+  const found = findName(document);
+  if (found?.name) {
+    return {
+      accountId: found.name,
+      username: found.name,
+      avatarUrl: found.avatar,
+      profileUrl: "https://channels.weixin.qq.com/platform",
+    };
+  }
+  if (found?.sawLoginText) return { loggedOut: true };
+  return null;
+}
 
 export async function getWeixinChannelAccountInfo(): Promise<AccountInfo | null> {
   try {
@@ -18,7 +66,7 @@ export async function getWeixinChannelAccountInfo(): Promise<AccountInfo | null>
         scene: 7,
         reqScene: 7,
       }),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(5_000),
     });
 
     if (response.ok) {
@@ -46,46 +94,25 @@ export async function getWeixinChannelAccountInfo(): Promise<AccountInfo | null>
           extraData: { uniqId: user.uniqId, finderUsername: user.finderUsername },
         };
       }
-      if (typeof data?.errCode === "number" && data.errCode !== 0) {
-        // Explicit server-side not-logged-in / session expired response
-        return null;
-      }
+      // If auth_data returns non-zero errCode from Service Worker context, fall through to
+      // open-tab / silent-tab probe where /login redirects short-circuit with loggedOut: true.
     }
   } catch {
-    // Fall through to open-tab fallback
+    // Fall through to open-tab / silent-tab fallback
   }
 
-  const fromTab = await probeOpenTabAccountFallback(["https://channels.weixin.qq.com/*"], () => {
-    if (/\/login(?:\.html|[/?#]|$)/i.test(location.href)) return null;
-    const findName = (root: Document | ShadowRoot): { name: string; avatar?: string } | null => {
-      const nameEl =
-        root.querySelector(".finder-nickname") ||
-        root.querySelector(".account-info .name") ||
-        root.querySelector("[class*='nickname']");
-      const avatarEl = root.querySelector<HTMLImageElement>(
-        ".finder-avatar img, .account-info img, img[class*='avatar']",
-      );
-      const text = nameEl?.textContent?.trim() || "";
-      if (text && text.length <= 40 && !/登录|扫码/.test(text)) {
-        return { name: text, avatar: avatarEl?.src || undefined };
-      }
-      for (const el of Array.from(root.querySelectorAll("*"))) {
-        if (el.shadowRoot) {
-          const found = findName(el.shadowRoot);
-          if (found) return found;
-        }
-      }
-      return null;
-    };
-    const found = findName(document);
-    if (!found) return null;
-    return {
-      accountId: found.name,
-      username: found.name,
-      avatarUrl: found.avatar,
-      profileUrl: "https://channels.weixin.qq.com/platform",
-    };
-  });
+  const fromTab = await probeOpenTabAccountFallback(["https://channels.weixin.qq.com/*"], extractWeixinChannelFromTab);
   if (fromTab) return { ...fromTab, provider: "weixinchannel" };
-  return null;
+
+  const silentTab = await probeSilentTabAccountFallback(
+    "https://channels.weixin.qq.com/platform",
+    extractWeixinChannelFromTab,
+    {
+      initialDelayMs: 700,
+      maxAttempts: 5,
+      intervalMs: 600,
+      timeoutMs: 7_500,
+    },
+  );
+  return silentTab ? { ...silentTab, provider: "weixinchannel" } : null;
 }

@@ -416,20 +416,42 @@ export class ConnectedAccountsRegistry {
       this.state.accounts = merged;
     }
 
-    // Prune stale 0-account orphan slot-* profiles older than 30 minutes (e.g. abandoned test launches)
-    const activeProfileIds = new Set(
-      this.state.accounts.filter((a) => a.source === "browser_profile").map((a) => sanitizeProfileId(a.profileId)),
-    );
-    for (const [pid, meta] of Object.entries(this.state.profiles)) {
-      if (pid === "profile-default" || !pid.startsWith("slot-")) continue;
-      const lastTs = Math.max(meta.createdAt || 0, meta.lastSeenAt || 0);
-      if (!activeProfileIds.has(pid) && lastTs > 0 && now - lastTs > 30 * 60_000) {
-        delete this.state.profiles[pid];
-        mutated = true;
-      }
+    // Prune stale 0-account orphan never-connected profiles older than 30 minutes (e.g. abandoned test launches)
+    if (this.pruneOrphanGhostSlotsInMemory(30 * 60_000).length > 0) {
+      mutated = true;
     }
 
     return mutated;
+  }
+
+  private pruneOrphanGhostSlotsInMemory(minAgeMs = 0): string[] {
+    const now = Date.now();
+    const boundProfileIds = new Set(this.state.accounts.map((a) => sanitizeProfileId(a.profileId)));
+    const removed: string[] = [];
+    for (const [pid, meta] of Object.entries(this.state.profiles)) {
+      if (pid === "profile-default" || meta.isDefault) continue;
+      const neverConnected = !meta.lastSeenAt || meta.lastSeenAt === 0;
+      const staleLegacySlot =
+        pid.startsWith("slot-") && minAgeMs > 0 && Math.max(meta.createdAt || 0, meta.lastSeenAt || 0) > 0;
+      if (boundProfileIds.has(pid)) continue;
+      if (neverConnected && (minAgeMs <= 0 || !meta.createdAt || now - meta.createdAt > minAgeMs)) {
+        delete this.state.profiles[pid];
+        removed.push(pid);
+      } else if (staleLegacySlot && now - Math.max(meta.createdAt || 0, meta.lastSeenAt || 0) > minAgeMs) {
+        delete this.state.profiles[pid];
+        removed.push(pid);
+      }
+    }
+    return removed;
+  }
+
+  async pruneOrphanGhostSlots(options?: { minAgeMs?: number }): Promise<string[]> {
+    await this.load();
+    const removed = this.pruneOrphanGhostSlotsInMemory(options?.minAgeMs ?? 0);
+    if (removed.length > 0) {
+      await this.save();
+    }
+    return removed;
   }
 
   async load(): Promise<void> {
@@ -878,24 +900,47 @@ export class ConnectedAccountsRegistry {
     profileId?: string;
     profileLabel?: string;
     targetUrl?: string;
+    mode?: "reauth" | "isolated";
     bridgePort: number;
     extensionDir: string;
     backgroundOnly?: boolean;
   }): Promise<{
     ok: boolean;
+    mode?: "isolated_profile" | "current_browser_tab";
     profileId: string;
     profileLabel: string;
-    userDataDir: string;
-    bootUrl: string;
+    userDataDir?: string;
+    bootUrl?: string;
+    targetUrl?: string;
     browserBinary?: string;
     error?: string;
   }> {
     await this.load();
     const accountKey = normalizeAccountKey(input.accountKey || "bilibili");
+    const targetUrl = input.targetUrl?.trim() || getPlatformLoginUrl(accountKey);
+    const rawProfileId = input.profileId?.trim() || "";
+    const sanitizedRequestedId = rawProfileId ? sanitizeProfileId(rawProfileId) : "";
+    const normalizedRequestedId =
+      sanitizedRequestedId && isLegacySyntheticBrowserSlot(sanitizedRequestedId)
+        ? "profile-default"
+        : sanitizedRequestedId;
+
+    // Fail-closed guard: never allocate a blank slot-* dir or spawn isolated Chrome for default-browser reauth.
+    if (
+      normalizedRequestedId === "profile-default" ||
+      (input.mode === "reauth" && (!normalizedRequestedId || normalizedRequestedId === "profile-default"))
+    ) {
+      return {
+        ok: true,
+        mode: "current_browser_tab",
+        profileId: "profile-default",
+        profileLabel: this.state.profiles["profile-default"]?.profileLabel || "默认浏览器",
+        targetUrl,
+      };
+    }
+
     const existingCount = Object.keys(this.state.profiles).length;
-    const slotId = input.profileId
-      ? sanitizeProfileId(input.profileId)
-      : `slot-${Math.max(2, existingCount + 1)}-${randomBytes(2).toString("hex")}`;
+    const slotId = normalizedRequestedId || `slot-${Math.max(2, existingCount + 1)}-${randomBytes(2).toString("hex")}`;
     const existingProfile = this.state.profiles[slotId];
     const profileLabel =
       input.profileLabel?.trim() || existingProfile?.profileLabel || `账号空间 ${Math.max(2, existingCount + 1)}`;
@@ -914,7 +959,6 @@ export class ConnectedAccountsRegistry {
     };
     await this.save();
 
-    const targetUrl = input.targetUrl?.trim() || getPlatformLoginUrl(accountKey);
     const bootToken = randomBytes(16).toString("hex");
     this.bootTokens.set(bootToken, {
       profileId: slotId,
@@ -929,10 +973,12 @@ export class ConnectedAccountsRegistry {
     if (!browserBin) {
       return {
         ok: false,
+        mode: "isolated_profile",
         profileId: slotId,
         profileLabel,
         userDataDir,
         bootUrl,
+        targetUrl,
         error: "NO_COMPATIBLE_BROWSER_FOUND",
       };
     }
@@ -957,10 +1003,12 @@ export class ConnectedAccountsRegistry {
 
     return {
       ok: true,
+      mode: "isolated_profile",
       profileId: slotId,
       profileLabel,
       userDataDir,
       bootUrl,
+      targetUrl,
       browserBinary: browserBin,
     };
   }

@@ -1457,6 +1457,7 @@ export function startLocalBridge(next: BridgeHandlers): void {
         }
         const reqObj = request as {
           accountKey?: unknown;
+          mode?: unknown;
           profileId?: unknown;
           profileLabel?: unknown;
           targetUrl?: unknown;
@@ -1470,6 +1471,7 @@ export function startLocalBridge(next: BridgeHandlers): void {
             body: JSON.stringify({
               key: secret,
               accountKey: typeof reqObj.accountKey === "string" ? reqObj.accountKey : "bilibili",
+              ...(reqObj.mode === "reauth" || reqObj.mode === "isolated" ? { mode: reqObj.mode } : {}),
               profileId: typeof reqObj.profileId === "string" ? reqObj.profileId : undefined,
               profileLabel: typeof reqObj.profileLabel === "string" ? reqObj.profileLabel : undefined,
               targetUrl: typeof reqObj.targetUrl === "string" ? reqObj.targetUrl : undefined,

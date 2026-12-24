@@ -172,7 +172,7 @@ export async function getInstagramAccountInfo(): Promise<AccountInfo | null> {
         "X-IG-App-ID": "936619743392459",
         "X-Requested-With": "XMLHttpRequest",
       },
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(4_500),
     });
     if (apiRes.ok) {
       const payload = (await apiRes.json().catch(() => null)) as {
@@ -199,7 +199,7 @@ export async function getInstagramAccountInfo(): Promise<AccountInfo | null> {
       method: "GET",
       credentials: "include",
       headers: { Accept: "text/html" },
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(4_500),
     });
     if (response.ok && !/\/accounts\/login/i.test(response.url)) {
       const html = await response.text();
@@ -216,9 +216,9 @@ export async function getInstagramAccountInfo(): Promise<AccountInfo | null> {
 
   const silentTab = await probeSilentTabAccountFallback("https://www.instagram.com/", extractInstagramFromTab, {
     initialDelayMs: 700,
-    maxAttempts: 4,
+    maxAttempts: 5,
     intervalMs: 600,
-    timeoutMs: 5_500,
+    timeoutMs: 8_000,
   });
   return silentTab ? { ...silentTab, provider: "instagram" } : null;
 }

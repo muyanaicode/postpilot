@@ -1425,6 +1425,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     session.lastContact = Date.now();
     const launched = await accountsRegistry.launchIsolatedProfileLogin({
       accountKey: typeof body.accountKey === "string" ? body.accountKey : "bilibili",
+      mode: body.mode === "reauth" || body.mode === "isolated" ? body.mode : undefined,
       profileId: typeof body.profileId === "string" && body.profileId.trim() ? body.profileId : undefined,
       profileLabel: typeof body.profileLabel === "string" && body.profileLabel.trim() ? body.profileLabel : undefined,
       targetUrl: typeof body.targetUrl === "string" && body.targetUrl.trim() ? body.targetUrl : undefined,
@@ -2490,6 +2491,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           : typeof body.platform === "string"
             ? body.platform
             : "bilibili",
+      mode: body.mode === "reauth" || body.mode === "isolated" ? body.mode : undefined,
       profileId: typeof body.profileId === "string" && body.profileId.trim() ? body.profileId : undefined,
       profileLabel: typeof body.profileLabel === "string" && body.profileLabel.trim() ? body.profileLabel : undefined,
       targetUrl: typeof body.targetUrl === "string" && body.targetUrl.trim() ? body.targetUrl : undefined,

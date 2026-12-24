@@ -11,6 +11,7 @@ import { chmod, copyFile, mkdir, readFile, readdir, rename, stat, unlink, writeF
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sanitizeWeixinChannelShortTitle } from "../core/adapt.js";
+import { formatMediaPreflightError, validateJobMediaPreflight } from "../core/media-preflight.js";
 import {
   getPlatformIntegrationSettings,
   resolvePlatformSettingsKey,
@@ -2948,6 +2949,21 @@ export class AutonomousDripScheduler {
           job.status = "failed";
           job.lastReason = "local_media_missing";
           job.lastError = err instanceof Error ? err.message : String(err);
+          job.updatedAt = new Date(now).toISOString();
+          await this.save();
+          continue;
+        }
+
+        // Preflight media BEFORE opening a browser tab or burning retry attempts (D-043)
+        const preflight = await validateJobMediaPreflight({
+          platform: job.platform,
+          contentType: job.contentType,
+          media: job.media,
+        });
+        if (!preflight.ok) {
+          job.status = "failed";
+          job.lastReason = preflight.errors[0]?.code || "media_preflight_failed";
+          job.lastError = formatMediaPreflightError(preflight);
           job.updatedAt = new Date(now).toISOString();
           await this.save();
           continue;
