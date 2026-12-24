@@ -65,6 +65,21 @@ export async function DynamicFacebook(data: SyncData) {
   }
 
   async function readMediaAsFile(media: FileData): Promise<File | null> {
+    const reader = (
+      window as unknown as {
+        __ppReadBridgeFile?: (
+          item: { url?: string; originUrl?: string; name?: string; type?: string },
+          name: string,
+          type: string,
+        ) => Promise<File | null>;
+      }
+    ).__ppReadBridgeFile;
+    if (typeof reader === "function") {
+      const streamed = await reader(media, media.name || "media", media.type || "application/octet-stream").catch(
+        () => null,
+      );
+      if (streamed) return streamed;
+    }
     const candidates = [media.url, media.originUrl].filter(
       (u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx,
     );
@@ -130,26 +145,47 @@ export async function DynamicFacebook(data: SyncData) {
   }
 
   try {
-    const { title, content, images, videos, tags } = data.data as DynamicData;
+    const payload = data.data as Partial<DynamicData & { video?: FileData }>;
+    const title = payload.title || "";
+    const content = payload.content || "";
+    const tags = Array.isArray(payload.tags) ? payload.tags : [];
+    const images = Array.isArray(payload.images) ? payload.images : [];
+    const seenVideo = new Set<string>();
+    const videos = [
+      ...(Array.isArray(payload.videos) ? payload.videos : []),
+      ...(payload.video ? [payload.video] : []),
+    ].filter((item) => {
+      const key = item.originUrl || item.url || item.name;
+      if (!key || seenVideo.has(key)) return false;
+      seenVideo.add(key);
+      return true;
+    });
 
-    // 等待页面加载完成
+    // 等待页面加载完成并等待创建帖子入口出现
     await waitForElement("body");
     await sleep(1500);
 
-    if (isLoginRequired()) {
-      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
-    }
-    if (isAccountRestricted()) {
-      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "account_restricted" };
+    let createPostButton: Element | null = null;
+    const entryDeadline = Date.now() + 12_000;
+    while (Date.now() < entryDeadline) {
+      if (isLoginRequired()) {
+        return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
+      }
+      if (isAccountRestricted()) {
+        return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "account_restricted" };
+      }
+      createPostButton =
+        document.querySelector('div[aria-label="创建帖子"]') ||
+        document.querySelector('div[aria-label="Create a post"]') ||
+        document.querySelector('div[aria-label="建立貼文"]') ||
+        Array.from(document.querySelectorAll<HTMLElement>('div[role="button"]')).find((el) =>
+          /What's on your mind|在想些什么|在想些什麼|Photo\/video|照片\/视频/i.test(el.textContent || ""),
+        ) ||
+        null;
+      if (createPostButton) break;
+      await sleep(500);
     }
 
-    // 查找创建帖子按钮并触发点击事件
-    const createPostButton =
-      document.querySelector('div[aria-label="创建帖子"]') ||
-      document.querySelector('div[aria-label="Create a post"]') ||
-      document.querySelector('div[aria-label="建立貼文"]');
-
-    console.debug("createPostButton", createPostButton);
     if (!createPostButton) {
       return {
         postpilotPrepared: false,
@@ -158,51 +194,44 @@ export async function DynamicFacebook(data: SyncData) {
       };
     }
 
-    // 查找并点击照片/视频或"在想些什么"按钮
     const spans = createPostButton.querySelectorAll("span");
-    console.debug("spans", spans);
-    const photoButton = Array.from(spans).find(
-      (span) =>
-        span.textContent?.includes("照片/视频") ||
-        span.textContent?.includes("Photo/video") ||
-        span.textContent?.includes("相片／影片") ||
-        span.textContent?.includes("在想些什么") ||
-        span.textContent?.includes("在想些什麼") ||
-        span.textContent?.includes("What's on your mind") ||
-        span.textContent?.includes("分享你的新鲜事吧") ||
-        span.textContent?.includes("分享您的新鲜事吧"),
-    );
+    const photoButton =
+      Array.from(spans).find(
+        (span) =>
+          span.textContent?.includes("照片/视频") ||
+          span.textContent?.includes("Photo/video") ||
+          span.textContent?.includes("相片／影片") ||
+          span.textContent?.includes("在想些什么") ||
+          span.textContent?.includes("在想些什麼") ||
+          span.textContent?.includes("What's on your mind") ||
+          span.textContent?.includes("分享你的新鲜事吧") ||
+          span.textContent?.includes("分享您的新鲜事吧"),
+      ) || (createPostButton as HTMLElement);
 
-    if (!photoButton) {
-      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "composer_not_found" };
-    }
     photoButton.click();
     await sleep(1500);
 
     // 等待编辑器出现
-    await waitForElement(
-      'div[contenteditable="true"][role="textbox"][spellcheck="true"][tabindex="0"][data-lexical-editor="true"]',
-    );
+    const editorSelector =
+      'div[contenteditable="true"][role="textbox"][spellcheck="true"][tabindex="0"][data-lexical-editor="true"], div[role="dialog"] div[contenteditable="true"][role="textbox"]';
+    await waitForElement(editorSelector, 12_000).catch(() => null);
 
-    // 查找并填写帖子内容
-    const editors = document.querySelectorAll(
-      'div[contenteditable="true"][role="textbox"][spellcheck="true"][tabindex="0"][data-lexical-editor="true"]',
-    );
-    console.debug("qlEditors", editors);
+    const dialog = document.querySelector('div[role="dialog"]') || document;
+    const startedInDialog = Boolean(document.querySelector('div[role="dialog"]'));
+    const editors = dialog.querySelectorAll<HTMLElement>(editorSelector);
 
-    const editor = Array.from(editors).find((el) => {
-      const placeholder = el.getAttribute("aria-placeholder");
-      console.debug("ariaPlaceholder", placeholder);
-      return (
-        placeholder?.includes("在想些什么") ||
-        placeholder?.includes("在想些什麼") ||
-        placeholder?.includes("What's on your mind") ||
-        placeholder?.includes("分享你的新鲜事吧") ||
-        placeholder?.includes("分享您的新鲜事吧")
-      );
-    }) as HTMLElement;
+    const editor =
+      Array.from(editors).find((el) => {
+        const placeholder = el.getAttribute("aria-placeholder") || "";
+        return (
+          placeholder.includes("在想些什么") ||
+          placeholder.includes("在想些什麼") ||
+          placeholder.includes("What's on your mind") ||
+          placeholder.includes("分享你的新鲜事吧") ||
+          placeholder.includes("分享您的新鲜事吧")
+        );
+      }) || editors[0];
 
-    console.debug("qlEditor", editor);
     if (!editor) {
       return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "composer_not_found" };
     }
@@ -214,27 +243,52 @@ export async function DynamicFacebook(data: SyncData) {
       cancelable: true,
       clipboardData: new DataTransfer(),
     });
-    const tagSuffix = tags?.length ? ` ${tags.map((t) => `#${t}`).join(" ")}` : "";
-    const textContent = `${title ? `${title}\n` : ""}${content || ""}${tagSuffix}`;
+    const tagSuffix = tags.length ? ` ${tags.map((t) => `#${t}`).join(" ")}` : "";
+    const textContent = `${title ? `${title}\n` : ""}${content}${tagSuffix}`;
     pasteEvent.clipboardData?.setData("text/plain", textContent);
     editor.dispatchEvent(pasteEvent);
 
-    // 上传文件
-    const mediaFiles = [...(images || []), ...(videos || [])];
+    // 上传文件（优先在创建弹窗内寻找视频/媒体 input）
+    const mediaFiles = [...images, ...videos];
     if (mediaFiles.length > 0) {
-      const fileInputs = document.querySelectorAll(
-        'input[type="file"][accept*="image/"][accept*="video/"], input[type="file"][accept*="video/mp4"]',
-      );
-      console.debug("fileInputs", fileInputs);
+      const findFbFileInput = (): HTMLInputElement | null => {
+        const activeDialog = document.querySelector('div[role="dialog"]');
+        const scopes: ParentNode[] = activeDialog ? [activeDialog, document] : [document];
+        for (const scope of scopes) {
+          const inputs = Array.from(
+            scope.querySelectorAll<HTMLInputElement>(
+              'input[type="file"][accept*="video/mp4"], input[type="file"][accept*="image/"][accept*="video/"], input[type="file"][accept*="video/"]',
+            ),
+          );
+          if (inputs.length > 0) return inputs[inputs.length - 1];
+        }
+        return null;
+      };
 
-      if (!fileInputs || fileInputs.length === 0) {
+      let fileInput = findFbFileInput();
+      if (!fileInput) {
+        const addMediaBtn = Array.from(
+          (document.querySelector('div[role="dialog"]') || document).querySelectorAll<HTMLElement>(
+            'div[aria-label="Photo/video"], div[aria-label="照片/视频"], div[aria-label="相片／影片"], div[role="button"]',
+          ),
+        ).find((el) =>
+          /^(?:Photo\/video|照片\/视频|相片／影片)$/i.test(
+            (el.textContent || el.getAttribute("aria-label") || "").trim(),
+          ),
+        );
+        addMediaBtn?.click();
+        for (let i = 0; i < 16; i += 1) {
+          await sleep(500);
+          fileInput = findFbFileInput();
+          if (fileInput) break;
+        }
+      }
+
+      if (!fileInput) {
         return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "upload_failed" };
       }
 
-      // 使用最后一个 file input
-      const fileInput = fileInputs[fileInputs.length - 1] as HTMLInputElement;
       const dataTransfer = new DataTransfer();
-
       for (const media of mediaFiles) {
         const file = await readMediaAsFile(media);
         if (!file) {
@@ -246,27 +300,40 @@ export async function DynamicFacebook(data: SyncData) {
       fileInput.files = dataTransfer.files;
       fileInput.dispatchEvent(new Event("change", { bubbles: true }));
       fileInput.dispatchEvent(new Event("input", { bubbles: true }));
-
-      console.debug("文件上传操作完成");
     }
 
     if (!data.isAutoPublish) {
       return { postpilotPrepared: true, postpilotPublished: false };
     }
 
-    // 等待发布按钮可用（视频上传最长等待 90s）
+    // 等待发布按钮可用（兼容 Facebook 视频/Reel 发布前出现的 Next/下一步 按钮）
+    const findActionButton = (labels: RegExp): HTMLElement | null => {
+      const activeDialog = document.querySelector('div[role="dialog"]') || document;
+      const candidates = Array.from(
+        activeDialog.querySelectorAll<HTMLElement>('div[role="button"][aria-label], div[role="button"], button'),
+      ).filter((el) => {
+        const ariaLabel = (el.getAttribute("aria-label") || "").trim();
+        const text = (el.textContent || "").trim();
+        const match = labels.test(ariaLabel) || labels.test(text);
+        if (!match) return false;
+        return el.getAttribute("aria-disabled") !== "true" && !(el as HTMLButtonElement).disabled;
+      });
+      return candidates[candidates.length - 1] ?? null;
+    };
+
     let sendButton: HTMLElement | null = null;
     const readyDeadline = Date.now() + 90_000;
     while (Date.now() < readyDeadline) {
       if (isAccountRestricted()) {
         return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "account_restricted" };
       }
-      const candidate = (document.querySelector('div[aria-label="发帖"]') ||
-        document.querySelector('div[aria-label="Post"]') ||
-        document.querySelector('div[aria-label="發佈"]')) as HTMLElement | null;
-      if (candidate && candidate.getAttribute("aria-disabled") !== "true") {
-        sendButton = candidate;
-        break;
+      sendButton = findActionButton(/^(?:发帖|发布|發佈|Post|Publish)$/i);
+      if (sendButton) break;
+      const nextBtn = findActionButton(/^(?:Next|下一步|继续)$/i);
+      if (nextBtn) {
+        nextBtn.click();
+        await sleep(1500);
+        continue;
       }
       await sleep(1500);
     }
@@ -275,24 +342,55 @@ export async function DynamicFacebook(data: SyncData) {
       return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_button_disabled" };
     }
 
+    const existingLinks = new Set(
+      Array.from(
+        document.querySelectorAll<HTMLAnchorElement>('a[href*="/posts/"], a[href*="/videos/"], a[href*="/reel/"]'),
+      ).map((a) => a.href),
+    );
     sendButton.click();
+
     let confirmed = false;
-    for (let i = 0; i < 20; i++) {
+    let postpilotUrl: string | undefined;
+    for (let i = 0; i < 60; i++) {
       await sleep(1000);
       if (isAccountRestricted()) {
         return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "account_restricted" };
       }
-      const stillHasComposer = Boolean(
-        document.querySelector('div[aria-label="Post"], div[aria-label="发帖"], div[aria-label="發佈"]'),
-      );
-      if (!stillHasComposer) {
+      const nextStepBtn = findActionButton(/^(?:Post|Publish|发帖|发布|發佈)$/i);
+      if (i === 2 && nextStepBtn && nextStepBtn !== sendButton) {
+        nextStepBtn.click();
+        continue;
+      }
+      const alertText = Array.from(document.querySelectorAll<HTMLElement>('[role="alert"], [role="status"]'))
+        .map((n) => n.textContent || "")
+        .join(" ");
+      const hasError = /couldn't publish|something went wrong|upload failed|发布失败|上传失败/i.test(alertText);
+      if (hasError) {
+        return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_unconfirmed" };
+      }
+      const newLink = Array.from(
+        document.querySelectorAll<HTMLAnchorElement>('a[href*="/posts/"], a[href*="/videos/"], a[href*="/reel/"]'),
+      ).find((a) => !existingLinks.has(a.href));
+      if (
+        /Your post is now published|Your reel is being processed|Your video is being processed|Post published|Posted|已发布|帖子已发布|正在处理你的视频|视频正在处理/i.test(
+          alertText,
+        )
+      ) {
         confirmed = true;
+        postpilotUrl = newLink?.href;
+        break;
+      }
+      const stillHasDialog = Boolean(document.querySelector('div[role="dialog"]'));
+      if (startedInDialog && !stillHasDialog && i >= 1 && !hasError) {
+        confirmed = true;
+        postpilotUrl = newLink?.href;
         break;
       }
     }
     return {
       postpilotPrepared: true,
       postpilotPublished: confirmed,
+      ...(postpilotUrl ? { postpilotUrl } : {}),
       postpilotReason: confirmed ? "published_confirmed" : "publish_unconfirmed",
     };
   } catch (error) {

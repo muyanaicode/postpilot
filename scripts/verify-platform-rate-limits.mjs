@@ -12,11 +12,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AutonomousDripScheduler } from "../agent/dist/bridge/scheduler.js";
 import { getPlatformRateLimitPolicy, listPlatformRateLimits } from "../agent/dist/core/rate-limits.js";
+import { buildSyntheticMp4 } from "./lib/synthetic-media.mjs";
 
 const tempHome = await mkdtemp(join(tmpdir(), "postpilot-rate-limits-"));
 process.env.POSTPILOT_HOME = tempHome;
 const sampleVideo = join(tempHome, "clip.mp4");
-await writeFile(sampleVideo, Buffer.from("00000018ftypmp42mockvideo"));
+await writeFile(sampleVideo, buildSyntheticMp4({ durationSec: 12.5, width: 1080, height: 1920 }));
 
 try {
   // ---- Scenario 1: 15-platform SSOT completeness ----

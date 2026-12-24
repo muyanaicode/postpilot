@@ -369,8 +369,24 @@ export const workspaceMessages: Record<string, { zh_CN: string; en: string }> = 
     en: "This channel does not match the content format. Choose again.",
   },
   wsBlocked: {
-    zh_CN: "存在需要修正的内容，请先查看内容检查。",
-    en: "Some content needs attention. Review the content checks first.",
+    zh_CN: "还不能发布，请先修正：$1",
+    en: "Can't publish yet — fix these channel(s): $1",
+  },
+  wsJumpToChannel: {
+    zh_CN: "去修正「$1」",
+    en: "Fix $1",
+  },
+  wsJumpToMedia: {
+    zh_CN: "去添加素材",
+    en: "Add media",
+  },
+  wsDraftDelete: {
+    zh_CN: "删除",
+    en: "Delete",
+  },
+  wsDraftDeleted: {
+    zh_CN: "已删除草稿「$1」",
+    en: 'Deleted draft "$1"',
   },
   wsAIPodcastUnavailable: {
     zh_CN: "播客尚未接入 AI 适配，请手动编辑平台版本。",

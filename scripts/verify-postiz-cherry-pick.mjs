@@ -28,6 +28,7 @@ import {
   triggerPlatformIntegrationTool,
   validateAndMergePlatformSettings,
 } from "../agent/dist/core/platform-settings.js";
+import { buildSyntheticMp4 } from "./lib/synthetic-media.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const tempHome = await mkdtemp(join(tmpdir(), "postpilot-postiz-cp-"));
@@ -40,7 +41,7 @@ const tinyPng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",
 );
-await writeFile(sampleVideo, Buffer.from("00000018ftypmp42mockvideo"));
+await writeFile(sampleVideo, buildSyntheticMp4({ durationSec: 12.5, width: 1080, height: 1920 }));
 await writeFile(sampleCover1, tinyPng);
 await writeFile(sampleCover2, tinyPng);
 

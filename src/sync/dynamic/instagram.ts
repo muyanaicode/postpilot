@@ -64,6 +64,21 @@ export async function DynamicInstagram(data: SyncData) {
   }
 
   async function readMediaAsFile(media: FileData): Promise<File | null> {
+    const reader = (
+      window as unknown as {
+        __ppReadBridgeFile?: (
+          item: { url?: string; originUrl?: string; name?: string; type?: string },
+          name: string,
+          type: string,
+        ) => Promise<File | null>;
+      }
+    ).__ppReadBridgeFile;
+    if (typeof reader === "function") {
+      const streamed = await reader(media, media.name || "media", media.type || "application/octet-stream").catch(
+        () => null,
+      );
+      if (streamed) return streamed;
+    }
     const candidates = [media.url, media.originUrl].filter(
       (u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx,
     );
@@ -86,14 +101,28 @@ export async function DynamicInstagram(data: SyncData) {
     return null;
   }
 
+  function findCreatePostTrigger(): HTMLElement | null {
+    const labels = ["新帖子", "New post", "新貼文", "Create", "创建", "建立"];
+    for (const label of labels) {
+      const svg = document.querySelector(`svg[aria-label="${label}"]`);
+      if (svg) {
+        return (svg.closest('a, button, div[role="button"], div[role="link"]') ||
+          svg.parentElement) as HTMLElement | null;
+      }
+    }
+    return (
+      Array.from(document.querySelectorAll<HTMLElement>('nav a, nav div[role="button"], a[role="link"]')).find((el) => {
+        const txt = (el.textContent || "").trim();
+        return /^(?:Create|New post|创建|建立|新帖子|新貼文)$/i.test(txt);
+      }) || null
+    );
+  }
+
   function isLoginRequired(): boolean {
     if (/\/accounts\/login|\/challenge/i.test(location.href)) return true;
-    const hasCreateBtn = Boolean(
-      document.querySelector('svg[aria-label="新帖子"], svg[aria-label="New post"], svg[aria-label="新貼文"]'),
-    );
-    if (hasCreateBtn) return false;
+    if (findCreatePostTrigger()) return false;
     const hasLoginInput = Boolean(document.querySelector('input[name="username"], input[name="password"]'));
-    return hasLoginInput || /Log in|登录|Sign up/i.test(document.body?.innerText || "");
+    return hasLoginInput || /Log in to Instagram|登录 Instagram|Sign up/i.test(document.body?.innerText || "");
   }
 
   function waitForElement(selector: string, timeout = 10000): Promise<Element> {
@@ -125,47 +154,65 @@ export async function DynamicInstagram(data: SyncData) {
   }
 
   try {
-    const { title, content, images, videos, tags } = data.data as DynamicData;
+    const payload = data.data as Partial<DynamicData & { video?: FileData }>;
+    const title = payload.title || "";
+    const content = payload.content || "";
+    const tags = Array.isArray(payload.tags) ? payload.tags : [];
+    const images = Array.isArray(payload.images) ? payload.images : [];
+    const seenVideo = new Set<string>();
+    const videos = [
+      ...(Array.isArray(payload.videos) ? payload.videos : []),
+      ...(payload.video ? [payload.video] : []),
+    ].filter((item) => {
+      const key = item.originUrl || item.url || item.name;
+      if (!key || seenVideo.has(key)) return false;
+      seenVideo.add(key);
+      return true;
+    });
 
-    // 等待页面加载完成
+    // 等待页面加载完成并轮询等待 SPA 渲染创建按钮
     await waitForElement("body");
     await sleep(1500);
-    if (isLoginRequired()) {
-      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
+    let createPostTrigger: HTMLElement | null = null;
+    const triggerDeadline = Date.now() + 12_000;
+    while (Date.now() < triggerDeadline) {
+      if (isLoginRequired()) {
+        return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
+      }
+      createPostTrigger = findCreatePostTrigger();
+      if (createPostTrigger) break;
+      await sleep(500);
     }
-
-    // 查找并点击"新帖子"按钮
-    const createPostButton =
-      document.querySelector('svg[aria-label="新帖子"]') ||
-      document.querySelector('svg[aria-label="New post"]') ||
-      document.querySelector('svg[aria-label="新貼文"]');
-    if (!createPostButton) {
+    if (!createPostTrigger) {
       return {
         postpilotPrepared: false,
         postpilotPublished: false,
         postpilotReason: isLoginRequired() ? "login_required" : "composer_not_found",
       };
     }
-    console.debug("createPostButton", createPostButton);
-    createPostButton.dispatchEvent(new Event("click", { bubbles: true }));
-
+    createPostTrigger.click();
     await sleep(1000);
 
-    // 查找并点击"帖子"按钮（选择帖子类型）
-    const postTypeButton =
+    // 查找并点击"帖子"菜单项（若出现 Create 二级菜单）
+    const postTypeTrigger =
       document.querySelector('svg[aria-label="帖子"]') ||
       document.querySelector('svg[aria-label="Post"]') ||
       document.querySelector('svg[aria-label="貼文"]');
-    if (postTypeButton) {
-      console.debug("postTypeButton", postTypeButton);
-      postTypeButton.dispatchEvent(new Event("click", { bubbles: true }));
+    if (postTypeTrigger) {
+      const clickable = (postTypeTrigger.closest('a, button, div[role="button"], div[role="link"]') ||
+        postTypeTrigger) as HTMLElement;
+      clickable.click();
       await sleep(1000);
     }
 
-    // 上传媒体文件（图片和视频）
-    const mediaFiles = [...(images || []), ...(videos || [])];
+    // 上传媒体文件（图片或视频）
+    const mediaFiles = [...images, ...videos];
     if (mediaFiles.length > 0) {
-      const fileInput = (await waitForElement('input[type="file"]').catch(() => null)) as HTMLInputElement | null;
+      const inputSelector =
+        videos.length > 0
+          ? 'div[role="dialog"] input[type="file"][accept*="video"], div[role="dialog"] input[type="file"], input[type="file"]'
+          : 'div[role="dialog"] input[type="file"], input[type="file"]';
+      const fileInput = (await waitForElement(inputSelector, 12_000).catch(() => null)) as HTMLInputElement | null;
       if (!fileInput) {
         return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "upload_failed" };
       }
@@ -183,51 +230,86 @@ export async function DynamicInstagram(data: SyncData) {
       fileInput.dispatchEvent(new Event("change", { bubbles: true }));
       fileInput.dispatchEvent(new Event("input", { bubbles: true }));
 
-      const waitTime = videos?.length ? 10000 : 5000;
-      await sleep(waitTime);
-    }
+      await sleep(videos.length > 0 ? 5000 : 3000);
 
-    // 点击"继续"或"下一步"按钮（第一次）
-    await sleep(3000);
-    let buttons = document.querySelectorAll('div[role="button"][tabindex="0"]');
-    let continueButton = Array.from(buttons).find(
-      (el) =>
-        el.textContent?.includes("继续") || el.textContent?.includes("下一步") || el.textContent?.includes("Next"),
-    ) as HTMLElement | undefined;
-
-    if (!continueButton) {
-      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "upload_failed" };
-    }
-    continueButton.click();
-
-    // 点击"继续"或"下一步"按钮（第二次）
-    await sleep(3000);
-    buttons = document.querySelectorAll('div[role="button"][tabindex="0"]');
-    continueButton = Array.from(buttons).find(
-      (el) =>
-        el.textContent?.includes("继续") || el.textContent?.includes("下一步") || el.textContent?.includes("Next"),
-    ) as HTMLElement | undefined;
-
-    if (!continueButton) {
-      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "upload_failed" };
-    }
-    continueButton.click();
-
-    // 输入帖子内容
-    await sleep(3000);
-    const captionEditors = document.querySelectorAll(
-      'div[contenteditable="true"][role="textbox"][spellcheck="true"][tabindex="0"][data-lexical-editor="true"]',
-    );
-    const captionEditor = (Array.from(captionEditors).find((el) => {
-      const placeholder = el.getAttribute("aria-placeholder");
-      return (
-        placeholder?.includes("输入配文") ||
-        placeholder?.includes("输入说明文字") ||
-        placeholder?.includes("撰寫說明文字") ||
-        placeholder?.includes("Write a caption")
+      // 若出现 "Video posts are now shared as reels" 提示弹窗，自动点击 OK/确定
+      const okBtn = Array.from(document.querySelectorAll<HTMLElement>('div[role="dialog"] button, button')).find((el) =>
+        /^(?:OK|确定|好|知道了)$/i.test((el.textContent || "").trim()),
       );
-    }) ?? captionEditors[captionEditors.length - 1]) as HTMLElement | undefined;
+      if (okBtn) {
+        okBtn.click();
+        await sleep(800);
+      }
+    }
 
+    // 自适应点击最多 2 次 "Next" / "继续" / "下一步"，直到说明文字编辑器出现
+    const findCaptionEditor = (): HTMLElement | null => {
+      const scope =
+        document.querySelector('div[aria-label="创建新帖子"][role="dialog"]') ||
+        document.querySelector('div[aria-label="建立新貼文"][role="dialog"]') ||
+        document.querySelector('div[aria-label="Create new post"][role="dialog"]') ||
+        document.querySelector('div[role="dialog"]') ||
+        document;
+      const captionEditors = Array.from(
+        scope.querySelectorAll<HTMLElement>(
+          'div[contenteditable="true"][role="textbox"][data-lexical-editor="true"], div[contenteditable="true"][role="textbox"], div[aria-label*="caption"], div[aria-label*="说明文字"], div[aria-label*="說明文字"], textarea[aria-label*="caption"]',
+        ),
+      );
+      return (
+        captionEditors.find((el) => {
+          const placeholder = el.getAttribute("aria-placeholder") || el.getAttribute("aria-label") || "";
+          return (
+            placeholder.includes("输入配文") ||
+            placeholder.includes("输入说明文字") ||
+            placeholder.includes("撰寫說明文字") ||
+            /write a caption|caption/i.test(placeholder)
+          );
+        }) ??
+        captionEditors[captionEditors.length - 1] ??
+        null
+      );
+    };
+
+    const findNextButton = (): HTMLElement | null => {
+      const scope = document.querySelector('div[role="dialog"]') || document;
+      return (
+        Array.from(scope.querySelectorAll<HTMLElement>('div[role="button"][tabindex="0"], button')).find((el) =>
+          /^(?:继续|下一步|Next)$/i.test((el.textContent || "").trim()),
+        ) || null
+      );
+    };
+
+    let captionEditor: HTMLElement | null = null;
+    for (let step = 0; step < 3; step += 1) {
+      captionEditor = findCaptionEditor();
+      if (captionEditor) break;
+      let nextBtn: HTMLElement | null = null;
+      const nextDeadline = Date.now() + 12_000;
+      while (Date.now() < nextDeadline) {
+        captionEditor = findCaptionEditor();
+        if (captionEditor) break;
+        const okBtn = Array.from(document.querySelectorAll<HTMLElement>('div[role="dialog"] button, button')).find(
+          (el) => /^(?:OK|确定|好|知道了)$/i.test((el.textContent || "").trim()),
+        );
+        if (okBtn) {
+          okBtn.click();
+          await sleep(600);
+        }
+        nextBtn = findNextButton();
+        if (nextBtn) break;
+        await sleep(500);
+      }
+      if (captionEditor) break;
+      if (!nextBtn) {
+        return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "upload_failed" };
+      }
+      nextBtn.click();
+      await sleep(2500);
+    }
+
+    if (!captionEditor) {
+      captionEditor = findCaptionEditor();
+    }
     if (!captionEditor) {
       return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "composer_not_found" };
     }
@@ -238,8 +320,8 @@ export async function DynamicInstagram(data: SyncData) {
       cancelable: true,
       clipboardData: new DataTransfer(),
     });
-    const tagSuffix = tags?.length ? ` ${tags.map((t) => `#${t}`).join(" ")}` : "";
-    const captionContent = `${title ? `${title}\n` : ""}${content || ""}${tagSuffix}`;
+    const tagSuffix = tags.length ? ` ${tags.map((t) => `#${t}`).join(" ")}` : "";
+    const captionContent = `${title ? `${title}\n` : ""}${content}${tagSuffix}`;
     pasteEvent.clipboardData?.setData("text/plain", captionContent);
     captionEditor.dispatchEvent(pasteEvent);
 
@@ -257,12 +339,14 @@ export async function DynamicInstagram(data: SyncData) {
       const createPostDialog =
         document.querySelector('div[aria-label="创建新帖子"][role="dialog"]') ||
         document.querySelector('div[aria-label="建立新貼文"][role="dialog"]') ||
-        document.querySelector('div[aria-label="Create new post"][role="dialog"]');
+        document.querySelector('div[aria-label="Create new post"][role="dialog"]') ||
+        document.querySelector('div[role="dialog"]');
       const shareScope: ParentNode = createPostDialog ?? document;
-      shareButton = Array.from(shareScope.querySelectorAll('div[role="button"][tabindex="0"]')).find(
+      shareButton = Array.from(shareScope.querySelectorAll('div[role="button"][tabindex="0"], button')).find(
         (el) =>
-          (el.textContent?.includes("分享") || el.textContent?.includes("Share")) &&
-          el.getAttribute("aria-disabled") !== "true",
+          /^(?:分享|Share)$/i.test((el.textContent || "").trim()) &&
+          el.getAttribute("aria-disabled") !== "true" &&
+          !(el as HTMLButtonElement).disabled,
       ) as HTMLElement | undefined;
       if (shareButton) break;
       await sleep(1500);
@@ -272,12 +356,27 @@ export async function DynamicInstagram(data: SyncData) {
       return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_button_disabled" };
     }
 
+    const existingLinks = new Set(
+      Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/reel/"], a[href*="/p/"]')).map((a) => a.href),
+    );
     shareButton.click();
     let confirmed = false;
-    for (let i = 0; i < 30; i++) {
+    let postpilotUrl: string | undefined;
+    for (let i = 0; i < 45; i++) {
       await sleep(1000);
-      const txt = document.body?.innerText || "";
-      if (/Your reel has been shared|Your post has been shared|帖子已分享|已分享/i.test(txt)) {
+      const dialogText = Array.from(document.querySelectorAll<HTMLElement>('div[role="dialog"], [role="alert"]'))
+        .map((n) => n.textContent || "")
+        .join(" ");
+      const txt = `${dialogText}\n${document.body?.innerText || ""}`;
+      if (
+        /Your reel has been shared|Your post has been shared|Reel shared|Post shared|帖子已分享|已分享|已发布/i.test(
+          txt,
+        )
+      ) {
+        const newLink = Array.from(
+          document.querySelectorAll<HTMLAnchorElement>('a[href*="/reel/"], a[href*="/p/"]'),
+        ).find((a) => !existingLinks.has(a.href));
+        postpilotUrl = newLink?.href;
         confirmed = true;
         break;
       }
@@ -285,6 +384,7 @@ export async function DynamicInstagram(data: SyncData) {
     return {
       postpilotPrepared: true,
       postpilotPublished: confirmed,
+      ...(postpilotUrl ? { postpilotUrl } : {}),
       postpilotReason: confirmed ? "published_confirmed" : "publish_unconfirmed",
     };
   } catch (error) {

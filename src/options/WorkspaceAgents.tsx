@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { listDrafts } from "~drafts/storage";
+import { deleteDraftData, listDrafts } from "~drafts/storage";
 import type { Draft } from "~drafts/types";
 import {
   CLOUD_SESSION_STORAGE_KEY,
@@ -33,6 +33,7 @@ import {
   pollConsoleDeviceLogin,
   startConsoleDeviceLogin,
 } from "~postpilot/commercial-catalog";
+import { COMPANION_INSTALL_CMD } from "~postpilot/companion-install";
 import {
   CONNECTED_ACCOUNTS_STORAGE_KEY,
   CORE_ACCOUNT_PLATFORMS,
@@ -359,6 +360,7 @@ export default function WorkspaceAgents({
   const [studioUrl, setStudioUrl] = useState<string>(DEFAULT_STUDIO_ENDPOINT);
   const [catalog, setCatalog] = useState<CommercialCatalog>(() => fallbackCommercialCatalog(activeBrand, lang));
   const [pendingDrafts, setPendingDrafts] = useState<Draft[]>([]);
+  const [deletingDraftId, setDeletingDraftId] = useState<string | null>(null);
 
   const [checking, setChecking] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{ ok: boolean; text: string } | null>(null);
@@ -477,6 +479,19 @@ export default function WorkspaceAgents({
       );
     } catch {
       setPendingDrafts([]);
+    }
+  }
+
+  async function handleDeletePendingDraft(item: Draft) {
+    if (deletingDraftId) return;
+    setDeletingDraftId(item.id);
+    try {
+      await deleteDraftData(item);
+      setPendingDrafts((prev) => prev.filter((d) => d.id !== item.id));
+    } catch {
+      await loadDraftQueue();
+    } finally {
+      setDeletingDraftId(null);
     }
   }
 
@@ -879,15 +894,15 @@ export default function WorkspaceAgents({
   }
 
   async function handleCopyCompanionInit() {
-    const cmd = "npx --yes github:muyanaicode/postpilot init";
+    const cmd = COMPANION_INSTALL_CMD;
     try {
       await navigator.clipboard.writeText(cmd);
       setCopiedCompanionCmd(true);
       setAutonomousNotice({
         ok: true,
         text: isZh
-          ? "已复制 24/7 后台排期组件安装命令，粘贴到终端运行即可自动启动并在本页生效。"
-          : "Copied 1-command 24/7 companion installer — run it in your terminal, then refresh this page.",
+          ? "已复制后台排期组件安装命令，粘贴到电脑终端运行后刷新本页即可。"
+          : "Copied background scheduler setup command — run it in your terminal, then refresh this page.",
       });
       setTimeout(() => setCopiedCompanionCmd(false), 3000);
     } catch {
@@ -2008,8 +2023,8 @@ export default function WorkspaceAgents({
           <h1>{isZh ? "智能体发布中心" : "Agent Publishing Hub"}</h1>
           <p>
             {isZh
-              ? "将你的 100+ 浏览器登录态发布渠道通过云端安全接入 Claude、Cursor、豆包、Kimi 等 AI 助手；AI 帮你多平台改写并推送草稿，你只需在下方一键审阅排期。"
-              : "Connect Claude, Cursor, ChatGPT, or any AI assistant to your 100+ signed-in browser channels over the cloud — AI stages tailored drafts, you review and schedule."}
+              ? "把你已登录的社交平台连上常用 AI 助手（如 Claude、豆包、Kimi）；AI 帮你写好各平台内容，你点一下确认就能发。"
+              : "Link your signed-in social channels to Claude, ChatGPT, or other AI assistants — AI drafts the posts, you review and publish."}
           </p>
         </div>
       </div>
@@ -2055,6 +2070,7 @@ export default function WorkspaceAgents({
           </button>
           <button
             type="button"
+            data-variant="secondary"
             data-action="agent-selftest"
             disabled={checking}
             onClick={() => void handleCheckConnection()}>
@@ -2114,6 +2130,7 @@ export default function WorkspaceAgents({
           <div className="pp-backup-actions" style={{ gap: 8 }}>
             <button
               type="button"
+              data-variant="secondary"
               data-action="probe-connected-accounts"
               disabled={probingAccounts}
               onClick={() => void handleProbeConnectedAccounts()}>
@@ -2128,7 +2145,7 @@ export default function WorkspaceAgents({
             </button>
             <button
               type="button"
-              className="pp-primary"
+              data-variant="secondary"
               data-action="open-add-account-dialog"
               onClick={() => openAddAccountModal("bilibili")}>
               <Plus size={14} aria-hidden="true" />
@@ -2152,7 +2169,7 @@ export default function WorkspaceAgents({
             </p>
             <button
               type="button"
-              className="pp-primary"
+              data-variant="secondary"
               disabled={probingAccounts}
               onClick={() => void handleProbeConnectedAccounts()}>
               {isZh ? "立即扫描当前浏览器已登录账号" : "Scan Signed-In Browser Accounts"}
@@ -2427,8 +2444,8 @@ export default function WorkspaceAgents({
               {addPlatformKey === "weixin" && (
                 <p className="pp-muted">
                   {isZh
-                    ? "提示：微信公众号除浏览器独立空间外，还可在下方「微信公众号官方 API」直接绑定多个已认证公众号 AppID 实现永久免扫码。"
-                    : "Tip: For WeChat Official Accounts, you can also bind multiple certified AppIDs directly in the WeChat Official API section below."}
+                    ? "提示：微信公众号也可以在下方「开发者高级模式」中绑定已认证公众号，实现长期免扫码发稿。"
+                    : "Tip: Certified WeChat Official Accounts can also be linked under Developer Advanced Mode below for QR-free publishing."}
                 </p>
               )}
             </div>
@@ -2537,43 +2554,53 @@ export default function WorkspaceAgents({
       <div className="pp-panel pp-settings-panel" data-panel="agent-review-queue">
         <h2>
           <FileCheck2 size={16} aria-hidden="true" />
-          <span>
-            {isZh ? "第二步：24/7 自主排期队列与人工接管边界" : "Step 2: 24/7 Autonomous Queue & Human Review"}
-          </span>
+          <span>{isZh ? "第二步：自动排期与待你确认的内容" : "Step 2: Scheduled Posts & Review Queue"}</span>
         </h2>
         <p className="pp-muted">
           {isZh
-            ? "开启自动投递后，AI 助手排期的系列内容将由本机 24/7 后台调度器自动错峰投递，遇到平台日限额自动排队续传，仅在登录失效、滑块验证或未认证公众号需扫码时暂停提醒你。"
-            : "When autonomous mode is enabled, series scheduled by your AI assistant run on the 24/7 background drip scheduler, respect platform quota windows, and pause only when login, CAPTCHA, or QR verification requires you."}
+            ? "开启自动发送后，AI 准备好的内容会按时间自动错峰发出；遇到登录过期、需要扫码或安全验证时，会自动停下来提醒你处理。"
+            : "When auto-posting is enabled, posts prepared by your AI assistant go out on a steady schedule and pause only when sign-in or verification needs you."}
         </p>
 
         {extStatus !== null && !extStatus.paired && (
           <div className="pp-connected-empty" data-companion-onboarding style={{ marginBottom: 12 }}>
             <p>
               {isZh
-                ? "浏览器直连模式已就绪：手动创作、AI 多渠道改写、云端 AI 助手暂存草稿与一键填充 100+ 平台编辑器均可立即使用，无需安装任何本地组件。如需 24/7 后台错峰自动排期或同平台多账号隔离空间，可复制下方一键命令启动本机伴侣。"
-                : "Browser Direct Mode is ready: writing drafts, AI channel adaptation, cloud AI assistant staging, and 1-click filling across 100+ platforms work immediately with zero local install. Want 24/7 unattended drip scheduling or isolated multi-account spaces? Install the optional local companion in one command."}
+                ? "浏览器直连模式已就绪：创作、AI 改写与 100+ 平台一键填充无需安装任何组件。"
+                : "Browser Direct Mode is ready: writing drafts, AI channel adaptation, cloud AI assistant staging, and 1-click filling across 100+ platforms work immediately with zero local install."}
             </p>
-            <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
-              <button
-                type="button"
-                className="pp-primary"
-                data-action="copy-companion-init"
-                onClick={() => void handleCopyCompanionInit()}>
-                {copiedCompanionCmd ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                {copiedCompanionCmd
-                  ? isZh
-                    ? "已复制安装命令"
-                    : "Installer Command Copied"
-                  : isZh
-                    ? "复制 24/7 后台伴侣安装命令"
-                    : "Copy 1-Command 24/7 Companion Installer"}
-              </button>
-              <button type="button" disabled={checking} onClick={() => void handleCheckConnection()}>
-                <RefreshCw size={14} aria-hidden="true" />
-                {isZh ? "重新检测伴侣状态" : "Re-check Companion"}
-              </button>
-            </div>
+            <details data-companion-cli-disclosure style={{ marginTop: 8 }}>
+              <summary style={{ cursor: "pointer", fontWeight: 500 }}>
+                {isZh
+                  ? "开发者高级模式：启用后台自动排期组件（普通用户无需安装）"
+                  : "Developer Advanced Mode: Optional 24/7 Background Scheduler"}
+              </summary>
+              <p className="pp-muted" style={{ margin: "8px 0" }}>
+                {isZh
+                  ? "如需无人值守的后台错峰排期或同平台多账号隔离窗口，可复制下方安装命令并在电脑终端运行。"
+                  : "Need unattended background scheduling or isolated multi-account windows? Copy and run the optional installer in your terminal."}
+              </p>
+              <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
+                <button
+                  type="button"
+                  className="pp-primary"
+                  data-action="copy-companion-init"
+                  onClick={() => void handleCopyCompanionInit()}>
+                  {copiedCompanionCmd ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                  {copiedCompanionCmd
+                    ? isZh
+                      ? "已复制安装命令"
+                      : "Installer Command Copied"
+                    : isZh
+                      ? "复制 24/7 后台伴侣安装命令"
+                      : "Copy 1-Command 24/7 Companion Installer"}
+                </button>
+                <button type="button" disabled={checking} onClick={() => void handleCheckConnection()}>
+                  <RefreshCw size={14} aria-hidden="true" />
+                  {isZh ? "重新检测伴侣状态" : "Re-check Companion"}
+                </button>
+              </div>
+            </details>
           </div>
         )}
 
@@ -3060,67 +3087,116 @@ export default function WorkspaceAgents({
 
         <ul className="pp-auto-matrix" style={{ marginBottom: 12 }}>
           <li>
-            <strong>{isZh ? "L3 官方 API 全自动（免登录免扫码）" : "L3 Official API (Zero-Login Autonomous)"}</strong>
+            <strong>{isZh ? "官方直连自动发稿（免扫码）" : "Direct Official Auto-Publish (No QR Scan)"}</strong>
             <span className="pp-pill-badge pp-pill-ok">{isZh ? "全自动" : "Autonomous"}</span>
             <small>
               {isZh
-                ? "已认证微信公众号（配置下方 AppID/AppSecret 后直达草稿箱或自动发表）、海外 Postiz API 渠道。"
-                : "Certified WeChat Official Account API (draft or auto-publish) and cloud social API connectors."}
+                ? "已认证微信公众号及可选海外渠道可在下方「开发者高级模式」绑定后免扫码直发。"
+                : "Certified WeChat Official Accounts and supported global channels can be linked under Developer Advanced Mode."}
             </small>
           </li>
           <li>
-            <strong>{isZh ? "L2 浏览器 24/7 自主排期（登录态有效即 0 点击）" : "L2 Browser 24/7 Autonomous"}</strong>
+            <strong>{isZh ? "浏览器自动排期（登录有效即自动发）" : "Browser Auto-Schedule (Hands-Free)"}</strong>
             <span className="pp-pill-badge pp-pill-ok">{isZh ? "自动错峰" : "Auto-Drip"}</span>
             <small>
               {isZh
-                ? "抖音、小红书、B站（自动守 7 槽位续传）、视频号、快手（自动守日限额重试）、YouTube 原生定时；知乎/微博由后台守候到点直发。"
-                : "Douyin, RedNote, Bilibili (7-slot auto-queue), WeChat Channels, Kuaishou (daily-cap retry), YouTube native schedule, and due-time live publish."}
+                ? "抖音、小红书、B站、视频号、快手、YouTube 自动排队错峰发出，到点无需手动重复操作。"
+                : "Douyin, RedNote, Bilibili, WeChat Channels, Kuaishou, and YouTube queue and publish automatically while signed in."}
             </small>
           </li>
           <li>
-            <strong>{isZh ? "L1 明确人工接管边界" : "L1 Explicit Human Handoff"}</strong>
+            <strong>{isZh ? "安全暂停与人工确认" : "Safe Pause & Human Confirmation"}</strong>
             <span className="pp-pill-badge pp-pill-warn">{isZh ? "安全暂停" : "Safe Pause"}</span>
             <small>
               {isZh
-                ? "仅在平台会话过期、扫码/短信/滑块风控、或个人未认证公众号发稿确认时自动暂停并通知你，绝不绕过平台风控。"
-                : "Automatically pauses and notifies you only for expired sessions, QR/SMS/CAPTCHA checks, or uncertified WeChat personal accounts."}
+                ? "仅在平台会话过期、扫码/短信/滑块验证、或个人未认证公众号发稿确认时自动暂停并通知你，绝不绕过平台安全校验。"
+                : "Automatically pauses and notifies you only for expired sessions, QR/SMS/verification checks, or uncertified WeChat personal accounts."}
             </small>
           </li>
         </ul>
-        {pendingDrafts.length === 0 ? (
-          <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
-            <span className="pp-muted">
-              {isZh ? "当前队列暂无待确认稿件。" : "No drafts waiting in your review queue yet."}
-            </span>
-            {onOpenWorkbench && (
-              <button type="button" className="pp-primary" data-action="open-studio-manual" onClick={onOpenWorkbench}>
-                {isZh ? "进入创作与预览台手动起稿 →" : "Open Studio Editor Manually →"}
-              </button>
-            )}
-          </div>
-        ) : (
-          <ul className="pp-auto-matrix">
-            {pendingDrafts.map((item) => (
-              <li key={item.id}>
-                <strong>{item.title || (isZh ? "无标题草稿" : "Untitled draft")}</strong>
-                <span className="pp-pill-badge pp-pill-ok">
-                  {isZh ? `${item.platforms.length} 个目标渠道` : `${item.platforms.length} channels`}
-                </span>
-                <small>
-                  {item.scheduledPublishTime && Number.isFinite(item.scheduledPublishTime)
-                    ? `${isZh ? "排期" : "Scheduled"}: ${new Date(item.scheduledPublishTime).toLocaleString(locale)} · `
-                    : ""}
-                  {new Date(item.updatedAt).toLocaleString(locale)} · {item.content.slice(0, 60)}
-                </small>
-                {onOpenDraft && (
-                  <button type="button" className="pp-primary" onClick={() => onOpenDraft(item)}>
-                    {isZh ? "审阅预览并确认投递 →" : "Review & Confirm →"}
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
+        <section
+          aria-labelledby="pp-pending-drafts-heading"
+          data-pending-drafts-section
+          style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--line)" }}>
+          <h3 id="pp-pending-drafts-heading" style={{ margin: "0 0 4px", fontSize: 14, fontWeight: 600 }}>
+            {isZh
+              ? `待人工确认的智能体草稿（${pendingDrafts.length} 条）`
+              : `Agent Drafts Awaiting Review (${pendingDrafts.length})`}
+          </h3>
+          <p className="pp-muted" style={{ margin: "0 0 10px", fontSize: 12 }}>
+            {isZh
+              ? "以下为常规待审阅草稿（并非登录过期或验证码拦截），可直接进入编辑器确认投递或一键删除。"
+              : "Normal drafts waiting for your review (not login or CAPTCHA pauses). Open to confirm delivery or dismiss in one click."}
+          </p>
+          {pendingDrafts.length === 0 ? (
+            <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
+              <span className="pp-muted">
+                {isZh ? "当前队列暂无待确认稿件。" : "No drafts waiting in your review queue yet."}
+              </span>
+              {onOpenWorkbench && (
+                <button
+                  type="button"
+                  data-variant="secondary"
+                  data-action="open-studio-manual"
+                  onClick={onOpenWorkbench}>
+                  {isZh ? "进入创作与预览台手动起稿 →" : "Open Studio Editor Manually →"}
+                </button>
+              )}
+            </div>
+          ) : (
+            <ul className="pp-auto-matrix">
+              {pendingDrafts.map((item) => {
+                const draftTitle = item.title || (isZh ? "无标题草稿" : "Untitled draft");
+                const isDeleting = deletingDraftId === item.id;
+                return (
+                  <li key={item.id} data-pending-draft-id={item.id}>
+                    <strong>{draftTitle}</strong>
+                    <span className="pp-pill-badge pp-pill-ok">
+                      {isZh ? `${item.platforms.length} 个目标渠道` : `${item.platforms.length} channels`}
+                    </span>
+                    <small>
+                      {item.scheduledPublishTime && Number.isFinite(item.scheduledPublishTime)
+                        ? `${isZh ? "排期" : "Scheduled"}: ${new Date(item.scheduledPublishTime).toLocaleString(locale)} · `
+                        : ""}
+                      {new Date(item.updatedAt).toLocaleString(locale)} · {item.content.slice(0, 60)}
+                    </small>
+                    <div
+                      style={{
+                        gridColumn: "1 / -1",
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: 8,
+                        alignItems: "center",
+                        marginTop: 4,
+                      }}>
+                      {onOpenDraft && (
+                        <button
+                          type="button"
+                          data-variant="secondary"
+                          style={{ minHeight: 44 }}
+                          onClick={() => onOpenDraft(item)}>
+                          {isZh ? "审阅预览并确认投递 →" : "Review & Confirm →"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-variant="secondary"
+                        data-action="delete-pending-draft"
+                        data-draft-id={item.id}
+                        disabled={isDeleting}
+                        aria-label={isZh ? `删除草稿：${draftTitle}` : `Delete draft: ${draftTitle}`}
+                        style={{ minHeight: 44, display: "inline-flex", alignItems: "center", gap: 6 }}
+                        onClick={() => void handleDeletePendingDraft(item)}>
+                        <Trash2 size={14} aria-hidden="true" />
+                        <span>{isDeleting ? (isZh ? "删除中…" : "Deleting…") : isZh ? "删除" : "Delete"}</span>
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
         {auditList.length > 0 && (
           <details style={{ marginTop: 8 }}>
             <summary>
@@ -3353,9 +3429,10 @@ export default function WorkspaceAgents({
         </p>
 
         <div className="pp-settings-fields">
-          <label className="pp-field">
-            {isZh ? "选择云端工作台区域" : "Cloud Workspace Region"}
+          <div className="pp-field">
+            <label htmlFor="pp-console-brand-select">{isZh ? "选择云端工作台区域" : "Cloud Workspace Region"}</label>
             <select
+              id="pp-console-brand-select"
               data-field="console-brand"
               style={{ fontSize: 16 }}
               value={consoleBrand}
@@ -3368,7 +3445,7 @@ export default function WorkspaceAgents({
               <option value="paibaowork">PaibaoWork · console.paibaowork.com</option>
               <option value="pulseagent">PulseAgent · console.pulseagent.io</option>
             </select>
-          </label>
+          </div>
 
           {cloudSession ? (
             <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
@@ -3393,7 +3470,7 @@ export default function WorkspaceAgents({
             <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
               <button
                 type="button"
-                className="pp-primary"
+                data-variant="secondary"
                 data-action="cloud-device-login"
                 onClick={() => void handleStartCloudDeviceLogin()}>
                 <Sparkles size={14} aria-hidden="true" />
@@ -3468,393 +3545,280 @@ export default function WorkspaceAgents({
         )}
       </div>
 
-      {/* Panel 3b: Official WeChat Account Direct API Connector (L3 Zero-Scan Publishing) */}
-      <div className="pp-panel pp-settings-panel" data-panel="wechat-official-api">
-        <div className="pp-agent-hero-head">
-          <h2>
-            <Globe size={16} aria-hidden="true" />
-            <span>
-              {isZh
-                ? "微信公众号官方 API 直连（L3 免扫码自动发表）"
-                : "WeChat Official Account API Connector (L3 Direct Publish)"}
-            </span>
-          </h2>
-          <span
-            className={`pp-pill-badge ${wechatConfig?.configured && wechatConfig.verified ? "pp-pill-ok" : "pp-pill-warn"}`}>
-            {wechatConfig?.configured
-              ? wechatConfig.verified
-                ? isZh
-                  ? `已验证 · ${wechatConfig.appIdMasked || "已绑定"}`
-                  : `Verified · ${wechatConfig.appIdMasked || "Connected"}`
-                : isZh
-                  ? "已保存 · 待配白名单 IP"
-                  : "Saved · Whitelist IP Needed"
-              : isZh
-                ? "未配置（当前走浏览器草稿）"
-                : "Not Configured"}
-          </span>
-        </div>
-        <p className="pp-muted">
+      {/* Developer Advanced Mode: Official Direct Connectors folded away from 9–90 default view */}
+      <details className="pp-panel pp-settings-panel" data-panel="developer-advanced-mode">
+        <summary style={{ cursor: "pointer", fontWeight: 600 }}>
           {isZh
-            ? "填入公众号 AppID 与 AppSecret 后，文章将通过云端固定出口 IP 加密直连微信官方接口：支持同时绑定多个公众号，已认证订阅号/服务号支持 0 扫码自动发表，个人未认证号自动降级至草稿箱。密钥全程加密存储，保存后永不回显。"
-            : "Connect one or more WeChat Official Accounts via AppID and AppSecret through our fixed-IP cloud gateway. Certified accounts support zero-QR auto-publish; uncertified accounts automatically fall back to drafts. Secrets are encrypted at rest and never echoed back."}
+            ? "开发者高级模式：公众号 / 海外平台官方直连接口（普通用户无需设置）"
+            : "Developer Advanced Mode: Official Direct Connectors (Optional)"}
+        </summary>
+        <p className="pp-muted" style={{ marginTop: 8 }}>
+          {isZh
+            ? "普通用户只需在浏览器登录账号即可使用全部功能；仅当你希望为已认证公众号或海外账号绑定官方密钥实现免扫码直发时，再展开配置。"
+            : "Most users do not need anything here — signing in through your browser works out of the box. Configure official platform credentials below only for direct background publishing."}
         </p>
-        {Array.isArray(wechatConfig?.accounts) && wechatConfig.accounts.length > 0 && (
-          <ul className="pp-auto-matrix" style={{ marginBottom: 12 }} data-wechat-mp-account-list>
-            {wechatConfig.accounts.map((wx) => (
-              <li key={wx.id}>
-                <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                  <span className={`pp-dot ${wx.lastError ? "pp-dot-warn" : "pp-dot-ok"}`} aria-hidden="true" />
-                  <strong>{wx.label}</strong>
-                  {wx.appIdMasked && <span className="pp-account-meta">{wx.appIdMasked}</span>}
-                </div>
-                <button type="button" disabled={savingWechat} onClick={() => void handleDeleteWeChatMpConfig(wx.id)}>
-                  {isZh ? "解绑" : "Disconnect"}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <form onSubmit={(e) => void handleSaveWeChatMpConfig(e)} className="pp-settings-fields">
-          <label className="pp-field">
-            {isZh ? "公众号名称 / 备注（多号区分用，可选）" : "Official Account Name / Label (Optional)"}
-            <input
-              type="text"
-              data-field="wechat-mp-label"
-              style={{ fontSize: 16 }}
-              value={wechatLabel}
-              onChange={(e) => setWechatLabel(e.target.value)}
-              placeholder={isZh ? "例如：沐言 AI 主号" : "e.g. Main Official Account"}
-            />
-          </label>
-          <label className="pp-field">
-            {isZh ? "公众号 AppID" : "WeChat AppID"}
-            <input
-              type="text"
-              data-field="wechat-mp-appid"
-              style={{ fontSize: 16 }}
-              value={wechatAppId}
-              onChange={(e) => setWechatAppId(e.target.value)}
-              placeholder={wechatConfig?.appIdMasked || "wx1234567890abcdef"}
-            />
-          </label>
-          <label className="pp-field">
-            {isZh ? "公众号 AppSecret（加密保存，不回显）" : "WeChat AppSecret (Encrypted, Never Echoed)"}
-            <input
-              type="password"
-              autoComplete="current-password"
-              data-field="wechat-mp-secret"
-              style={{ fontSize: 16 }}
-              value={wechatAppSecret}
-              onChange={(e) => setWechatAppSecret(e.target.value)}
-              placeholder={wechatConfig?.configured ? "••••••••••••••••" : "Enter AppSecret"}
-            />
-          </label>
-          <label className="pp-field">
-            {isZh ? "账号认证类型" : "Account Verification Type"}
-            <select
-              data-field="wechat-mp-account-type"
-              style={{ fontSize: 16 }}
-              value={wechatAccountType}
-              onChange={(e) =>
-                setWechatAccountType(e.target.value as "service" | "subscription_verified" | "subscription_personal")
-              }>
-              <option value="subscription_verified">
-                {isZh ? "已认证订阅号（支持免扫码发表）" : "Certified Subscription Account (Auto-Publish)"}
-              </option>
-              <option value="service">
-                {isZh ? "已认证服务号（支持免扫码发表）" : "Certified Service Account (Auto-Publish)"}
-              </option>
-              <option value="subscription_personal">
-                {isZh ? "个人未认证订阅号（仅草稿箱）" : "Personal Uncertified Account (Draft Only)"}
-              </option>
-            </select>
-          </label>
-          <label className="pp-field">
-            {isZh ? "默认投递模式" : "Default Publish Mode"}
-            <select
-              data-field="wechat-mp-publish-mode"
-              style={{ fontSize: 16 }}
-              value={wechatPublishMode}
-              onChange={(e) => setWechatPublishMode(e.target.value as "freepublish" | "draft_only")}>
-              <option value="freepublish">
-                {isZh ? "直达草稿箱并自动发表（免扫码，不占群发次数）" : "Draft + Auto-Publish (Zero-QR Free Publish)"}
-              </option>
-              <option value="draft_only">
-                {isZh ? "仅写入公众号草稿箱（由人工群发确认）" : "Save to WeChat Draft Box Only"}
-              </option>
-            </select>
-          </label>
-          <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
-            <button type="submit" className="pp-primary" data-action="save-wechat-mp-config" disabled={savingWechat}>
-              {savingWechat
-                ? isZh
-                  ? "正在加密保存并校验…"
-                  : "Saving & Verifying…"
-                : isZh
-                  ? "加密保存并校验连接"
-                  : "Save & Verify Connection"}
-            </button>
-            {wechatConfig?.configured && (
-              <button
-                type="button"
-                data-action="delete-wechat-mp-config"
-                disabled={savingWechat}
-                onClick={() => void handleDeleteWeChatMpConfig()}>
-                {isZh ? "解绑公众号 API" : "Disconnect WeChat API"}
-              </button>
-            )}
-          </div>
-          {wechatNotice && (
-            <output className={wechatNotice.ok ? "pp-check-ok" : "pp-check-error"} data-wechat-mp-notice>
-              {wechatNotice.text}
-            </output>
-          )}
-        </form>
-      </div>
 
-      {/* Panel 3c: Global Official API Hybrid Connectors (YouTube / LinkedIn / X with Seamless Browser Fallback) */}
-      <div className="pp-panel pp-settings-panel" data-panel="global-official-apis">
-        <div className="pp-agent-hero-head">
-          <h2>
-            <Globe size={16} aria-hidden="true" />
-            <span>
-              {isZh
-                ? "海外官方 API 混合直连（YouTube / LinkedIn / X）"
-                : "Global Official API Hybrid Connectors (YouTube / LinkedIn / X)"}
+        {/* Panel 3b: Official WeChat Account Direct Connector */}
+        <div className="pp-panel pp-settings-panel" data-panel="wechat-official-api" style={{ marginTop: 12 }}>
+          <div className="pp-agent-hero-head">
+            <h2>
+              <Globe size={16} aria-hidden="true" />
+              <span>{isZh ? "微信公众号官方直连（免扫码自动发表）" : "WeChat Official Account Direct Publish"}</span>
+            </h2>
+            <span
+              className={`pp-pill-badge ${wechatConfig?.configured && wechatConfig.verified ? "pp-pill-ok" : "pp-pill-warn"}`}>
+              {wechatConfig?.configured
+                ? wechatConfig.verified
+                  ? isZh
+                    ? `已验证 · ${wechatConfig.appIdMasked || "已绑定"}`
+                    : `Verified · ${wechatConfig.appIdMasked || "Connected"}`
+                  : isZh
+                    ? "已保存 · 待配白名单 IP"
+                    : "Saved · Whitelist IP Needed"
+                : isZh
+                  ? "未配置（当前走浏览器草稿）"
+                  : "Not Configured"}
             </span>
-          </h2>
-          <span className={`pp-pill-badge ${officialApiConfig?.configured ? "pp-pill-ok" : "pp-pill-warn"}`}>
-            {officialApiConfig?.configured
-              ? isZh
-                ? `已配置 ${officialApiConfig.connectors?.length ?? 0} 个`
-                : `${officialApiConfig.connectors?.length ?? 0} Configured`
-              : isZh
-                ? "未配置（默认走本地浏览器）"
-                : "Browser Mode (Default)"}
-          </span>
-        </div>
-        <p className="pp-muted">
-          {isZh
-            ? "可选接入官方 OAuth 凭据实现无浏览器静默发布与自动首评；若遇到 API 日配额耗尽、权限受限或媒体类型限制，调度器将自动无损回退至本地已登录 Chrome 完成投递。所有令牌仅存于本机且保存后永不回显。"
-            : "Optionally connect OAuth credentials for headless API publishing and first-comment CTAs. Whenever API quotas, scopes, or media tiers block delivery, PostPilot seamlessly falls back to your signed-in local Chrome with zero retry loss. Tokens stay local and are never echoed back."}
-        </p>
-        {Array.isArray(officialApiConfig?.connectors) && officialApiConfig.connectors.length > 0 && (
-          <ul className="pp-auto-matrix" style={{ marginBottom: 12 }} data-official-api-list>
-            {officialApiConfig.connectors.map((conn) => (
-              <li key={conn.id}>
-                <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                  <span className={`pp-dot ${conn.lastError ? "pp-dot-warn" : "pp-dot-ok"}`} aria-hidden="true" />
-                  <strong>{conn.label}</strong>
-                  <span className="pp-account-meta">{conn.provider.toUpperCase()}</span>
-                  {conn.tokenMasked && <span className="pp-account-meta">{conn.tokenMasked}</span>}
-                  {conn.fallbackToBrowser && (
-                    <span className="pp-pill-badge pp-pill-ok">{isZh ? "自动回退浏览器" : "Browser Fallback"}</span>
-                  )}
-                </div>
+          </div>
+          <p className="pp-muted">
+            {isZh
+              ? "填入公众号 AppID 与 AppSecret 后，文章将通过云端固定出口 IP 加密直连微信官方接口：支持同时绑定多个公众号，已认证订阅号/服务号支持 0 扫码自动发表，个人未认证号自动降级至草稿箱。密钥全程加密存储，保存后永不回显。"
+              : "Connect one or more WeChat Official Accounts via AppID and AppSecret through our fixed-IP cloud gateway. Certified accounts support zero-QR auto-publish; uncertified accounts automatically fall back to drafts. Secrets are encrypted at rest and never echoed back."}
+          </p>
+          {Array.isArray(wechatConfig?.accounts) && wechatConfig.accounts.length > 0 && (
+            <ul className="pp-auto-matrix" style={{ marginBottom: 12 }} data-wechat-mp-account-list>
+              {wechatConfig.accounts.map((wx) => (
+                <li key={wx.id}>
+                  <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                    <span className={`pp-dot ${wx.lastError ? "pp-dot-warn" : "pp-dot-ok"}`} aria-hidden="true" />
+                    <strong>{wx.label}</strong>
+                    {wx.appIdMasked && <span className="pp-account-meta">{wx.appIdMasked}</span>}
+                  </div>
+                  <button type="button" disabled={savingWechat} onClick={() => void handleDeleteWeChatMpConfig(wx.id)}>
+                    {isZh ? "解绑" : "Disconnect"}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <form onSubmit={(e) => void handleSaveWeChatMpConfig(e)} className="pp-settings-fields">
+            <div className="pp-field">
+              <label htmlFor="pp-wechat-mp-label">
+                {isZh ? "公众号名称 / 备注（多号区分用，可选）" : "Official Account Name / Label (Optional)"}
+              </label>
+              <input
+                id="pp-wechat-mp-label"
+                type="text"
+                data-field="wechat-mp-label"
+                style={{ fontSize: 16 }}
+                value={wechatLabel}
+                onChange={(e) => setWechatLabel(e.target.value)}
+                placeholder={isZh ? "例如：沐言 AI 主号" : "e.g. Main Official Account"}
+              />
+            </div>
+            <div className="pp-field">
+              <label htmlFor="pp-wechat-mp-appid">{isZh ? "公众号 AppID" : "WeChat AppID"}</label>
+              <input
+                id="pp-wechat-mp-appid"
+                type="text"
+                data-field="wechat-mp-appid"
+                style={{ fontSize: 16 }}
+                value={wechatAppId}
+                onChange={(e) => setWechatAppId(e.target.value)}
+                placeholder={wechatConfig?.appIdMasked || "wx1234567890abcdef"}
+              />
+            </div>
+            <div className="pp-field">
+              <label htmlFor="pp-wechat-mp-secret">
+                {isZh ? "公众号 AppSecret（加密保存，不回显）" : "WeChat AppSecret (Encrypted, Never Echoed)"}
+              </label>
+              <input
+                id="pp-wechat-mp-secret"
+                type="password"
+                autoComplete="current-password"
+                data-field="wechat-mp-secret"
+                style={{ fontSize: 16 }}
+                value={wechatAppSecret}
+                onChange={(e) => setWechatAppSecret(e.target.value)}
+                placeholder={wechatConfig?.configured ? "••••••••••••••••" : "Enter AppSecret"}
+              />
+            </div>
+            <label className="pp-field">
+              {isZh ? "账号认证类型" : "Account Verification Type"}
+              <select
+                data-field="wechat-mp-account-type"
+                style={{ fontSize: 16 }}
+                value={wechatAccountType}
+                onChange={(e) =>
+                  setWechatAccountType(e.target.value as "service" | "subscription_verified" | "subscription_personal")
+                }>
+                <option value="subscription_verified">
+                  {isZh ? "已认证订阅号（支持免扫码发表）" : "Certified Subscription Account (Auto-Publish)"}
+                </option>
+                <option value="service">
+                  {isZh ? "已认证服务号（支持免扫码发表）" : "Certified Service Account (Auto-Publish)"}
+                </option>
+                <option value="subscription_personal">
+                  {isZh ? "个人未认证订阅号（仅草稿箱）" : "Personal Uncertified Account (Draft Only)"}
+                </option>
+              </select>
+            </label>
+            <label className="pp-field">
+              {isZh ? "默认投递模式" : "Default Publish Mode"}
+              <select
+                data-field="wechat-mp-publish-mode"
+                style={{ fontSize: 16 }}
+                value={wechatPublishMode}
+                onChange={(e) => setWechatPublishMode(e.target.value as "freepublish" | "draft_only")}>
+                <option value="freepublish">
+                  {isZh
+                    ? "直达草稿箱并自动发表（免扫码，不占群发次数）"
+                    : "Draft + Auto-Publish (Zero-QR Free Publish)"}
+                </option>
+                <option value="draft_only">
+                  {isZh ? "仅写入公众号草稿箱（由人工群发确认）" : "Save to WeChat Draft Box Only"}
+                </option>
+              </select>
+            </label>
+            <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
+              <button type="submit" className="pp-primary" data-action="save-wechat-mp-config" disabled={savingWechat}>
+                {savingWechat
+                  ? isZh
+                    ? "正在加密保存并校验…"
+                    : "Saving & Verifying…"
+                  : isZh
+                    ? "加密保存并校验连接"
+                    : "Save & Verify Connection"}
+              </button>
+              {wechatConfig?.configured && (
                 <button
                   type="button"
-                  disabled={savingOfficialApi}
-                  onClick={() => void handleDeleteOfficialApiConfig(conn.id)}>
-                  {isZh ? "解绑" : "Disconnect"}
+                  data-action="delete-wechat-mp-config"
+                  disabled={savingWechat}
+                  onClick={() => void handleDeleteWeChatMpConfig()}>
+                  {isZh ? "解绑公众号 API" : "Disconnect WeChat API"}
                 </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <details data-official-api-form-disclosure>
-          <summary style={{ cursor: "pointer", fontWeight: 500 }}>
-            {isZh ? "添加或更新官方 API 连接器" : "Add or Update Official API Connector"}
-          </summary>
-          <form
-            noValidate
-            onSubmit={(e) => void handleSaveOfficialApiConfig(e)}
-            className="pp-settings-fields"
-            style={{ marginTop: 10 }}>
-            <div className="pp-field">
-              <label htmlFor="pp-official-api-provider">{isZh ? "目标平台" : "Platform Provider"}</label>
-              <select
-                id="pp-official-api-provider"
-                name="provider"
-                data-field="official-api-provider"
-                style={{ fontSize: 16 }}
-                value={officialProvider}
-                onChange={(e) => {
-                  const nextProv = e.target.value as "youtube" | "linkedin" | "x";
-                  setOfficialProvider(nextProv);
-                  setOfficialErrors({});
-                }}>
-                <option value="youtube">YouTube Data API v3</option>
-                <option value="linkedin">LinkedIn Posts API v2</option>
-                <option value="x">X API v2</option>
-              </select>
-            </div>
-            <div className="pp-field">
-              <label htmlFor="pp-official-api-label">
-                {isZh ? "连接器备注名称（可选）" : "Connector Label (Optional)"}
-              </label>
-              <input
-                id="pp-official-api-label"
-                name="label"
-                type="text"
-                data-field="official-api-label"
-                style={{ fontSize: 16 }}
-                value={officialLabel}
-                onChange={(e) => setOfficialLabel(e.target.value)}
-                placeholder={isZh ? "例如：YouTube 主频道" : "e.g. Main YouTube Channel"}
-              />
-            </div>
-            <div className="pp-field">
-              <label htmlFor="pp-official-api-access-token">
-                {isZh ? "Access Token（仅存本机，不回显）" : "Access Token (Local Only, Never Echoed)"}
-              </label>
-              <input
-                ref={officialTokenInputRef}
-                id="pp-official-api-access-token"
-                name="accessToken"
-                type="password"
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                data-field="official-api-access-token"
-                style={{ fontSize: 16 }}
-                value={officialAccessToken}
-                aria-invalid={Boolean(officialErrors.token)}
-                aria-describedby={officialErrors.token ? "pp-official-api-token-error" : undefined}
-                onBlur={() => {
-                  setOfficialTouched((prev) => ({ ...prev, token: true }));
-                  const nextErr = validateOfficialApiFields(
-                    officialProvider,
-                    officialAccessToken,
-                    officialRefreshToken,
-                    officialClientId,
-                    officialAuthorUrn,
-                  );
-                  setOfficialErrors((prev) => ({ ...prev, token: nextErr.token }));
-                }}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setOfficialAccessToken(val);
-                  if (officialTouched.token && (val.trim() || officialRefreshToken.trim())) {
-                    setOfficialErrors((prev) => ({ ...prev, token: undefined }));
-                  }
-                }}
-                placeholder="OAuth 2.0 Access Token"
-              />
-              {officialErrors.token && (
-                <p id="pp-official-api-token-error" className="pp-field-error" role="alert">
-                  {officialErrors.token}
-                </p>
               )}
             </div>
-            <div className="pp-field">
-              <label htmlFor="pp-official-api-refresh-token">
-                {isZh ? "Refresh Token（可选 · 自动续期）" : "Refresh Token (Optional · Auto-Refresh)"}
-              </label>
-              <input
-                id="pp-official-api-refresh-token"
-                name="refreshToken"
-                type="password"
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                data-field="official-api-refresh-token"
-                style={{ fontSize: 16 }}
-                value={officialRefreshToken}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setOfficialRefreshToken(val);
-                  if (officialTouched.token && (val.trim() || officialAccessToken.trim())) {
-                    setOfficialErrors((prev) => ({ ...prev, token: undefined }));
-                  }
-                }}
-                placeholder="OAuth 2.0 Refresh Token"
-              />
-            </div>
-            <div className="pp-field">
-              <label htmlFor="pp-official-api-client-id">
-                {isZh ? "OAuth Client ID（配合 Refresh Token 续期）" : "OAuth Client ID (For Refresh Token)"}
-              </label>
-              <input
-                ref={officialClientIdInputRef}
-                id="pp-official-api-client-id"
-                name="clientId"
-                type="text"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                data-field="official-api-client-id"
-                style={{ fontSize: 16 }}
-                value={officialClientId}
-                aria-invalid={Boolean(officialErrors.refreshPair)}
-                aria-describedby={officialErrors.refreshPair ? "pp-official-api-client-error" : undefined}
-                onBlur={() => {
-                  setOfficialTouched((prev) => ({ ...prev, refreshPair: true }));
-                  const nextErr = validateOfficialApiFields(
-                    officialProvider,
-                    officialAccessToken,
-                    officialRefreshToken,
-                    officialClientId,
-                    officialAuthorUrn,
-                  );
-                  setOfficialErrors((prev) => ({ ...prev, refreshPair: nextErr.refreshPair }));
-                }}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setOfficialClientId(val);
-                  if (officialTouched.refreshPair && (val.trim() || !officialRefreshToken.trim())) {
-                    setOfficialErrors((prev) => ({ ...prev, refreshPair: undefined }));
-                  }
-                }}
-                placeholder="Client ID"
-              />
-              {officialErrors.refreshPair && (
-                <p id="pp-official-api-client-error" className="pp-field-error" role="alert">
-                  {officialErrors.refreshPair}
-                </p>
-              )}
-            </div>
-            <div className="pp-field">
-              <label htmlFor="pp-official-api-client-secret">
-                {isZh ? "OAuth Client Secret（可选）" : "OAuth Client Secret (Optional)"}
-              </label>
-              <input
-                id="pp-official-api-client-secret"
-                name="clientSecret"
-                type="password"
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                data-field="official-api-client-secret"
-                style={{ fontSize: 16 }}
-                value={officialClientSecret}
-                onChange={(e) => setOfficialClientSecret(e.target.value)}
-                placeholder="Client Secret"
-              />
-            </div>
-            {officialProvider === "linkedin" && (
+            {wechatNotice && (
+              <output className={wechatNotice.ok ? "pp-check-ok" : "pp-check-error"} data-wechat-mp-notice>
+                {wechatNotice.text}
+              </output>
+            )}
+          </form>
+        </div>
+
+        {/* Panel 3c: Global Official API Hybrid Connectors (YouTube / LinkedIn / X with Seamless Browser Fallback) */}
+        <div className="pp-panel pp-settings-panel" data-panel="global-official-apis">
+          <div className="pp-agent-hero-head">
+            <h2>
+              <Globe size={16} aria-hidden="true" />
+              <span>
+                {isZh
+                  ? "海外官方 API 混合直连（YouTube / LinkedIn / X）"
+                  : "Global Official API Hybrid Connectors (YouTube / LinkedIn / X)"}
+              </span>
+            </h2>
+            <span className={`pp-pill-badge ${officialApiConfig?.configured ? "pp-pill-ok" : "pp-pill-warn"}`}>
+              {officialApiConfig?.configured
+                ? isZh
+                  ? `已配置 ${officialApiConfig.connectors?.length ?? 0} 个`
+                  : `${officialApiConfig.connectors?.length ?? 0} Configured`
+                : isZh
+                  ? "未配置（默认走本地浏览器）"
+                  : "Browser Mode (Default)"}
+            </span>
+          </div>
+          <p className="pp-muted">
+            {isZh
+              ? "可选接入官方平台授权凭据实现后台静默发布与自动首评；若遇到日配额耗尽、权限受限或媒体类型限制，调度器将自动无损回退至本地已登录 Chrome 完成投递。所有凭据仅存于本机且保存后永不回显。"
+              : "Optionally connect official platform authorization credentials for background direct publishing and first-comment CTAs. Whenever daily quotas, permissions, or media tiers block delivery, PostPilot seamlessly falls back to your signed-in local Chrome with zero retry loss. Credentials stay local and are never echoed back."}
+          </p>
+          {Array.isArray(officialApiConfig?.connectors) && officialApiConfig.connectors.length > 0 && (
+            <ul className="pp-auto-matrix" style={{ marginBottom: 12 }} data-official-api-list>
+              {officialApiConfig.connectors.map((conn) => (
+                <li key={conn.id}>
+                  <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                    <span className={`pp-dot ${conn.lastError ? "pp-dot-warn" : "pp-dot-ok"}`} aria-hidden="true" />
+                    <strong>{conn.label}</strong>
+                    <span className="pp-account-meta">{conn.provider.toUpperCase()}</span>
+                    {conn.tokenMasked && <span className="pp-account-meta">{conn.tokenMasked}</span>}
+                    {conn.fallbackToBrowser && (
+                      <span className="pp-pill-badge pp-pill-ok">{isZh ? "自动回退浏览器" : "Browser Fallback"}</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingOfficialApi}
+                    onClick={() => void handleDeleteOfficialApiConfig(conn.id)}>
+                    {isZh ? "解绑" : "Disconnect"}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <details data-official-api-form-disclosure>
+            <summary style={{ cursor: "pointer", fontWeight: 500 }}>
+              {isZh ? "添加或更新官方 API 连接器" : "Add or Update Official API Connector"}
+            </summary>
+            <form
+              noValidate
+              onSubmit={(e) => void handleSaveOfficialApiConfig(e)}
+              className="pp-settings-fields"
+              style={{ marginTop: 10 }}>
               <div className="pp-field">
-                <label htmlFor="pp-official-api-author-urn">
-                  {isZh ? "LinkedIn 作者 URN（留空则自动识别）" : "LinkedIn Author URN (Auto-detected if blank)"}
+                <label htmlFor="pp-official-api-provider">{isZh ? "目标平台" : "Platform Provider"}</label>
+                <select
+                  id="pp-official-api-provider"
+                  name="provider"
+                  data-field="official-api-provider"
+                  style={{ fontSize: 16 }}
+                  value={officialProvider}
+                  onChange={(e) => {
+                    const nextProv = e.target.value as "youtube" | "linkedin" | "x";
+                    setOfficialProvider(nextProv);
+                    setOfficialErrors({});
+                  }}>
+                  <option value="youtube">YouTube Data API v3</option>
+                  <option value="linkedin">LinkedIn Posts API v2</option>
+                  <option value="x">X API v2</option>
+                </select>
+              </div>
+              <div className="pp-field">
+                <label htmlFor="pp-official-api-label">
+                  {isZh ? "连接器备注名称（可选）" : "Connector Label (Optional)"}
                 </label>
                 <input
-                  ref={officialAuthorUrnInputRef}
-                  id="pp-official-api-author-urn"
-                  name="authorUrn"
+                  id="pp-official-api-label"
+                  name="label"
                   type="text"
+                  data-field="official-api-label"
+                  style={{ fontSize: 16 }}
+                  value={officialLabel}
+                  onChange={(e) => setOfficialLabel(e.target.value)}
+                  placeholder={isZh ? "例如：YouTube 主频道" : "e.g. Main YouTube Channel"}
+                />
+              </div>
+              <div className="pp-field">
+                <label htmlFor="pp-official-api-access-token">
+                  {isZh ? "Access Token（仅存本机，不回显）" : "Access Token (Local Only, Never Echoed)"}
+                </label>
+                <input
+                  ref={officialTokenInputRef}
+                  id="pp-official-api-access-token"
+                  name="accessToken"
+                  type="password"
+                  autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="none"
                   spellCheck={false}
-                  data-field="official-api-author-urn"
+                  data-field="official-api-access-token"
                   style={{ fontSize: 16 }}
-                  value={officialAuthorUrn}
-                  aria-invalid={Boolean(officialErrors.authorUrn)}
-                  aria-describedby={officialErrors.authorUrn ? "pp-official-api-urn-error" : undefined}
+                  value={officialAccessToken}
+                  aria-invalid={Boolean(officialErrors.token)}
+                  aria-describedby={officialErrors.token ? "pp-official-api-token-error" : undefined}
                   onBlur={() => {
-                    setOfficialTouched((prev) => ({ ...prev, authorUrn: true }));
+                    setOfficialTouched((prev) => ({ ...prev, token: true }));
                     const nextErr = validateOfficialApiFields(
                       officialProvider,
                       officialAccessToken,
@@ -3862,82 +3826,220 @@ export default function WorkspaceAgents({
                       officialClientId,
                       officialAuthorUrn,
                     );
-                    setOfficialErrors((prev) => ({ ...prev, authorUrn: nextErr.authorUrn }));
+                    setOfficialErrors((prev) => ({ ...prev, token: nextErr.token }));
                   }}
                   onChange={(e) => {
                     const val = e.target.value;
-                    setOfficialAuthorUrn(val);
-                    if (officialTouched.authorUrn && (!val.trim() || val.trim().startsWith("urn:li:"))) {
-                      setOfficialErrors((prev) => ({ ...prev, authorUrn: undefined }));
+                    setOfficialAccessToken(val);
+                    if (officialTouched.token && (val.trim() || officialRefreshToken.trim())) {
+                      setOfficialErrors((prev) => ({ ...prev, token: undefined }));
                     }
                   }}
-                  placeholder="urn:li:person:..."
+                  placeholder="OAuth 2.0 Access Token"
                 />
-                {officialErrors.authorUrn && (
-                  <p id="pp-official-api-urn-error" className="pp-field-error" role="alert">
-                    {officialErrors.authorUrn}
+                {officialErrors.token && (
+                  <p id="pp-official-api-token-error" className="pp-field-error" role="alert">
+                    {officialErrors.token}
                   </p>
                 )}
               </div>
-            )}
-            {officialProvider === "youtube" && (
               <div className="pp-field">
-                <label htmlFor="pp-official-api-privacy">
-                  {isZh ? "YouTube 默认可见性" : "YouTube Default Visibility"}
+                <label htmlFor="pp-official-api-refresh-token">
+                  {isZh ? "Refresh Token（可选 · 自动续期）" : "Refresh Token (Optional · Auto-Refresh)"}
                 </label>
-                <select
-                  id="pp-official-api-privacy"
-                  name="privacyStatus"
-                  data-field="official-api-privacy"
+                <input
+                  id="pp-official-api-refresh-token"
+                  name="refreshToken"
+                  type="password"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  data-field="official-api-refresh-token"
                   style={{ fontSize: 16 }}
-                  value={officialPrivacy}
-                  onChange={(e) => setOfficialPrivacy(e.target.value as "public" | "unlisted" | "private")}>
-                  <option value="public">{isZh ? "公开（Public）" : "Public"}</option>
-                  <option value="unlisted">{isZh ? "不公开列出（Unlisted）" : "Unlisted"}</option>
-                  <option value="private">{isZh ? "私享（Private）" : "Private"}</option>
-                </select>
+                  value={officialRefreshToken}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setOfficialRefreshToken(val);
+                    if (officialTouched.token && (val.trim() || officialAccessToken.trim())) {
+                      setOfficialErrors((prev) => ({ ...prev, token: undefined }));
+                    }
+                  }}
+                  placeholder="OAuth 2.0 Refresh Token"
+                />
               </div>
-            )}
-            <label className="pp-auto">
-              <input
-                type="checkbox"
-                name="fallbackToBrowser"
-                data-field="official-api-fallback"
-                checked={officialFallback}
-                onChange={(e) => setOfficialFallback(e.target.checked)}
-              />
-              {isZh
-                ? "API 配额耗尽或受限时自动无损回退至本地浏览器发布（推荐）"
-                : "Automatically fall back to signed-in Chrome when API quota/tier blocks (Recommended)"}
-            </label>
-            {officialErrors.form && (
-              <p className="pp-check-error" role="alert">
-                {officialErrors.form}
-              </p>
-            )}
-            <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
-              <button
-                type="submit"
-                className="pp-primary"
-                data-action="save-official-api-config"
-                disabled={savingOfficialApi}>
-                {savingOfficialApi
-                  ? isZh
-                    ? "正在保存并校验…"
-                    : "Saving & Verifying…"
-                  : isZh
-                    ? "保存并验证官方 API"
-                    : "Save & Verify Official API"}
-              </button>
-            </div>
-            {officialNotice && (
-              <output className={officialNotice.ok ? "pp-check-ok" : "pp-check-error"} data-official-api-notice>
-                {officialNotice.text}
-              </output>
-            )}
-          </form>
-        </details>
-      </div>
+              <div className="pp-field">
+                <label htmlFor="pp-official-api-client-id">
+                  {isZh ? "OAuth Client ID（配合 Refresh Token 续期）" : "OAuth Client ID (For Refresh Token)"}
+                </label>
+                <input
+                  ref={officialClientIdInputRef}
+                  id="pp-official-api-client-id"
+                  name="clientId"
+                  type="text"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  data-field="official-api-client-id"
+                  style={{ fontSize: 16 }}
+                  value={officialClientId}
+                  aria-invalid={Boolean(officialErrors.refreshPair)}
+                  aria-describedby={officialErrors.refreshPair ? "pp-official-api-client-error" : undefined}
+                  onBlur={() => {
+                    setOfficialTouched((prev) => ({ ...prev, refreshPair: true }));
+                    const nextErr = validateOfficialApiFields(
+                      officialProvider,
+                      officialAccessToken,
+                      officialRefreshToken,
+                      officialClientId,
+                      officialAuthorUrn,
+                    );
+                    setOfficialErrors((prev) => ({ ...prev, refreshPair: nextErr.refreshPair }));
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setOfficialClientId(val);
+                    if (officialTouched.refreshPair && (val.trim() || !officialRefreshToken.trim())) {
+                      setOfficialErrors((prev) => ({ ...prev, refreshPair: undefined }));
+                    }
+                  }}
+                  placeholder="Client ID"
+                />
+                {officialErrors.refreshPair && (
+                  <p id="pp-official-api-client-error" className="pp-field-error" role="alert">
+                    {officialErrors.refreshPair}
+                  </p>
+                )}
+              </div>
+              <div className="pp-field">
+                <label htmlFor="pp-official-api-client-secret">
+                  {isZh ? "OAuth Client Secret（可选）" : "OAuth Client Secret (Optional)"}
+                </label>
+                <input
+                  id="pp-official-api-client-secret"
+                  name="clientSecret"
+                  type="password"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  data-field="official-api-client-secret"
+                  style={{ fontSize: 16 }}
+                  value={officialClientSecret}
+                  onChange={(e) => setOfficialClientSecret(e.target.value)}
+                  placeholder="Client Secret"
+                />
+              </div>
+              {officialProvider === "linkedin" && (
+                <div className="pp-field">
+                  <label htmlFor="pp-official-api-author-urn">
+                    {isZh ? "LinkedIn 作者 URN（留空则自动识别）" : "LinkedIn Author URN (Auto-detected if blank)"}
+                  </label>
+                  <input
+                    ref={officialAuthorUrnInputRef}
+                    id="pp-official-api-author-urn"
+                    name="authorUrn"
+                    type="text"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    data-field="official-api-author-urn"
+                    style={{ fontSize: 16 }}
+                    value={officialAuthorUrn}
+                    aria-invalid={Boolean(officialErrors.authorUrn)}
+                    aria-describedby={officialErrors.authorUrn ? "pp-official-api-urn-error" : undefined}
+                    onBlur={() => {
+                      setOfficialTouched((prev) => ({ ...prev, authorUrn: true }));
+                      const nextErr = validateOfficialApiFields(
+                        officialProvider,
+                        officialAccessToken,
+                        officialRefreshToken,
+                        officialClientId,
+                        officialAuthorUrn,
+                      );
+                      setOfficialErrors((prev) => ({ ...prev, authorUrn: nextErr.authorUrn }));
+                    }}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setOfficialAuthorUrn(val);
+                      if (officialTouched.authorUrn && (!val.trim() || val.trim().startsWith("urn:li:"))) {
+                        setOfficialErrors((prev) => ({ ...prev, authorUrn: undefined }));
+                      }
+                    }}
+                    placeholder="urn:li:person:..."
+                  />
+                  {officialErrors.authorUrn && (
+                    <p id="pp-official-api-urn-error" className="pp-field-error" role="alert">
+                      {officialErrors.authorUrn}
+                    </p>
+                  )}
+                </div>
+              )}
+              {officialProvider === "youtube" && (
+                <div className="pp-field">
+                  <label htmlFor="pp-official-api-privacy">
+                    {isZh ? "YouTube 默认可见性" : "YouTube Default Visibility"}
+                  </label>
+                  <select
+                    id="pp-official-api-privacy"
+                    name="privacyStatus"
+                    data-field="official-api-privacy"
+                    style={{ fontSize: 16 }}
+                    value={officialPrivacy}
+                    onChange={(e) => setOfficialPrivacy(e.target.value as "public" | "unlisted" | "private")}>
+                    <option value="public">{isZh ? "公开（Public）" : "Public"}</option>
+                    <option value="unlisted">{isZh ? "不公开列出（Unlisted）" : "Unlisted"}</option>
+                    <option value="private">{isZh ? "私享（Private）" : "Private"}</option>
+                  </select>
+                </div>
+              )}
+              <label className="pp-auto" htmlFor="pp-official-api-fallback">
+                <input
+                  id="pp-official-api-fallback"
+                  type="checkbox"
+                  name="fallbackToBrowser"
+                  data-field="official-api-fallback"
+                  aria-label={
+                    isZh
+                      ? "API 配额耗尽或受限时自动无损回退至本地浏览器发布（推荐）"
+                      : "Automatically fall back to signed-in Chrome when API quota/tier blocks (Recommended)"
+                  }
+                  checked={officialFallback}
+                  onChange={(e) => setOfficialFallback(e.target.checked)}
+                />
+                {isZh
+                  ? "API 配额耗尽或受限时自动无损回退至本地浏览器发布（推荐）"
+                  : "Automatically fall back to signed-in Chrome when API quota/tier blocks (Recommended)"}
+              </label>
+              {officialErrors.form && (
+                <p className="pp-check-error" role="alert">
+                  {officialErrors.form}
+                </p>
+              )}
+              <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
+                <button
+                  type="submit"
+                  className="pp-primary"
+                  data-action="save-official-api-config"
+                  disabled={savingOfficialApi}>
+                  {savingOfficialApi
+                    ? isZh
+                      ? "正在保存并校验…"
+                      : "Saving & Verifying…"
+                    : isZh
+                      ? "保存并验证官方 API"
+                      : "Save & Verify Official API"}
+                </button>
+              </div>
+              {officialNotice && (
+                <output className={officialNotice.ok ? "pp-check-ok" : "pp-check-error"} data-official-api-notice>
+                  {officialNotice.text}
+                </output>
+              )}
+            </form>
+          </details>
+        </div>
+      </details>
 
       {/* Panel 4: Open-Core Local Free vs Cloud Managed Plans (Dynamic Single-Source Catalog) */}
       <div className="pp-panel pp-settings-panel" data-panel="commercial-tiers">
@@ -3954,7 +4056,11 @@ export default function WorkspaceAgents({
               </strong>
               <span className="pp-pill-badge pp-pill-ok">{tier.badge}</span>
               <small>{tier.summary}</small>
-              <small>{tier.highlights.join(" · ")}</small>
+              <ul className="pp-tier-highlights">
+                {tier.highlights.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
               {tier.id !== "community_local" && (
                 <a href={tier.ctaUrl} target="_blank" rel="noopener noreferrer">
                   {tier.ctaLabel} ↗
@@ -3987,27 +4093,33 @@ export default function WorkspaceAgents({
             : "Let us know if a platform composer changed or if you want us to prioritize a new publishing channel."}
         </p>
         <form onSubmit={(e) => void handleSubmitVoc(e)} className="pp-settings-fields">
-          <label className="pp-field">
-            {isZh ? "反馈类型" : "Category"}
-            <select style={{ fontSize: 16 }} value={vocCategory} onChange={(e) => setVocCategory(e.target.value)}>
+          <div className="pp-field">
+            <label htmlFor="pp-voc-category">{isZh ? "反馈类型" : "Category"}</label>
+            <select
+              id="pp-voc-category"
+              style={{ fontSize: 16 }}
+              value={vocCategory}
+              onChange={(e) => setVocCategory(e.target.value)}>
               <option value="bug">{isZh ? "平台页面改版 / 适配异常" : "Platform Compatibility Issue"}</option>
               <option value="new_platform">{isZh ? "许愿新增发布渠道" : "Request New Channel"}</option>
               <option value="feature">{isZh ? "产品体验建议" : "Product Suggestion"}</option>
             </select>
-          </label>
-          <label className="pp-field">
-            {isZh ? "涉及渠道名称" : "Platform Name"}
+          </div>
+          <div className="pp-field">
+            <label htmlFor="pp-voc-platform">{isZh ? "涉及渠道名称" : "Platform Name"}</label>
             <input
+              id="pp-voc-platform"
               type="text"
               style={{ fontSize: 16 }}
               value={vocPlatform}
               onChange={(e) => setVocPlatform(e.target.value)}
               placeholder={isZh ? "微信视频号 / 小红书 / YouTube / Threads" : "YouTube / X / LinkedIn / Threads"}
             />
-          </label>
-          <label className="pp-field">
-            {isZh ? "具体情况描述" : "Details"}
+          </div>
+          <div className="pp-field">
+            <label htmlFor="pp-voc-message">{isZh ? "具体情况描述" : "Details"}</label>
             <textarea
+              id="pp-voc-message"
               rows={3}
               style={{ fontSize: 16 }}
               value={vocMessage}
@@ -4018,9 +4130,9 @@ export default function WorkspaceAgents({
                   : "Describe what changed or which platform you need next"
               }
             />
-          </label>
+          </div>
           <div className="pp-backup-actions">
-            <button type="submit" disabled={sendingVoc}>
+            <button type="submit" data-variant="secondary" disabled={sendingVoc}>
               {sendingVoc ? (isZh ? "正在提交…" : "Submitting…") : isZh ? "提交反馈" : "Submit Feedback"}
             </button>
           </div>

@@ -1,5 +1,6 @@
 import { Storage } from "@plasmohq/storage";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { OtpCodeInput, toast } from "~components/ui";
 import { FRESH_KEY, isFreshStart } from "~drafts/useDraft";
 import { AI_CONFIG_KEY, type AiConfig } from "~postpilot/ai";
 import { downloadBackup, exportBackup, importBackup } from "~postpilot/backup";
@@ -82,6 +83,8 @@ export default function WorkspaceSettings({
   const [trustedDomains, setTrustedDomains] = useState<Array<{ id: string; domain: string }>>([]);
   const [trustedDomainsBusyId, setTrustedDomainsBusyId] = useState<string | null>(null);
   const [trustedDomainsNotice, setTrustedDomainsNotice] = useState("");
+  const [pairingCode, setPairingCode] = useState("");
+  const [pairingNotice, setPairingNotice] = useState("");
   const backupFile = useRef<HTMLInputElement>(null);
   const locale = getLocale();
   const isZh = locale.toLowerCase().startsWith("zh");
@@ -343,6 +346,7 @@ export default function WorkspaceSettings({
               </a>
               <button
                 type="button"
+                data-variant="secondary"
                 onClick={() => {
                   void clearCloudSession().then(() => {
                     setCloudSession(null);
@@ -353,11 +357,88 @@ export default function WorkspaceSettings({
               </button>
             </>
           ) : (
-            <a className="pp-primary" href={buyUpgradeHref} target="_blank" rel="noopener noreferrer">
-              {isZh
-                ? `查看 ${activeBrand === "pulseagent" ? "PulseAgent" : "PaibaoWork"} 云端方案 ↗`
-                : "View Cloud Managed Plans ↗"}
-            </a>
+            <div style={{ display: "grid", gap: 14, width: "100%" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                <a
+                  className="pp-link-button"
+                  data-variant="secondary"
+                  href={buyUpgradeHref}
+                  target="_blank"
+                  rel="noopener noreferrer">
+                  {isZh
+                    ? `查看 ${activeBrand === "pulseagent" ? "PulseAgent" : "PaibaoWork"} 云端方案 ↗`
+                    : "View Cloud Managed Plans ↗"}
+                </a>
+              </div>
+              <div
+                style={{
+                  borderTop: "1px solid var(--line)",
+                  paddingTop: 12,
+                  display: "grid",
+                  gap: 10,
+                }}
+                data-panel="cloud-pairing-otp">
+                <OtpCodeInput
+                  id="pp-cloud-pairing-code"
+                  maxLength={8}
+                  splitAt={4}
+                  value={pairingCode}
+                  onChange={(next) => {
+                    setPairingCode(next);
+                    if (pairingNotice) setPairingNotice("");
+                  }}
+                  onComplete={(code) => {
+                    const msg = isZh
+                      ? `已填入配对码 ${code.slice(0, 4)}-${code.slice(4)}，点击下方按钮前往云端确认。`
+                      : `Pairing code ${code.slice(0, 4)}-${code.slice(4)} ready. Continue in your cloud workspace.`;
+                    setPairingNotice(msg);
+                    toast.success(msg);
+                  }}
+                  label={isZh ? "输入 8 位配对码连接云端工作台" : "Enter 8-character Cloud Workspace Pairing Code"}
+                  helperText={
+                    isZh
+                      ? "支持字母与数字，可直接粘贴（自动去掉横杠与空格）。"
+                      : "Letters and digits supported; paste directly (hyphens and spaces are stripped automatically)."
+                  }
+                />
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                  <button
+                    type="button"
+                    className="pp-primary"
+                    data-action="open-cloud-pairing"
+                    disabled={pairingCode.length !== 8}
+                    onClick={() => {
+                      const code = pairingCode.toUpperCase();
+                      const formatted = `${code.slice(0, 4)}-${code.slice(4)}`;
+                      const targetUrl = `${activeOrigin}/device?user_code=${encodeURIComponent(formatted)}`;
+                      window.open(targetUrl, "_blank", "noopener,noreferrer");
+                      setPairingNotice(
+                        isZh
+                          ? `已打开云端确认页面，请核对配对码 ${formatted}。`
+                          : `Opened cloud confirmation page for code ${formatted}.`,
+                      );
+                    }}>
+                    {isZh ? "前往云端确认配对 ↗" : "Confirm Pairing in Cloud ↗"}
+                  </button>
+                  {pairingCode.length > 0 && (
+                    <button
+                      type="button"
+                      data-variant="secondary"
+                      onClick={() => {
+                        setPairingCode("");
+                        setPairingNotice("");
+                      }}>
+                      {isZh ? "清空" : "Clear"}
+                    </button>
+                  )}
+                </div>
+                {pairingNotice && (
+                  <output className="pp-check-ok" data-pairing-notice>
+                    {pairingNotice}
+                  </output>
+                )}
+              </div>
+            </div>
           )}
         </div>
       </div>
@@ -378,7 +459,12 @@ export default function WorkspaceSettings({
         </label>
         <p className="pp-muted">{t("wsFreshStartHelp")}</p>
         <p className="pp-muted">{t("wsClearDraftHelp")}</p>
-        <button type="button" className="pp-danger" data-action="clear-draft" onClick={onClearDraft}>
+        <button
+          type="button"
+          data-variant="secondary"
+          className="pp-danger"
+          data-action="clear-draft"
+          onClick={onClearDraft}>
           {t("wsClearDraft")}
         </button>
       </div>
@@ -400,6 +486,7 @@ export default function WorkspaceSettings({
                 <strong>{item.domain}</strong>
                 <button
                   type="button"
+                  data-variant="secondary"
                   data-action="revoke-trusted-domain"
                   data-domain-id={item.id}
                   disabled={trustedDomainsBusyId === item.id}
@@ -485,11 +572,17 @@ export default function WorkspaceSettings({
         </label>
         <p className="pp-muted">{t("wsBackupMediaHint")}</p>
         <div className="pp-backup-actions">
-          <button type="button" data-action="backup-export" disabled={backupBusy} onClick={() => void runExport()}>
+          <button
+            type="button"
+            data-variant="secondary"
+            data-action="backup-export"
+            disabled={backupBusy}
+            onClick={() => void runExport()}>
             {t("wsBackupExport")}
           </button>
           <button
             type="button"
+            data-variant="secondary"
             data-action="backup-import"
             disabled={backupBusy}
             onClick={() => backupFile.current?.click()}>

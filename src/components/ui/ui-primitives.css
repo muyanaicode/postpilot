@@ -1,0 +1,937 @@
+/* PostPilot shared UI primitives (token-pure, MV3 CSP-safe, D-026/D-044 compliant). */
+
+:root {
+  --pp-scrim: color-mix(in srgb, var(--navy) 48%, transparent);
+  --pp-shadow-sm: 0 8px 20px color-mix(in srgb, var(--navy) 14%, transparent);
+  --pp-shadow-md: 0 12px 32px color-mix(in srgb, var(--navy) 18%, transparent);
+  --pp-shadow-lg: 0 20px 48px color-mix(in srgb, var(--navy) 24%, transparent);
+  --pp-on-accent: var(--paper);
+}
+
+:root.dark {
+  --pp-scrim: color-mix(in srgb, var(--navy) 68%, transparent);
+  --pp-shadow-sm: 0 8px 20px color-mix(in srgb, var(--navy) 42%, transparent);
+  --pp-shadow-md: 0 12px 32px color-mix(in srgb, var(--navy) 52%, transparent);
+  --pp-shadow-lg: 0 20px 48px color-mix(in srgb, var(--navy) 62%, transparent);
+  --pp-on-accent: var(--paper);
+}
+
+/* ---------- Counters (@number-flow/react) ---------- */
+.pp-counter {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-counter-value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Command Palette (cmdk, 0ms instant open/close) ---------- */
+.pp-cmdk-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-block-start: min(14vh, 110px);
+  padding-inline: 16px;
+  background: var(--pp-scrim);
+  animation: none !important;
+  transition: none !important;
+}
+
+.pp-cmdk-dialog {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  width: min(560px, 100%);
+  max-height: min(72vh, 560px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--pp-shadow-lg);
+  overflow: hidden;
+  animation: none !important;
+  transition: none !important;
+}
+
+.pp-cmdk-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-inline: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.pp-cmdk-input-row svg {
+  color: var(--muted);
+  flex: none;
+}
+
+.pp-cmdk-input {
+  width: 100%;
+  min-height: 48px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  outline: none;
+}
+
+.pp-cmdk-input-row:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.pp-cmdk-esc {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--canvas);
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-cmdk-list {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+}
+
+.pp-cmdk-empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.pp-cmdk-group [cmdk-group-heading] {
+  padding: 8px 10px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.pp-cmdk-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.pp-cmdk-item[data-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.pp-cmdk-item-copy {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pp-cmdk-item-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-cmdk-item-copy small {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-cmdk-item-meta {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-cmdk-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding-inline: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pp-cmdk-trigger kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--canvas);
+  font-family: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-cmdk-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--canvas);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* ---------- OTP / Pairing Code Input (input-otp) ---------- */
+.pp-otp-wrap {
+  display: grid;
+  gap: 8px;
+}
+
+.pp-otp-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pp-otp-container {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.pp-otp-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pp-otp-sep {
+  color: var(--muted);
+  font-weight: 600;
+  user-select: none;
+  padding-inline: 2px;
+}
+
+.pp-otp-container input {
+  font-size: 16px;
+}
+
+.pp-otp-slot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: clamp(28px, 8.2vw, 40px);
+  width: clamp(28px, 8.2vw, 40px);
+  height: 46px;
+  padding-inline: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: clamp(15px, 4.2vw, 18px);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  text-transform: uppercase;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.pp-otp-slot.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.pp-otp-caret {
+  width: 2px;
+  height: 22px;
+  border-radius: 1px;
+  background: var(--accent);
+  animation: pp-caret-blink 1s step-end infinite;
+}
+
+@keyframes pp-caret-blink {
+  0%,
+  50% {
+    opacity: 1;
+  }
+  50.01%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.pp-otp-help {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ---------- Dropzone (react-dropzone) ---------- */
+.pp-dropzone {
+  position: relative;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.pp-dropzone.is-drag-active {
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.pp-dropzone.is-drag-reject {
+  border-style: solid;
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, var(--paper));
+}
+
+.pp-dropzone-error {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--danger) 8%, var(--paper));
+  color: var(--danger);
+  font-size: 12px;
+}
+
+/* ---------- Sortable Media List (@dnd-kit/sortable) ---------- */
+.pp-sortable-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.pp-sortable-row {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+}
+
+.pp-sortable-row.is-dragging {
+  z-index: 10;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: var(--pp-shadow-sm);
+}
+
+.pp-drag-handle {
+  display: inline-grid;
+  place-items: center;
+  min-width: 34px;
+  min-height: 34px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  flex: none;
+  padding: 0;
+}
+
+.pp-drag-handle:active {
+  cursor: grabbing;
+}
+
+.pp-drag-handle:hover,
+.pp-drag-handle:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.pp-sortable-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pp-sortable-meta span {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.pp-sortable-meta small {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-sortable-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+/* ---------- Carousel (embla-carousel-react) ---------- */
+.pp-carousel {
+  display: grid;
+  gap: 8px;
+}
+
+.pp-carousel-viewport {
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--canvas);
+}
+
+.pp-carousel-track {
+  display: flex;
+  touch-action: pan-y pinch-zoom;
+}
+
+.pp-carousel-slide {
+  flex: 0 0 100%;
+  min-width: 0;
+  display: grid;
+  place-items: center;
+  padding: 4px;
+}
+
+.pp-carousel-slide img,
+.pp-carousel-slide video,
+.pp-carousel-slide audio {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  border-radius: 6px;
+  object-fit: contain;
+}
+
+.pp-carousel-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pp-carousel-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pp-carousel-btn {
+  display: inline-grid;
+  place-items: center;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.pp-carousel-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pp-carousel-dot {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.pp-carousel-dot::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--line-strong);
+  transition: width 140ms ease, background-color 140ms ease;
+}
+
+.pp-carousel-dot[aria-current="true"]::after {
+  width: 20px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.pp-carousel-counter {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Schedule Date Picker (react-day-picker) ---------- */
+.pp-date-picker {
+  display: grid;
+  gap: 10px;
+}
+
+.pp-date-picker-trigger-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-date-picker-panel {
+  margin: 0;
+  min-inline-size: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  padding: 12px;
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  max-width: min(340px, 100%);
+}
+
+.pp-rdp {
+  --rdp-accent-color: var(--accent);
+  --rdp-accent-background-color: var(--accent-soft);
+  margin: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.pp-rdp .rdp-months {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pp-rdp .rdp-month_caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 650;
+  padding-block: 4px 8px;
+}
+
+.pp-rdp .rdp-nav {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.pp-rdp .rdp-button_previous,
+.pp-rdp .rdp-button_next {
+  display: inline-grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.pp-rdp .rdp-month_grid {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.pp-rdp .rdp-weekday {
+  padding: 4px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.pp-rdp .rdp-day {
+  padding: 2px;
+  text-align: center;
+}
+
+.pp-rdp .rdp-day_button {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-rdp .rdp-day_button:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.pp-rdp .rdp-selected .rdp-day_button {
+  background: var(--accent);
+  color: var(--pp-on-accent);
+  font-weight: 650;
+}
+
+.pp-rdp .rdp-today:not(.rdp-selected) .rdp-day_button {
+  border: 1px solid var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.pp-rdp .rdp-disabled .rdp-day_button,
+.pp-rdp .rdp-outside .rdp-day_button {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.pp-date-time-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.pp-date-time-row input[type="time"] {
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Floating Hint (@floating-ui/react) ---------- */
+.pp-floating-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.pp-floating-trigger.is-error {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+  color: var(--danger);
+}
+
+.pp-floating-trigger.is-warn {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--line));
+  color: var(--amber);
+}
+
+.pp-floating-popover {
+  z-index: 70;
+  width: min(320px, calc(100vw - 20px));
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--pp-shadow-md);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.pp-floating-popover strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.pp-floating-popover ul {
+  margin: 0;
+  padding-inline-start: 16px;
+  display: grid;
+  gap: 4px;
+}
+
+.pp-floating-popover-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+/* ---------- Data Table (@tanstack/react-table) ---------- */
+.pp-dt-wrap {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.pp-dt-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-dt-search {
+  flex: 1 1 200px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.pp-dt-filters {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+
+.pp-dt-filters button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.pp-dt-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+
+.pp-dt-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-dt-table th {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--canvas);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.pp-dt-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+.pp-dt-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.pp-dt-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.pp-dt-state {
+  padding: 28px 18px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+}
+
+.pp-dt-state p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* ---------- Toast (sonner) ---------- */
+[data-sonner-toaster] {
+  font-family: var(--font) !important;
+}
+
+[data-sonner-toast] {
+  border: 1px solid var(--line-strong) !important;
+  background: var(--paper) !important;
+  color: var(--ink) !important;
+  border-radius: var(--radius) !important;
+}
+
+[data-sonner-toast] [data-button] {
+  background: var(--accent) !important;
+  color: var(--pp-on-accent) !important;
+  border-radius: 6px !important;
+  min-height: 44px !important;
+  height: auto !important;
+  padding-inline: 12px !important;
+}
+
+[data-sonner-toast] [data-close-button] {
+  min-width: 44px !important;
+  min-height: 44px !important;
+}
+
+/* ---------- Accessibility: focus rings, reduced motion, mobile ---------- */
+.pp-cmdk-dialog :focus-visible,
+.pp-floating-popover :focus-visible,
+.pp-date-picker-panel :focus-visible,
+.pp-dt-wrap :focus-visible,
+.pp-carousel :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-otp-caret {
+    animation: none;
+    opacity: 1;
+  }
+  .pp-dropzone,
+  .pp-otp-slot,
+  .pp-carousel-track {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+@media (pointer: coarse) {
+  .pp-cmdk-trigger,
+  .pp-cmdk-esc,
+  .pp-cmdk-item,
+  .pp-drag-handle,
+  .pp-sortable-actions button,
+  .pp-carousel-btn,
+  .pp-carousel-dot,
+  .pp-floating-trigger,
+  .pp-floating-popover-actions button,
+  .pp-dt-filters button,
+  .pp-dt-sort-btn,
+  .pp-dt-state button,
+  .pp-dt-table button,
+  .pp-dt-table a,
+  .pp-date-picker-trigger-row button,
+  .pp-rdp .rdp-button_previous,
+  .pp-rdp .rdp-button_next,
+  [data-sonner-toast] [data-button],
+  [data-sonner-toast] [data-close-button] {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+@media (max-width: 480px) {
+  .pp-cmdk-input,
+  .pp-dt-search,
+  .pp-otp-container input,
+  .pp-date-time-row input[type="time"] {
+    font-size: 16px !important;
+  }
+  .pp-otp-container,
+  .pp-otp-group {
+    gap: 4px;
+  }
+  .pp-date-picker-panel {
+    padding: 8px;
+  }
+  .pp-rdp .rdp-day_button {
+    width: 100%;
+    min-width: 32px;
+    min-height: 44px;
+  }
+  .pp-cmdk-trigger,
+  .pp-cmdk-esc,
+  .pp-cmdk-item,
+  .pp-drag-handle,
+  .pp-sortable-actions button,
+  .pp-carousel-btn,
+  .pp-carousel-dot,
+  .pp-floating-trigger,
+  .pp-floating-popover-actions button,
+  .pp-dt-filters button,
+  .pp-dt-sort-btn,
+  .pp-dt-state button,
+  .pp-dt-table button,
+  .pp-dt-table a,
+  .pp-date-picker-trigger-row button,
+  .pp-rdp .rdp-button_previous,
+  .pp-rdp .rdp-button_next,
+  [data-sonner-toast] [data-button],
+  [data-sonner-toast] [data-close-button] {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

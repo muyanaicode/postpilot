@@ -288,7 +288,8 @@ function outcomeMessage(reason?: string): string | undefined {
   if (reason === "login_required") return "wsAutoPublishLoginRequiredNote";
   if (reason === "captcha_required" || reason === "qr_required" || reason === "sms_required")
     return "wsPublicationCaptchaRequired";
-  if (reason === "upload_timeout" || reason === "upload_failed") return "wsPublicationMediaFailed";
+  if (reason === "upload_timeout" || reason === "upload_failed" || reason === "media_required_missing")
+    return "wsPublicationMediaFailed";
   if (reason === "daily_quota_reached" || reason === "schedule_quota_reached") return "wsAutoPublishUnconfirmed";
   if (reason === "no_native_schedule_saved_draft") return "wsScheduleNeedsConfirmation";
   return undefined;

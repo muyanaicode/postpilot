@@ -8,9 +8,12 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buildSyntheticMp4 } from "./lib/synthetic-media.mjs";
 
 const tempHome = mkdtempSync(join(tmpdir(), "postpilot-multi-account-"));
 process.env.POSTPILOT_HOME = tempHome;
+const sampleVideo = join(tempHome, "multi_account_clip.mp4");
+writeFileSync(sampleVideo, buildSyntheticMp4({ durationSec: 12.5, width: 1080, height: 1920 }));
 
 const { ConnectedAccountsRegistry } = await import("../agent/dist/bridge/accounts-registry.js");
 const { AutonomousDripScheduler } = await import("../agent/dist/bridge/scheduler.js");
@@ -122,8 +125,8 @@ try {
       ],
     },
     items: [
-      { title: "Clip 1", scheduledPublishTime: "2026-12-20T04:00:00.000Z" },
-      { title: "Clip 2", scheduledPublishTime: "2026-12-20T06:00:00.000Z" },
+      { title: "Clip 1", scheduledPublishTime: "2026-12-20T04:00:00.000Z", videoPath: sampleVideo },
+      { title: "Clip 2", scheduledPublishTime: "2026-12-20T06:00:00.000Z", videoPath: sampleVideo },
     ],
   });
   assert.equal(enq.jobs.length, 4, "2 clips x 2 accounts must enqueue 4 independent jobs");

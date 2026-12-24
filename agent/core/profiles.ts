@@ -6,6 +6,7 @@ export interface PlatformProfile {
   titleNoPunctuation?: boolean;
   bodyMax?: number;
   tagMax: number;
+  imageMin?: number;
   imageMax?: number;
   tdk?: boolean;
   tone: string;
@@ -36,6 +37,7 @@ export const PROFILES: Record<string, PlatformProfile> = {
     titleMax: 20,
     bodyMax: 1000,
     tagMax: 10,
+    imageMin: 1,
     imageMax: 18,
     tone: "小红书种草笔记，emoji 分段，干货清单感",
     lang: "zh",
@@ -44,8 +46,18 @@ export const PROFILES: Record<string, PlatformProfile> = {
     titleMax: 20,
     bodyMax: 1000,
     tagMax: 5,
+    imageMin: 1,
     imageMax: 35,
     tone: "抖音图文，节奏快、情绪强",
+    lang: "zh",
+  },
+  DYNAMIC_KUAISHOU: {
+    titleMax: 20,
+    bodyMax: 1000,
+    tagMax: 4,
+    imageMin: 1,
+    imageMax: 31,
+    tone: "快手图文，痛点前置，简洁真实",
     lang: "zh",
   },
   DYNAMIC_ZHIHU: { bodyMax: 2000, tagMax: 3, tone: "知乎想法，观点鲜明有论据", lang: "zh" },

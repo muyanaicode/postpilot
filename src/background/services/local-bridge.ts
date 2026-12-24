@@ -158,6 +158,23 @@ const DRAFT_STATUSES: DraftStatus[] = [
   "archived",
 ];
 const CONTENT_TYPES: Draft["contentType"][] = ["dynamic", "article", "video", "podcast"];
+const CONTENT_TYPE_PLATFORM_PREFIX: Record<Draft["contentType"], string> = {
+  dynamic: "DYNAMIC_",
+  article: "ARTICLE_",
+  video: "VIDEO_",
+  podcast: "PODCAST_",
+};
+
+function assertDraftChannelsMatchContentType(contentType: Draft["contentType"], platforms: string[]): void {
+  const expectedPrefix = CONTENT_TYPE_PLATFORM_PREFIX[contentType];
+  if (!expectedPrefix) return;
+  const mismatched = platforms.filter((name) => !name.startsWith(expectedPrefix));
+  if (mismatched.length > 0) {
+    throw new Error(
+      `INVALID_DRAFT_CHANNEL_MISMATCH: contentType "${contentType}" expects ${expectedPrefix}* platforms, got ${mismatched.join(", ")}`,
+    );
+  }
+}
 
 function summarizeDraft(draft: Draft) {
   return {
@@ -206,6 +223,8 @@ function draftFromInput(value: unknown, existing?: Draft): Draft {
     typeof source.contentType === "string" && CONTENT_TYPES.includes(source.contentType as Draft["contentType"])
       ? (source.contentType as Draft["contentType"])
       : (existing?.contentType ?? "dynamic");
+  const platforms = Array.isArray(source.platforms) ? source.platforms : (existing?.platforms ?? []);
+  assertDraftChannelsMatchContentType(contentType, platforms);
   const status =
     typeof source.status === "string" && DRAFT_STATUSES.includes(source.status as DraftStatus)
       ? (source.status as DraftStatus)
@@ -218,7 +237,7 @@ function draftFromInput(value: unknown, existing?: Draft): Draft {
     content: typeof source.content === "string" ? source.content : (existing?.content ?? ""),
     tags: Array.isArray(source.tags) ? source.tags : existing?.tags,
     contentType,
-    platforms: Array.isArray(source.platforms) ? source.platforms : (existing?.platforms ?? []),
+    platforms,
     variants:
       source.variants && typeof source.variants === "object"
         ? (source.variants as Draft["variants"])
@@ -1019,6 +1038,7 @@ async function execute(command: BridgeCommand): Promise<unknown> {
       if (!draft) throw new Error("DRAFT_NOT_FOUND");
       const target = (await getVersions(id)).find((entry) => entry.version === version);
       if (!target?.snapshot) throw new Error("VERSION_NOT_FOUND");
+      assertDraftChannelsMatchContentType(target.snapshot.contentType, target.snapshot.platforms ?? []);
       const restored = await commitDraft({ ...target.snapshot, id, version: draft.version }, draft.version);
       return summarizeDraft(restored);
     }

@@ -454,16 +454,18 @@ export async function VideoYoutube(data: SyncData) {
     (doneButton.querySelector<HTMLElement>("button") || doneButton).click();
     let confirmed = false;
     let videoUrl: string | undefined;
-    for (let i = 0; i < 45; i += 1) {
+    for (let i = 0; i < 60; i += 1) {
       await sleep(1000);
       const confirmLabelRe =
-        /^(?:Publish anyway|Publish|Schedule|仍然发布|仍要发布|继续发布|预定发布|定时发布|预定时间|安排发布|发布|确定|确认)$/i;
+        /^(?:Publish anyway|Publish|Schedule|Got it|仍然发布|仍要发布|继续发布|预定发布|定时发布|预定时间|安排发布|发布|确定|确认|知道了)$/i;
       const secondaryConfirm = Array.from(
         document.querySelectorAll<HTMLElement>(
-          "ytcp-prechecks-warning-dialog #confirm-button, ytcp-confirmation-dialog #confirm-button, ytcp-dialog[opened] #confirm-button, tp-yt-paper-dialog[opened] ytcp-button#confirm-button, tp-yt-paper-dialog[opened] button",
+          "ytcp-prechecks-warning-dialog #confirm-button, ytcp-confirmation-dialog #confirm-button, ytcp-dialog[opened] #confirm-button, ytcp-dialog[opened] #primary-action-button, tp-yt-paper-dialog[opened] ytcp-button#confirm-button, tp-yt-paper-dialog[opened] button",
         ),
       ).find((el) => {
-        if (el.closest("#done-button, #close-button")) return false;
+        if (el.closest("#done-button, #close-button, ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog")) {
+          return false;
+        }
         if (el.offsetParent === null) return false;
         if (
           (el as HTMLButtonElement).disabled ||
@@ -475,7 +477,7 @@ export async function VideoYoutube(data: SyncData) {
         if (
           (el.closest("ytcp-prechecks-warning-dialog, ytcp-confirmation-dialog") ||
             !el.closest("ytcp-uploads-dialog")) &&
-          (el.id === "confirm-button" || Boolean(el.closest("#confirm-button")))
+          (el.id === "confirm-button" || el.id === "primary-action-button" || Boolean(el.closest("#confirm-button")))
         ) {
           return true;
         }
@@ -489,27 +491,45 @@ export async function VideoYoutube(data: SyncData) {
         await sleep(1200);
         continue;
       }
-      const linkEl = document.querySelector<HTMLAnchorElement>(
-        'a[href*="youtu.be/"], a[href*="youtube.com/watch"], a[href*="youtube.com/shorts"]',
+      const shareLinkEl = document.querySelector<HTMLAnchorElement>(
+        'ytcp-video-share-dialog a[href*="youtu.be/"], ytcp-video-share-dialog a[href*="youtube.com/watch"], ytcp-video-share-dialog a[href*="youtube.com/shorts"], ytcp-uploads-still-processing-dialog a[href*="youtu.be/"], ytcp-uploads-still-processing-dialog a[href*="youtube.com/watch"], a[href*="youtu.be/"], a[href*="youtube.com/watch"], a[href*="youtube.com/shorts"]',
       );
-      if (linkEl?.href) videoUrl = linkEl.href;
+      if (shareLinkEl?.href) videoUrl = shareLinkEl.href;
       const dialogText = Array.from(
         document.querySelectorAll(
-          "ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog, tp-yt-paper-dialog[opened]",
+          "ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog, ytcp-dialog[opened], tp-yt-paper-dialog[opened], [role='dialog']",
         ),
       )
+        .filter(
+          (el) =>
+            !el.closest("ytcp-uploads-dialog") ||
+            el.matches("ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog"),
+        )
         .map((el) => el.textContent || "")
         .join(" ");
-      const uploadDialogClosed = !document.querySelector("ytcp-uploads-dialog #done-button");
-      const hasErrorBanner = Boolean(
-        document.querySelector("ytcp-uploads-dialog .error-short, ytcp-uploads-dialog [error]"),
-      );
+      const uploadDialog = document.querySelector<HTMLElement>("ytcp-uploads-dialog");
+      const doneBtnEl = document.querySelector<HTMLElement>("ytcp-uploads-dialog #done-button");
+      const uploadDialogClosed =
+        !uploadDialog ||
+        uploadDialog.hidden ||
+        uploadDialog.offsetParent === null ||
+        !doneBtnEl ||
+        doneBtnEl.offsetParent === null;
+      const hasErrorBanner = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          "ytcp-uploads-dialog .error-short, ytcp-uploads-dialog [error], tp-yt-paper-toast[opened], ytcp-toast",
+        ),
+      ).some((el) => {
+        if (el.offsetParent === null) return false;
+        const t = (el.textContent || "").trim();
+        return /error|failed|unable|could not|invalid|失败|错误|无效|无法/i.test(t);
+      });
       if (
         (dialogText &&
-          /Video published|Video scheduled|视频已发布|已定时发布|预定发布|视频正在处理|视频上传完毕|即将开始处理|Scheduled for|将在以下时间发布|Processing will begin shortly|still processing/i.test(
+          /Video published|Video scheduled|Video processing|Checks complete|Share a link|视频已发布|已定时发布|视频已预定|预定发布|已安排在|已完成上传|视频正在处理|视频上传完毕|即将开始处理|分享链接|Scheduled for|将在以下时间发布|将在.*公开|Processing will begin shortly|still processing/i.test(
             dialogText,
           )) ||
-        (uploadDialogClosed && (Boolean(videoUrl) || (i >= 3 && !hasErrorBanner)))
+        (uploadDialogClosed && i >= 3 && !hasErrorBanner)
       ) {
         confirmed = true;
         break;

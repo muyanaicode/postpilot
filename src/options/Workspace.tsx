@@ -2,8 +2,6 @@ import logo from "data-base64:../../assets/brand/mark.svg";
 import { Storage } from "@plasmohq/storage";
 import { useStorage } from "@plasmohq/storage/hook";
 import {
-  ArrowDown,
-  ArrowUp,
   Bot,
   Copy,
   Files,
@@ -22,12 +20,26 @@ import {
   Sparkles,
   SquareArrowOutUpRight,
   Sun,
+  Trash2,
   X,
 } from "lucide-react";
 import { type ClipboardEvent as ReactClipboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import AiImageDialog, { type ImageTarget } from "~components/AiImageDialog";
 import TabsManager from "~components/Sidepanel/Tabs/TabsManager";
 import ExtraInfoConfig from "~components/Sync/ExtraInfoConfig";
+import {
+  AnimatedCounter,
+  AppToaster,
+  type CommandAction,
+  CommandPalette,
+  FloatingHint,
+  MediaCarousel,
+  MediaDropzone,
+  ScheduleDatePicker,
+  SortableMediaList,
+  notifyUndo,
+  toast,
+} from "~components/ui";
 import { deleteDraftData, getDraft, getVersions, listDrafts, readMedia, storeMedia } from "~drafts/storage";
 import type { Draft, DraftVersion } from "~drafts/types";
 import { ACTIVE_KEY, JOURNAL_PREFIX, emptyDraft, isFreshStart, useDraft } from "~drafts/useDraft";
@@ -114,8 +126,7 @@ const initialNav = (): Nav => {
   const params = new URLSearchParams(location.hash.slice(1));
   const nav = params.get("view");
   if (nav && nav in NAV) return nav as Nav;
-  if (params.get("draft")) return "workbench";
-  return "agents";
+  return "workbench";
 };
 const sourceFor = (draft: Draft, platform: string): Variant => ({
   title: draft.title,
@@ -161,6 +172,9 @@ export default function Workspace() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const [error, setError] = useState<unknown>(null);
+  const [blockedIssues, setBlockedIssues] = useState<
+    Array<{ key: string; name: string; reasons: string[]; missingMedia: boolean }>
+  >([]);
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
   const [checked, setChecked] = useState(false);
   const [tagsInput, setTagsInput] = useState("");
@@ -169,10 +183,11 @@ export default function Workspace() {
   const dialog = useRef<HTMLDialogElement>(null);
   const historyDialog = useRef<HTMLDialogElement>(null);
   const publishDialog = useRef<HTMLDialogElement>(null);
-  const fileInput = useRef<HTMLInputElement>(null);
   const footerRef = useRef<HTMLElement>(null);
   const [quickActions, setQuickActions] = useState(false);
   const [imageOpen, setImageOpen] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [commandDrafts, setCommandDrafts] = useState<Draft[]>([]);
   const titleInput = useRef<HTMLTextAreaElement>(null);
   const modeApplied = useRef(false);
   const storage = useMemo(() => new Storage({ area: "local" }), []);
@@ -308,6 +323,18 @@ export default function Workspace() {
   useEffect(() => {
     getPlatformInfos().then(setPlatforms).catch(report);
   }, [accountCache, connectedSnapshot, extraConfigCache]);
+  useEffect(() => {
+    if (!commandOpen) return;
+    let active = true;
+    void listDrafts()
+      .then((items) => {
+        if (active) setCommandDrafts(items.slice(0, 12));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [commandOpen]);
   useEffect(() => {
     if (nav !== "drafts") return;
     let active = true;
@@ -494,12 +521,6 @@ export default function Workspace() {
     if (entry.items.length || !entry.known) return "warn" as const;
     return "ok" as const;
   };
-  const checkText = (entry?: CheckEntry) => {
-    if (!entry) return "";
-    const messages = entry.items.map((issue) => t(issue.key, ...(issue.subs ?? [])));
-    if (!entry.known) messages.push(t("wsLimitsUnknown"));
-    return messages.length ? messages.join(" · ") : t("wsNoKnownErrors");
-  };
   const checkBadge = (entry?: CheckEntry) => {
     if (!entry) return "";
     if (entry.items.length) return t("wsCheckPending", entry.items.length);
@@ -671,8 +692,47 @@ export default function Workspace() {
     setCatalogOpen(true);
   };
   function selectPlatform(key: string) {
-    editor.update({ platforms: selected.includes(key) ? selected.filter((item) => item !== key) : [...selected, key] });
+    const removing = selected.includes(key);
+    const prevPlatforms = selected;
+    const prevIndex = prevPlatforms.indexOf(key);
+    const nextPlatforms = removing ? prevPlatforms.filter((item) => item !== key) : [...prevPlatforms, key];
+    editor.update({ platforms: nextPlatforms });
     setChecked(false);
+    if (removing && prevIndex >= 0) {
+      const name = byId.get(key)?.platformName ?? key;
+      const isZhNow = locale.toLowerCase().startsWith("zh");
+      notifyUndo(isZhNow ? `已移除渠道「${name}」` : `Removed channel "${name}"`, isZhNow ? "撤销" : "Undo", () => {
+        const latest = editor.current.current;
+        if (!latest || latest.platforms.includes(key)) return;
+        const restored = [...latest.platforms];
+        restored.splice(Math.min(prevIndex, restored.length), 0, key);
+        editor.update({ platforms: restored });
+        setChecked(false);
+      });
+    }
+  }
+  function removeMediaWithUndo(url: string) {
+    const current = editor.current.current;
+    if (!current) return;
+    const list = current.media ?? [];
+    const index = list.findIndex((item) => item.url === url);
+    if (index < 0) return;
+    const removed = list[index];
+    editor.update({ media: list.filter((item) => item.url !== url) });
+    const isZhNow = locale.toLowerCase().startsWith("zh");
+    notifyUndo(
+      isZhNow ? `已移除素材「${removed.name}」` : `Removed "${removed.name}"`,
+      isZhNow ? "撤销" : "Undo",
+      () => {
+        const latest = editor.current.current;
+        if (!latest || latest.id !== current.id) return;
+        const currentMedia = latest.media ?? [];
+        if (currentMedia.some((item) => item.url === removed.url)) return;
+        const restored = [...currentMedia];
+        restored.splice(Math.min(index, restored.length), 0, removed);
+        editor.update({ media: restored });
+      },
+    );
   }
   function patchVariant(patch: Partial<Variant>) {
     if (draft && targetId)
@@ -682,6 +742,7 @@ export default function Workspace() {
   function resetField(field?: keyof Variant) {
     if (!draft || !targetId) return;
     if (!field && !window.confirm(t("wsResetConfirm"))) return;
+    const previousVariant = draft.variants[targetId] ? { ...draft.variants[targetId] } : undefined;
     const variants = { ...draft.variants };
     if (field) {
       const value = { ...variants[targetId] };
@@ -691,6 +752,20 @@ export default function Workspace() {
     } else delete variants[targetId];
     editor.update({ variants });
     setChecked(false);
+    if (field && previousVariant && previousVariant[field] !== undefined) {
+      const isZhNow = locale.toLowerCase().startsWith("zh");
+      notifyUndo(isZhNow ? "已恢复跟随统一内容" : "Reset field to unified content", isZhNow ? "撤销" : "Undo", () => {
+        const latest = editor.current.current;
+        if (!latest || latest.id !== draft.id) return;
+        editor.update({
+          variants: {
+            ...latest.variants,
+            [targetId]: { ...latest.variants[targetId], [field]: previousVariant[field] },
+          },
+        });
+        setChecked(false);
+      });
+    }
   }
   async function adapt(useAI: boolean) {
     if (!draft || !selected.length) return;
@@ -937,6 +1012,7 @@ export default function Workspace() {
   async function preparePublish() {
     if (!draft) return;
     setError(null);
+    setBlockedIssues([]);
     setNotice(null);
     setChecked(true);
     setBusy(true);
@@ -945,21 +1021,35 @@ export default function Workspace() {
       const snapshot = editor.current.current;
       if (!snapshot || snapshot.id !== draft.id) throw uiError("wsDraftChanged");
       if (!snapshot.platforms.length) throw uiError("wsChooseFirst");
-      if (
-        snapshot.platforms.some((key) =>
-          lint(
-            sourceFor(snapshot, key),
-            getProfile(key),
-            (snapshot.media ?? []).filter((file) => file.type?.startsWith("image/")).length,
-            {
-              kind: snapshot.contentType,
-              videoCount: (snapshot.media ?? []).filter((file) => file.type?.startsWith("video/")).length,
-              audioCount: (snapshot.media ?? []).filter((file) => file.type?.startsWith("audio/")).length,
-            },
-          ).some((issue) => issue.level === "error"),
-        )
-      )
-        throw uiError("wsBlocked");
+      const mediaCounts = {
+        kind: snapshot.contentType,
+        videoCount: (snapshot.media ?? []).filter((file) => file.type?.startsWith("video/")).length,
+        audioCount: (snapshot.media ?? []).filter((file) => file.type?.startsWith("audio/")).length,
+      };
+      const imgCount = (snapshot.media ?? []).filter((file) => file.type?.startsWith("image/")).length;
+      const failing = snapshot.platforms
+        .map((key) => {
+          const errs = lint(sourceFor(snapshot, key), getProfile(key), imgCount, mediaCounts).filter(
+            (issue) => issue.level === "error",
+          );
+          if (errs.length === 0) return null;
+          return {
+            key,
+            name: byId.get(key)?.platformName ?? key,
+            reasons: errs.map((issue) => t(issue.key, ...(issue.subs ?? []))),
+            missingMedia: errs.some((issue) =>
+              ["ppLintImagesMin", "wsVideoRequired", "wsAudioRequired", "ppLintEmpty"].includes(issue.key),
+            ),
+          };
+        })
+        .filter(
+          (item): item is { key: string; name: string; reasons: string[]; missingMedia: boolean } => item !== null,
+        );
+      if (failing.length > 0) {
+        setBlockedIssues(failing);
+        const summary = failing.map((item) => `${item.name}（${item.reasons.join("；")}）`).join("、");
+        throw uiError("wsBlocked", summary);
+      }
       if (snapshot.scheduledPublishTime) {
         if (!Number.isFinite(snapshot.scheduledPublishTime) || snapshot.scheduledPublishTime <= Date.now())
           throw uiError("ppScheduleFuture");
@@ -1227,6 +1317,32 @@ export default function Workspace() {
     } catch (cause) {
       report(cause);
       setBusy(false);
+    }
+  }
+  async function deleteDraftFromList(item: Draft) {
+    try {
+      await deleteDraftData(item);
+      for (const key of Object.keys(localStorage)) {
+        if (!key.startsWith(JOURNAL_PREFIX)) continue;
+        try {
+          const value = JSON.parse(localStorage.getItem(key) ?? "null") as { id?: string } | null;
+          if (value?.id === item.id) localStorage.removeItem(key);
+        } catch {
+          // Ignore malformed recovery journals.
+        }
+      }
+      setDrafts((prev) => prev.filter((entry) => entry.id !== item.id));
+      if (draft?.id === item.id) {
+        const remaining = drafts.filter((entry) => entry.id !== item.id);
+        const nextDraft = remaining[0] ?? emptyDraft(item.contentType);
+        await editor.open(nextDraft);
+        setView("master");
+        setChecked(false);
+        setBlockedIssues([]);
+      }
+      toast.success(t("wsDraftDeleted", item.title || t("wsUntitled")));
+    } catch (cause) {
+      report(cause);
     }
   }
   async function newBlankDraft() {
@@ -1501,14 +1617,154 @@ export default function Workspace() {
     );
   }
   const navItems = [
-    ["agents", Bot],
     ["workbench", PenLine],
+    ["agents", Bot],
     ["channels", Grid2X2],
     ["drafts", Files],
     ["images", Images],
     ["progress", History],
     ["settings", Settings],
   ] as const;
+  const isZhLocale = locale.toLowerCase().startsWith("zh");
+  const lintFixTips = (entry: CheckEntry): string[] => {
+    const tips = entry.items.map((issue) => {
+      const base = t(issue.key, ...(issue.subs ?? []));
+      const fixMap: Record<string, string> = {
+        ppLintTitle: isZhLocale ? "删减标题字数后再检查。" : "Shorten the title and re-check.",
+        ppLintTitleMin: isZhLocale ? "补充完整标题，至少满足最小字数。" : "Lengthen the title to meet the minimum.",
+        ppLintTitleNoPunct: isZhLocale
+          ? "去掉标题中的标点或符号，仅保留文字、数字与空格。"
+          : "Remove punctuation and symbols from the title.",
+        ppLintBody: isZhLocale ? "精简正文或减少话题标签，留出足够字数空间。" : "Trim body text or reduce topic tags.",
+        ppLintTags: isZhLocale ? "减少话题标签数量后再试。" : "Remove extra topic tags.",
+        ppLintImages: isZhLocale ? "移除超出上限的图片附件。" : "Remove extra image attachments.",
+        ppLintImagesMin: isZhLocale
+          ? "该平台至少需要 1 张图片，请先添加图片素材后再发布。"
+          : "This platform requires at least 1 image. Add an image first.",
+        ppLintEmpty: isZhLocale
+          ? "请先填写标题、正文或添加对应媒体素材。"
+          : "Add a title, body, or supported media first.",
+        wsUnsupportedMediaType: isZhLocale
+          ? "当前内容形式不支持该媒体格式，请移除不匹配的文件。"
+          : "Remove media files that do not match this content format.",
+        ppLintLink: isZhLocale
+          ? "建议把链接放到「自动首评 CTA」，正文只保留观点。"
+          : "Move external links to the optional first comment.",
+        ppLintRisky: isZhLocale
+          ? "建议替换为客观克制的表达，降低被平台折叠的概率。"
+          : "Replace absolute or promotional wording with neutral phrasing.",
+      };
+      const fix = fixMap[issue.key];
+      return fix ? `${base} — ${fix}` : base;
+    });
+    if (!entry.known) {
+      tips.push(t("wsLimitsUnknown"));
+    }
+    return tips.length ? tips : [t("wsNoKnownErrors")];
+  };
+  const commandActions = useMemo<CommandAction[]>(() => {
+    const navGroup = isZhLocale ? "页面跳转" : "Navigation";
+    const actionGroup = isZhLocale ? "常用操作" : "Quick Actions";
+    const channelGroup = isZhLocale ? "当前已选渠道" : "Selected Channels";
+    const draftGroup = isZhLocale ? "最近草稿" : "Recent Drafts";
+    const items: CommandAction[] = [
+      ...navItems.map(([id]) => ({
+        id: `nav:${id}`,
+        group: navGroup,
+        label: t(NAV[id]),
+        meta: nav === id ? (isZhLocale ? "当前" : "Current") : undefined,
+        keywords: [id, t(NAV[id])],
+        onSelect: () => void navigate(id),
+      })),
+      {
+        id: "action:new-draft",
+        group: actionGroup,
+        label: t("wsNewBlank"),
+        subtitle: isZhLocale ? "新建空白草稿并回到创作台" : "Start a blank draft in the editor",
+        onSelect: () => {
+          void newBlankDraft().then(() => setNav("workbench"));
+        },
+      },
+      {
+        id: "action:choose-channels",
+        group: actionGroup,
+        label: t("wsChooseChannels"),
+        subtitle: isZhLocale ? "打开渠道矩阵弹窗添加发布平台" : "Open channel picker dialog",
+        onSelect: () => {
+          void navigate("workbench").then(() => openCatalog());
+        },
+      },
+      {
+        id: "action:check-draft",
+        group: actionGroup,
+        label: t("wsCheck"),
+        subtitle: isZhLocale ? "检查当前各渠道字数、素材与合规提示" : "Check channel limits and hints",
+        onSelect: () => {
+          setNav("workbench");
+          setChecked(true);
+          toast.info(isZhLocale ? "已更新本机内容检查结果" : "Local content checks updated");
+        },
+      },
+      {
+        id: "action:ai-image",
+        group: actionGroup,
+        label: t("wsImageOpen"),
+        subtitle: isZhLocale ? "打开配图与封面生成工具" : "Open cover and image dialog",
+        onSelect: () => setImageOpen(true),
+      },
+      {
+        id: "action:theme",
+        group: actionGroup,
+        label: t("wsThemeSwitch", themeName),
+        subtitle: isZhLocale ? "循环切换浅色、深色或跟随系统" : "Cycle light, dark, or system theme",
+        onSelect: () => cycleTheme(),
+      },
+      ...selected.map((id) => {
+        const name = byId.get(id)?.platformName ?? id;
+        return {
+          id: `channel:${id}`,
+          group: channelGroup,
+          label: name,
+          subtitle: isZhLocale ? "切换到该渠道独立编辑" : "Edit this channel's version",
+          onSelect: () => {
+            setNav("workbench");
+            setTarget(id);
+            setView("version");
+          },
+        };
+      }),
+      ...commandDrafts.map((item) => ({
+        id: `draft:${item.id}`,
+        group: draftGroup,
+        label: item.title || t("wsUntitled"),
+        subtitle: t(MODES[item.contentType]),
+        meta: `v${item.version}`,
+        onSelect: () => {
+          void editor
+            .open(item)
+            .then(() => {
+              setView("master");
+              setNav("workbench");
+              setChecked(false);
+            })
+            .catch(report);
+        },
+      })),
+    ];
+    return items;
+  }, [byId, commandDrafts, isZhLocale, nav, selected, themeName]);
+  const mediaCarouselItems = useMemo(
+    () =>
+      media
+        .filter(() => draft?.contentType !== "article")
+        .map((file) => ({
+          id: file.url,
+          src: mediaUrls[file.url] ?? file.url,
+          name: file.name,
+          type: file.type,
+        })),
+    [draft?.contentType, media, mediaUrls],
+  );
   const fieldKey = (field: string) => (field === "title" ? "ppTitle" : field === "content" ? "ppBody" : "wsTags");
   function inheritance(field: keyof Variant) {
     return (
@@ -1530,1347 +1786,1505 @@ export default function Workspace() {
   }
 
   return (
-    <div className="pp-workbench" data-workspace="postpilot">
-      <aside className="pp-rail">
-        <div className="pp-brand">
-          <img src={logo} width={30} height={30} alt="" />
-          PostPilot
-        </div>
-        <nav aria-label={t("wsNavigation")}>
-          {navItems.map(([id, Icon]) => (
-            <button
-              type="button"
-              data-nav={id}
-              key={id}
-              aria-current={nav === id ? "page" : undefined}
-              aria-label={t(NAV[id])}
-              onClick={() => void navigate(id)}>
-              <Icon size={18} />
-              <span>{t(NAV[id])}</span>
-            </button>
-          ))}
-        </nav>
-        <button
-          type="button"
-          className="pp-rail-agent-status"
-          data-action="rail-agent-status"
-          onClick={() => void navigate("agents")}>
-          <span className={`pp-dot ${bridgeOnline ? "pp-dot-ok" : "pp-dot-warn"}`} />
-          <span>
-            {bridgeOnline
-              ? locale.toLowerCase().startsWith("zh")
-                ? "智能体协同就绪"
-                : "Agent Runtime Ready"
-              : locale.toLowerCase().startsWith("zh")
-                ? "连接智能体"
-                : "Connect Agent"}
-          </span>
-        </button>
-        <p className="pp-rail-note">{t("wsRailNote")}</p>
-      </aside>
-      <main className="pp-workspace">
-        <header className="pp-topbar">
-          <div className="pp-crumb">
-            {nav === "workbench" || nav === "images" ? (
-              <>
-                <span>{t(NAV[nav])} /</span>
-                <strong>{draft?.title || t("wsUntitled")}</strong>
-              </>
-            ) : (
-              <strong>{t(NAV[nav])}</strong>
-            )}
+    <>
+      <AppToaster theme={theme} />
+      <CommandPalette
+        open={commandOpen}
+        onOpenChange={setCommandOpen}
+        onToggle={() => setCommandOpen((prev) => !prev)}
+        actions={commandActions}
+        title={isZhLocale ? "快速跳转" : "Quick jump"}
+        placeholder={isZhLocale ? "搜索草稿、渠道或常用操作…" : "Search drafts, channels, or actions…"}
+        emptyLabel={isZhLocale ? "没有找到匹配项" : "No matching commands"}
+        hintLabel={isZhLocale ? "输入关键词直达页面、草稿或渠道" : "Type to jump to any draft, channel, or view"}
+        closeLabel={t("wsClose")}
+      />
+      <div className="pp-workbench" data-workspace="postpilot">
+        <aside className="pp-rail">
+          <div className="pp-brand">
+            <img src={logo} width={30} height={30} alt="" />
+            PostPilot
           </div>
-          <div className="pp-topbar-tools">
-            <a
-              className="pp-primary pp-gtm-link"
-              data-action="gtm-landing"
-              href={gtmSuiteHref}
-              title={
-                activeConsoleBrand === "pulseagent"
-                  ? "Open PulseAgent MarTech Console (console.pulseagent.io)"
-                  : "打开 PaibaoWork 智能体营销工作台 (console.paibaowork.com)"
-              }
-              target="_blank"
-              rel="noopener noreferrer">
-              {GTM_SUITE_CTA_LABEL}
-            </a>
-            <label className="pp-language">
-              <span>{t("wsLanguage")}</span>
-              <select
-                data-field="language"
-                aria-label={t("wsLanguage")}
-                value={language}
-                onChange={(event) => {
-                  const next = event.target.value as Lang;
-                  void editor
-                    .flush()
-                    .then(() => setLang(next))
-                    .catch(report);
-                }}>
-                <option value="zh_CN">中文</option>
-                <option value="en">English</option>
-                <option value="auto">{t("ppLangAuto")}</option>
-              </select>
-            </label>
-            <output
-              className={`pp-save-state pp-save-${editor.state}`}
-              hidden={nav !== "workbench" && nav !== "images"}>
-              {busy
-                ? t("wsProcessing")
-                : t(
-                    {
-                      loading: "wsLoading",
-                      ready: "wsReady",
-                      saving: "wsSaving",
-                      saved: "wsSaved",
-                      error: "wsSaveError",
-                    }[editor.state],
-                  )}
-            </output>
-            <button
-              type="button"
-              className="pp-theme-toggle"
-              data-action="theme-toggle"
-              aria-label={t("wsThemeSwitch", themeName)}
-              title={t("wsThemeSwitch", themeName)}
-              onClick={cycleTheme}>
-              {theme === "dark" ? <Moon size={16} /> : theme === "light" ? <Sun size={16} /> : <Monitor size={16} />}
-              <span>{themeName}</span>
-            </button>
-          </div>
-        </header>
-        <div className="pp-content">
-          {Boolean(error || editor.error) && (
-            <div className="pp-error" role="alert">
-              {errorMessage(error || editor.error)}
-              <button type="button" onClick={() => void editor.fork().catch(report)}>
-                {t("wsFork")}
+          <nav aria-label={t("wsNavigation")}>
+            {navItems.map(([id, Icon]) => (
+              <button
+                type="button"
+                data-nav={id}
+                key={id}
+                aria-current={nav === id ? "page" : undefined}
+                aria-label={t(NAV[id])}
+                onClick={() => void navigate(id)}>
+                <Icon size={18} />
+                <span>{t(NAV[id])}</span>
+              </button>
+            ))}
+          </nav>
+          <button
+            type="button"
+            data-variant="secondary"
+            className="pp-rail-agent-status"
+            data-action="rail-agent-status"
+            onClick={() => void navigate("agents")}>
+            <span className={`pp-dot ${bridgeOnline ? "pp-dot-ok" : "pp-dot-warn"}`} />
+            <span>
+              {bridgeOnline
+                ? locale.toLowerCase().startsWith("zh")
+                  ? "智能体协同就绪"
+                  : "Agent Runtime Ready"
+                : locale.toLowerCase().startsWith("zh")
+                  ? "连接智能体"
+                  : "Connect Agent"}
+            </span>
+          </button>
+          <p className="pp-rail-note">{t("wsRailNote")}</p>
+        </aside>
+        <main className="pp-workspace">
+          <header className="pp-topbar">
+            <div className="pp-crumb">
+              {nav === "workbench" || nav === "images" ? (
+                <>
+                  <span>{t(NAV[nav])} /</span>
+                  <strong>{draft?.title || t("wsUntitled")}</strong>
+                </>
+              ) : (
+                <strong>{t(NAV[nav])}</strong>
+              )}
+            </div>
+            <div className="pp-topbar-tools">
+              <button
+                type="button"
+                data-variant="secondary"
+                className="pp-cmdk-trigger"
+                data-action="open-command-palette"
+                aria-label={isZhLocale ? "打开快速跳转（Command+K）" : "Open quick jump (Command+K)"}
+                onClick={() => setCommandOpen(true)}>
+                <Search size={14} aria-hidden="true" />
+                <span>{isZhLocale ? "快速跳转" : "Jump"}</span>
+                <kbd>⌘K</kbd>
+              </button>
+              <a
+                className="pp-gtm-link"
+                data-variant="secondary"
+                data-action="gtm-landing"
+                href={gtmSuiteHref}
+                title={
+                  activeConsoleBrand === "pulseagent"
+                    ? "Open PulseAgent MarTech Console (console.pulseagent.io)"
+                    : "打开 PaibaoWork 智能体营销工作台 (console.paibaowork.com)"
+                }
+                target="_blank"
+                rel="noopener noreferrer">
+                {GTM_SUITE_CTA_LABEL}
+              </a>
+              <label className="pp-language">
+                <span>{t("wsLanguage")}</span>
+                <select
+                  data-field="language"
+                  aria-label={t("wsLanguage")}
+                  value={language}
+                  onChange={(event) => {
+                    const next = event.target.value as Lang;
+                    void editor
+                      .flush()
+                      .then(() => setLang(next))
+                      .catch(report);
+                  }}>
+                  <option value="zh_CN">中文</option>
+                  <option value="en">English</option>
+                  <option value="auto">{t("ppLangAuto")}</option>
+                </select>
+              </label>
+              <output
+                className={`pp-save-state pp-save-${editor.state}`}
+                hidden={nav !== "workbench" && nav !== "images"}>
+                {busy
+                  ? t("wsProcessing")
+                  : t(
+                      {
+                        loading: "wsLoading",
+                        ready: "wsReady",
+                        saving: "wsSaving",
+                        saved: "wsSaved",
+                        error: "wsSaveError",
+                      }[editor.state],
+                    )}
+              </output>
+              <button
+                type="button"
+                data-variant="secondary"
+                className="pp-theme-toggle"
+                data-action="theme-toggle"
+                aria-label={t("wsThemeSwitch", themeName)}
+                title={t("wsThemeSwitch", themeName)}
+                onClick={cycleTheme}>
+                {theme === "dark" ? <Moon size={16} /> : theme === "light" ? <Sun size={16} /> : <Monitor size={16} />}
+                <span>{themeName}</span>
               </button>
             </div>
-          )}
-          {notice && <output className="pp-notice">{t(notice.key, ...(notice.subs ?? []))}</output>}
-          {editor.recoveries.length > 0 && (
-            <section className="pp-notice">
-              <strong>{t("wsRecoveryFound")}</strong>
-              {editor.recoveries.map((item) => (
-                <button type="button" key={item.key} onClick={() => void editor.recover(item).catch(report)}>
-                  {t("wsRecoverCopy", item.draft.title || t("wsUntitled"))}
-                </button>
-              ))}
-            </section>
-          )}
-          {!draft ? (
-            <p>{t("wsLoading")}</p>
-          ) : (
-            <>
-              {nav === "workbench" && (
-                <>
-                  <div className="pp-heading">
-                    <div>
-                      <h1>{t("wsNewContent", t(MODES[draft.contentType]))}</h1>
-                      <p>{t("wsSubtitle")}</p>
-                    </div>
-                    <div className="pp-heading-tools">
-                      <button type="button" data-action="new-blank-draft" onClick={() => void newBlankDraft()}>
-                        <Plus size={14} />
-                        {t("wsNewBlank")}
-                      </button>
-                      <fieldset className="pp-modes" aria-label={t("wsKind")}>
-                        {Object.entries(MODES).map(([id, key]) => (
-                          <button
-                            type="button"
-                            key={id}
-                            data-kind={id}
-                            aria-pressed={draft.contentType === id}
-                            disabled={busy}
-                            onClick={() => {
-                              void editor.changeKind(id as Draft["contentType"]).catch(report);
-                              setChecked(false);
-                              setView("master");
-                            }}>
-                            {t(key)}
-                          </button>
-                        ))}
-                      </fieldset>
-                    </div>
-                  </div>
-                  {!isEmpty && <WorkspaceGuide onStep={guideStep} />}
-                  <details className="pp-import pp-panel" open={isEmpty || undefined}>
-                    <summary>{t("wsImport")}</summary>
-                    <div className="pp-import-heading">
-                      <p className="pp-muted">{t("wsImportHelp")}</p>
-                    </div>
-                    <div className="pp-import-row">
-                      <input
-                        type="url"
-                        data-field="import-url"
-                        aria-label={t("wsImportUrl")}
-                        placeholder="https://"
-                        value={importAddress}
-                        onChange={(event) => setImportAddress(event.target.value)}
-                      />
-                      <button
-                        type="button"
-                        disabled={busy || !importAddress.trim()}
-                        onClick={() => void runImport(() => importUrl(importAddress))}>
-                        {t("wsImportFromUrl")}
-                      </button>
-                      <label className="pp-import-file">
-                        {t("wsChooseFile")}
-                        <input
-                          className="sr-only"
-                          type="file"
-                          data-field="import-file"
-                          aria-label={t("wsImportFile")}
-                          accept=".md,.markdown,.txt,.html,.htm,.docx"
-                          disabled={busy}
-                          onChange={(event) => {
-                            const file = event.target.files?.[0];
-                            if (file) void runImport(() => importFile(file));
-                            event.target.value = "";
-                          }}
-                        />
-                      </label>
-                      <small className="pp-muted">MD · HTML · TXT · DOCX</small>
-                    </div>
-                  </details>
-                  <div className={`pp-editor-grid ${isEmpty ? "is-empty" : ""}`}>
-                    <section className="pp-editor-col" onPaste={handlePaste}>
-                      <section className="pp-recipients" aria-label={t("wsSendTo")}>
-                        <div className="pp-recipients-head">
-                          <strong>{t("wsSendTo")}</strong>
-                          <span className="pp-muted">{t("wsSelectedCount", selected.length)}</span>
-                        </div>
-                        <div className="pp-recipient-row">
-                          {selected.map((id) => {
-                            const platform = byId.get(id);
-                            const entry = issues.find((item) => item.key === id);
-                            const active = view !== "master" && targetId === id;
-                            const chosenAccts = resolveSelectedAccountsForPlatform(
-                              id,
-                              draft?.platformAccounts,
-                              connectedRecordsForPlatform(platform),
-                            );
-                            const recipientAcctLabel = formatPlatformAccountSuffix(chosenAccts, 1);
-                            const hasLiveAccount = chosenAccts.some((a) => a.state !== "needs_reauth");
-                            return (
-                              <div className={`pp-recipient ${active ? "is-active" : ""}`} key={id}>
-                                <button
-                                  type="button"
-                                  className="pp-recipient-main"
-                                  data-recipient={id}
-                                  aria-pressed={active}
-                                  aria-label={t("wsEditChannelNamed", platform?.platformName ?? id)}
-                                  onClick={() => {
-                                    setTarget(id);
-                                    setView("version");
-                                  }}>
-                                  <PlatformLogo id={id} name={platform?.platformName ?? id} />
-                                  <span>{platform?.platformName ?? id}</span>
-                                  {recipientAcctLabel && (
-                                    <>
-                                      <span
-                                        className={`pp-account-dot ${hasLiveAccount ? "pp-account-dot-ok" : "pp-account-dot-warn"}`}
-                                        aria-hidden="true"
-                                      />
-                                      <span className="pp-recipient-account" data-recipient-account={id}>
-                                        {recipientAcctLabel}
-                                      </span>
-                                    </>
-                                  )}
-                                  {checked && <span className={`pp-dot pp-dot-${checkLevel(entry)}`} />}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="pp-recipient-remove"
-                                  aria-label={t("wsRemoveChannel", platform?.platformName ?? id)}
-                                  onClick={() => selectPlatform(id)}>
-                                  <X size={12} />
-                                </button>
-                              </div>
-                            );
-                          })}
-                          <button
-                            type="button"
-                            className="pp-recipient-add"
-                            data-action="open-catalog"
-                            aria-label={t("wsChooseChannels")}
-                            onClick={openCatalog}>
-                            <Plus size={14} />
-                            {!selected.length && <span>{t("wsChooseChannels")}</span>}
-                          </button>
-                        </div>
-                      </section>
-                      <div className="pp-panel">
-                        <div className="pp-panel-head pp-edit-modes" role="tablist" aria-label={t("wsEditViews")}>
-                          <button
-                            type="button"
-                            data-editor-view="master"
-                            role="tab"
-                            aria-selected={view === "master"}
-                            onClick={() => setView("master")}>
-                            {t("wsEditGlobal")}
-                          </button>
-                          <button
-                            type="button"
-                            data-editor-view="version"
-                            role="tab"
-                            aria-selected={view === "version"}
-                            disabled={!selected.length}
-                            aria-label={
-                              targetId ? t("wsEditChannelNamed", targetInfo?.platformName ?? "") : t("wsEditChannel")
-                            }
-                            onClick={() => {
-                              if (!targetId && selected[0]) setTarget(selected[0]);
-                              setView("version");
-                            }}>
-                            {targetId ? t("wsEditChannelNamed", targetInfo?.platformName ?? "") : t("wsEditChannel")}
-                          </button>
-                          <button
-                            type="button"
-                            data-editor-view="diff"
-                            role="tab"
-                            aria-selected={view === "diff"}
-                            disabled={!selected.length || view === "master"}
-                            onClick={() => setView("diff")}>
-                            {t("wsDiff")}
-                          </button>
-                        </div>
-                        {view !== "master" && (
-                          <div className="pp-channel-editor-switch">
-                            <div className="pp-channel-editor-head">
-                              <strong>{t("wsEditingChannel", targetInfo?.platformName ?? t("wsNoChannel"))}</strong>
-                              <button
-                                type="button"
-                                className="pp-link"
-                                data-action="back-to-global"
-                                onClick={() => setView("master")}>
-                                {t("wsBackToGlobal")}
-                              </button>
-                            </div>
-                            {targetId && (
-                              <button type="button" onClick={() => resetField()}>
-                                {t("wsResetChannel")}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                        {view === "version" && checked && targetId && activeCheck && (
-                          <section
-                            className={`pp-channel-check pp-level-${checkLevel(activeCheck)}`}
-                            data-check-for={targetId}
-                            aria-live="polite">
-                            <div className="pp-channel-check-head">
-                              <span className={`pp-dot pp-dot-${checkLevel(activeCheck)}`} />
-                              <strong>
-                                {t("wsCheckHeading")} · {targetInfo?.platformName ?? targetId}
-                              </strong>
-                              {activeCheck.items.length > 0 && (
-                                <span>{t("wsCheckPending", activeCheck.items.length)}</span>
-                              )}
-                              {!activeCheck.known && <span>{t("wsCheckUnknownShort")}</span>}
-                            </div>
-                            {activeCheck.items.map((issue, index) => (
-                              <p
-                                className={issue.level === "error" ? "pp-check-error" : "pp-muted"}
-                                key={`${issue.key}-${index}`}>
-                                {t(issue.key, ...(issue.subs ?? []))}
-                              </p>
-                            ))}
-                            {!activeCheck.known && <p className="pp-muted">{t("wsLimitsUnknown")}</p>}
-                            {activeCheck.known && !activeCheck.items.length && (
-                              <p className="pp-check-ok">{t("wsNoKnownErrors")}</p>
-                            )}
-                          </section>
-                        )}
-                        <div
-                          className="pp-editor-body"
-                          role="tabpanel"
-                          aria-label={t(view === "master" ? "wsMaster" : view === "version" ? "wsVersion" : "wsDiff")}>
-                          {view !== "master" && !targetId ? (
-                            <p>{t("wsChooseFirst")}</p>
-                          ) : view === "diff" ? (
-                            <div className="pp-diff">
-                              {(["title", "content", "tags"] as const).map((field) => (
-                                <section key={field}>
-                                  <h3>{t(fieldKey(field))}</h3>
-                                  <div>
-                                    <div>
-                                      <small>{t("wsMaster")}</small>
-                                      <pre>{displayField(draft[field])}</pre>
-                                    </div>
-                                    <div>
-                                      <small>{targetInfo?.platformName}</small>
-                                      <pre>{displayField(variant[field])}</pre>
-                                    </div>
-                                  </div>
-                                </section>
-                              ))}
-                            </div>
-                          ) : (
-                            <>
-                              <label className="pp-field">
-                                <span className="pp-field-head">
-                                  <span>{t(view === "master" ? "wsMasterTitle" : "wsVersionTitle")}</span>
-                                  {view === "version" && (
-                                    <small
-                                      className={`pp-limit ${titleLimit !== undefined && titleCount > titleLimit ? "pp-limit-over" : ""}`}
-                                      title={
-                                        titleLimit !== undefined
-                                          ? t("wsLimitHint", t("wsVersionTitle"), titleCount, titleLimit)
-                                          : undefined
-                                      }>
-                                      {titleLimit !== undefined ? `${titleCount}/${titleLimit}` : titleCount}
-                                    </small>
-                                  )}
-                                </span>
-                                <textarea
-                                  ref={titleInput}
-                                  data-field="title"
-                                  className="pp-title-input"
-                                  rows={2}
-                                  placeholder={t("wsTitlePlaceholder")}
-                                  aria-label={t(view === "master" ? "wsMasterTitle" : "wsVersionTitle")}
-                                  value={view === "master" ? draft.title : (variant.title ?? "")}
-                                  onChange={(event) => {
-                                    view === "master"
-                                      ? editor.update({ title: event.target.value })
-                                      : patchVariant({ title: event.target.value });
-                                    setChecked(false);
-                                  }}
-                                />
-                              </label>
-                              {inheritance("title")}
-                              <label className="pp-field">
-                                <span className="pp-field-head">
-                                  <span>{t(view === "master" ? "wsMasterBody" : "wsVersionBody")}</span>
-                                  {view === "version" && (
-                                    <small
-                                      className={`pp-limit ${bodyLimit !== undefined && bodyCount > bodyLimit ? "pp-limit-over" : ""}`}
-                                      title={
-                                        bodyLimit !== undefined
-                                          ? t("wsLimitHint", t("wsVersionBody"), bodyCount, bodyLimit)
-                                          : undefined
-                                      }>
-                                      {bodyLimit !== undefined ? `${bodyCount}/${bodyLimit}` : bodyCount}
-                                    </small>
-                                  )}
-                                </span>
-                                <textarea
-                                  data-field="content"
-                                  className="pp-body-input"
-                                  placeholder={t("wsBodyPlaceholder")}
-                                  aria-label={t(view === "master" ? "wsMasterBody" : "wsVersionBody")}
-                                  value={view === "master" ? draft.content : (variant.content ?? "")}
-                                  onChange={(event) => {
-                                    view === "master"
-                                      ? editor.update({ content: event.target.value })
-                                      : patchVariant({ content: event.target.value });
-                                    setChecked(false);
-                                  }}
-                                />
-                              </label>
-                              {inheritance("content")}
-                              <label className="pp-field pp-tags-field">
-                                <span className="pp-field-head">
-                                  <span>{t("wsTags")}</span>
-                                  {view === "version" && (
-                                    <small
-                                      className={`pp-limit ${tagLimit !== undefined && currentTags.length > tagLimit ? "pp-limit-over" : ""}`}
-                                      title={
-                                        tagLimit !== undefined
-                                          ? t("wsLimitHint", t("wsTags"), currentTags.length, tagLimit)
-                                          : undefined
-                                      }>
-                                      {tagLimit !== undefined
-                                        ? `${currentTags.length}/${tagLimit}`
-                                        : currentTags.length}
-                                    </small>
-                                  )}
-                                </span>
-                                <input
-                                  data-field="tags"
-                                  aria-label={t("wsTags")}
-                                  placeholder={t("wsTagsPlaceholder")}
-                                  value={tagsInput}
-                                  onChange={(event) => {
-                                    setTagsInput(event.target.value);
-                                    view === "master"
-                                      ? editor.update({ tags: parseTags(event.target.value) })
-                                      : patchVariant({ tags: parseTags(event.target.value) });
-                                  }}
-                                />
-                              </label>
-                              {inheritance("tags")}
-                              {view === "version" && ["article", "video"].includes(draft.contentType) && (
-                                <>
-                                  <label className="pp-field pp-tags-field">
-                                    {t("wsSummary")}
-                                    <textarea
-                                      rows={3}
-                                      value={variant.description ?? ""}
-                                      onChange={(event) => patchVariant({ description: event.target.value })}
-                                    />
-                                  </label>
-                                  {inheritance("description")}
-                                </>
-                              )}
-                            </>
-                          )}
-                        </div>
-                        <div className="pp-editor-foot">
-                          <span>{t("wsCounts", count(draft.title), count(draft.content))}</span>
-                          {draft.contentType === "article" && (
-                            <button type="button" data-action="copy-article" onClick={() => void copyArticle()}>
-                              <Copy size={14} />
-                              {t("wsCopyArticle")}
-                            </button>
-                          )}
-                          <button type="button" data-action="history" onClick={() => void showHistory()}>
-                            <History size={14} />
-                            {t("wsHistory")}
-                            {draft.version ? ` · ${draft.version}` : ""}
-                          </button>
-                        </div>
-                        {!isEmpty && (
-                          <details className="pp-adapt-details">
-                            <summary>{t("wsAdaptSection")}</summary>
-                            <section className="pp-adapt-toolbar" aria-label={t("wsAdaptHeading")}>
-                              <div className="pp-adapt-intro">
-                                <Sparkles size={18} aria-hidden="true" />
-                                <div>
-                                  <strong>{t("wsAdaptHeading")}</strong>
-                                  <p>{t("wsAdaptHelp")}</p>
-                                </div>
-                              </div>
-                              <div className="pp-adapt-controls">
-                                <select
-                                  data-field="adapt-scope"
-                                  aria-label={t("wsAdaptScope")}
-                                  value={adaptScope}
-                                  disabled={busy || !selected.length}
-                                  onChange={(event) => setAdaptScope(event.target.value as "all" | "current")}>
-                                  <option value="all">{t("wsAdaptAll", selected.length)}</option>
-                                  <option value="current" disabled={!targetId}>
-                                    {t("wsAdaptCurrent", targetInfo?.platformName ?? t("wsNoChannel"))}
-                                  </option>
-                                </select>
-                                <button
-                                  className="pp-primary"
-                                  type="button"
-                                  data-action="ai-adapt"
-                                  disabled={
-                                    busy ||
-                                    !aiConfigReady ||
-                                    !selected.length ||
-                                    (!draft.title.trim() && !draft.content.trim()) ||
-                                    draft.contentType === "podcast"
-                                  }
-                                  onClick={() => (aiConfigured ? void adapt(true) : void navigate("settings"))}>
-                                  <Sparkles size={15} aria-hidden="true" />
-                                  {t(
-                                    busy
-                                      ? "wsAIWorking"
-                                      : adaptScope === "current"
-                                        ? "wsAIAdaptCurrent"
-                                        : "wsAIAdaptAll",
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  data-action="format-cleanup"
-                                  disabled={busy || !selected.length || (!draft.title.trim() && !draft.content.trim())}
-                                  onClick={() => void adapt(false)}>
-                                  {t("wsRuleAdapt")}
-                                </button>
-                              </div>
-                              <div className="pp-ai-connection">
-                                <span>
-                                  {aiConfigReady
-                                    ? t(aiConfigured ? "wsAIConfigured" : "wsAIUnconfigured", aiName)
-                                    : t("wsAIConnectionLoading")}
-                                </span>
-                                <button type="button" onClick={() => void navigate("settings")}>
-                                  {t("wsAIConfigure")}
-                                </button>
-                              </div>
-                              {draft.contentType === "podcast" && (
-                                <p className="pp-muted">{t("wsAIPodcastUnavailable")}</p>
-                              )}
-                              <WorkspaceLanguages
-                                draft={draft}
-                                platforms={selected
-                                  .map((id) => byId.get(id))
-                                  .filter((platform): platform is PlatformInfo => Boolean(platform))}
-                                browserLanguage={browserLanguage}
-                                onChange={editor.update}
-                              />
-                            </section>
-                          </details>
-                        )}
+          </header>
+          <div className="pp-content">
+            {Boolean(error || editor.error) && (
+              <div className="pp-error" role="alert">
+                <p style={{ margin: 0 }}>{errorMessage(error || editor.error)}</p>
+                <div className="pp-blocked-actions">
+                  {blockedIssues.map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      data-action="jump-blocked-channel"
+                      data-platform={item.key}
+                      onClick={() => {
+                        setError(null);
+                        setBlockedIssues([]);
+                        setTarget(item.key);
+                        setView("version");
+                        requestAnimationFrame(() => {
+                          document
+                            .querySelector(".pp-channel-editor-switch")
+                            ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                        });
+                      }}>
+                      {t("wsJumpToChannel", item.name)}
+                    </button>
+                  ))}
+                  {blockedIssues.some((item) => item.missingMedia) && (
+                    <button
+                      type="button"
+                      className="pp-primary"
+                      data-action="jump-blocked-media"
+                      onClick={() => {
+                        setError(null);
+                        setBlockedIssues([]);
+                        requestAnimationFrame(() => {
+                          document
+                            .querySelector(".pp-dropzone")
+                            ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                        });
+                      }}>
+                      {t("wsJumpToMedia")}
+                    </button>
+                  )}
+                  {blockedIssues.length === 0 && (
+                    <button type="button" onClick={() => void editor.fork().catch(report)}>
+                      {t("wsFork")}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            {notice && <output className="pp-notice">{t(notice.key, ...(notice.subs ?? []))}</output>}
+            {editor.recoveries.length > 0 && (
+              <section className="pp-notice">
+                <strong>{t("wsRecoveryFound")}</strong>
+                {editor.recoveries.map((item) => (
+                  <button type="button" key={item.key} onClick={() => void editor.recover(item).catch(report)}>
+                    {t("wsRecoverCopy", item.draft.title || t("wsUntitled"))}
+                  </button>
+                ))}
+              </section>
+            )}
+            {!draft ? (
+              <p>{t("wsLoading")}</p>
+            ) : (
+              <>
+                {nav === "workbench" && (
+                  <>
+                    <div className="pp-heading">
+                      <div>
+                        <h1>{t("wsNewContent", t(MODES[draft.contentType]))}</h1>
+                        <p>{t("wsSubtitle")}</p>
                       </div>
-                      <div
-                        className="pp-media"
-                        onDragOver={(event) => event.preventDefault()}
-                        onDrop={(event) => {
-                          event.preventDefault();
-                          void addFiles([...event.dataTransfer.files]);
-                        }}>
-                        <ImagePlus />
-                        <div>
-                          <strong>{t("wsMediaHeading")}</strong>
-                          <p>{t("wsMediaHelp")}</p>
-                        </div>
-                        <button type="button" disabled={busy} onClick={() => fileInput.current?.click()}>
-                          {t("wsAddMedia")}
-                        </button>
+                      <div className="pp-heading-tools">
                         <button
                           type="button"
-                          data-action="phone-upload"
-                          title={t("wsPhoneHint")}
+                          data-variant="secondary"
+                          data-action="new-blank-draft"
+                          onClick={() => void newBlankDraft()}>
+                          <Plus size={14} />
+                          {t("wsNewBlank")}
+                        </button>
+                        <fieldset className="pp-modes" aria-label={t("wsKind")}>
+                          {Object.entries(MODES).map(([id, key]) => (
+                            <button
+                              type="button"
+                              key={id}
+                              data-kind={id}
+                              aria-pressed={draft.contentType === id}
+                              disabled={busy}
+                              onClick={() => {
+                                void editor.changeKind(id as Draft["contentType"]).catch(report);
+                                setChecked(false);
+                                setView("master");
+                              }}>
+                              {t(key)}
+                            </button>
+                          ))}
+                        </fieldset>
+                      </div>
+                    </div>
+                    {isEmpty && <WorkspaceGuide onStep={guideStep} />}
+                    <details className="pp-import pp-panel" open={isEmpty || undefined}>
+                      <summary>{t("wsImport")}</summary>
+                      <div className="pp-import-heading">
+                        <p className="pp-muted">{t("wsImportHelp")}</p>
+                      </div>
+                      <div className="pp-import-row">
+                        <input
+                          type="url"
+                          data-field="import-url"
+                          aria-label={t("wsImportUrl")}
+                          placeholder="https://"
+                          value={importAddress}
+                          onChange={(event) => setImportAddress(event.target.value)}
+                        />
+                        <button
+                          type="button"
+                          data-variant="secondary"
+                          disabled={busy || !importAddress.trim()}
+                          onClick={() => void runImport(() => importUrl(importAddress))}>
+                          {t("wsImportFromUrl")}
+                        </button>
+                        <label className="pp-import-file">
+                          {t("wsChooseFile")}
+                          <input
+                            className="sr-only"
+                            type="file"
+                            data-field="import-file"
+                            aria-label={t("wsImportFile")}
+                            accept=".md,.markdown,.txt,.html,.htm,.docx"
+                            disabled={busy}
+                            onChange={(event) => {
+                              const file = event.target.files?.[0];
+                              if (file) void runImport(() => importFile(file));
+                              event.target.value = "";
+                            }}
+                          />
+                        </label>
+                        <small className="pp-muted">MD · HTML · TXT · DOCX</small>
+                      </div>
+                    </details>
+                    <div className={`pp-editor-grid ${isEmpty ? "is-empty" : ""}`}>
+                      <section className="pp-editor-col" onPaste={handlePaste}>
+                        <section className="pp-recipients" aria-label={t("wsSendTo")}>
+                          <div className="pp-recipients-head">
+                            <strong>{t("wsSendTo")}</strong>
+                            <span className="pp-muted">
+                              {isZhLocale ? (
+                                <>
+                                  已选 <AnimatedCounter value={selected.length} /> 个入口
+                                </>
+                              ) : (
+                                <>
+                                  <AnimatedCounter value={selected.length} /> selected
+                                </>
+                              )}
+                            </span>
+                          </div>
+                          <div className="pp-recipient-row">
+                            {selected.map((id) => {
+                              const platform = byId.get(id);
+                              const entry = issues.find((item) => item.key === id);
+                              const active = view !== "master" && targetId === id;
+                              const chosenAccts = resolveSelectedAccountsForPlatform(
+                                id,
+                                draft?.platformAccounts,
+                                connectedRecordsForPlatform(platform),
+                              );
+                              const recipientAcctLabel = formatPlatformAccountSuffix(chosenAccts, 1);
+                              const hasLiveAccount = chosenAccts.some((a) => a.state !== "needs_reauth");
+                              return (
+                                <div className={`pp-recipient ${active ? "is-active" : ""}`} key={id}>
+                                  <button
+                                    type="button"
+                                    className="pp-recipient-main"
+                                    data-recipient={id}
+                                    aria-pressed={active}
+                                    aria-label={t("wsEditChannelNamed", platform?.platformName ?? id)}
+                                    onClick={() => {
+                                      setTarget(id);
+                                      setView("version");
+                                    }}>
+                                    <PlatformLogo id={id} name={platform?.platformName ?? id} />
+                                    <span>{platform?.platformName ?? id}</span>
+                                    {recipientAcctLabel && (
+                                      <>
+                                        <span
+                                          className={`pp-account-dot ${hasLiveAccount ? "pp-account-dot-ok" : "pp-account-dot-warn"}`}
+                                          aria-hidden="true"
+                                        />
+                                        <span className="pp-recipient-account" data-recipient-account={id}>
+                                          {recipientAcctLabel}
+                                        </span>
+                                      </>
+                                    )}
+                                    {checked && <span className={`pp-dot pp-dot-${checkLevel(entry)}`} />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="pp-recipient-remove"
+                                    aria-label={t("wsRemoveChannel", platform?.platformName ?? id)}
+                                    onClick={() => selectPlatform(id)}>
+                                    <X size={12} />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              data-variant="secondary"
+                              className="pp-recipient-add"
+                              data-action="open-catalog"
+                              aria-label={t("wsChooseChannels")}
+                              onClick={openCatalog}>
+                              <Plus size={14} />
+                              {!selected.length && <span>{t("wsChooseChannels")}</span>}
+                            </button>
+                          </div>
+                        </section>
+                        <div className="pp-panel">
+                          <div className="pp-panel-head pp-edit-modes" role="tablist" aria-label={t("wsEditViews")}>
+                            <button
+                              type="button"
+                              data-editor-view="master"
+                              role="tab"
+                              aria-selected={view === "master"}
+                              onClick={() => setView("master")}>
+                              {t("wsEditGlobal")}
+                            </button>
+                            <button
+                              type="button"
+                              data-editor-view="version"
+                              role="tab"
+                              aria-selected={view === "version"}
+                              disabled={!selected.length}
+                              aria-label={
+                                targetId ? t("wsEditChannelNamed", targetInfo?.platformName ?? "") : t("wsEditChannel")
+                              }
+                              onClick={() => {
+                                if (!targetId && selected[0]) setTarget(selected[0]);
+                                setView("version");
+                              }}>
+                              {targetId ? t("wsEditChannelNamed", targetInfo?.platformName ?? "") : t("wsEditChannel")}
+                            </button>
+                            <button
+                              type="button"
+                              data-editor-view="diff"
+                              role="tab"
+                              aria-selected={view === "diff"}
+                              disabled={!selected.length || view === "master"}
+                              onClick={() => setView("diff")}>
+                              {t("wsDiff")}
+                            </button>
+                          </div>
+                          {view !== "master" && (
+                            <div className="pp-channel-editor-switch">
+                              <div className="pp-channel-editor-head">
+                                <strong>{t("wsEditingChannel", targetInfo?.platformName ?? t("wsNoChannel"))}</strong>
+                                <button
+                                  type="button"
+                                  className="pp-link"
+                                  data-action="back-to-global"
+                                  onClick={() => setView("master")}>
+                                  {t("wsBackToGlobal")}
+                                </button>
+                              </div>
+                              {targetId && (
+                                <button type="button" onClick={() => resetField()}>
+                                  {t("wsResetChannel")}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          {view === "version" && checked && targetId && activeCheck && (
+                            <section
+                              className={`pp-channel-check pp-level-${checkLevel(activeCheck)}`}
+                              data-check-for={targetId}
+                              aria-live="polite">
+                              <div className="pp-channel-check-head">
+                                <span className={`pp-dot pp-dot-${checkLevel(activeCheck)}`} />
+                                <strong>
+                                  {t("wsCheckHeading")} · {targetInfo?.platformName ?? targetId}
+                                </strong>
+                                {activeCheck.items.length > 0 && (
+                                  <span>{t("wsCheckPending", activeCheck.items.length)}</span>
+                                )}
+                                {!activeCheck.known && <span>{t("wsCheckUnknownShort")}</span>}
+                              </div>
+                              {activeCheck.items.map((issue, index) => (
+                                <p
+                                  className={issue.level === "error" ? "pp-check-error" : "pp-muted"}
+                                  key={`${issue.key}-${index}`}>
+                                  {t(issue.key, ...(issue.subs ?? []))}
+                                </p>
+                              ))}
+                              {!activeCheck.known && <p className="pp-muted">{t("wsLimitsUnknown")}</p>}
+                              {activeCheck.known && !activeCheck.items.length && (
+                                <p className="pp-check-ok">{t("wsNoKnownErrors")}</p>
+                              )}
+                            </section>
+                          )}
+                          <div
+                            className="pp-editor-body"
+                            role="tabpanel"
+                            aria-label={t(
+                              view === "master" ? "wsMaster" : view === "version" ? "wsVersion" : "wsDiff",
+                            )}>
+                            {view !== "master" && !targetId ? (
+                              <p>{t("wsChooseFirst")}</p>
+                            ) : view === "diff" ? (
+                              <div className="pp-diff">
+                                {(["title", "content", "tags"] as const).map((field) => (
+                                  <section key={field}>
+                                    <h3>{t(fieldKey(field))}</h3>
+                                    <div>
+                                      <div>
+                                        <small>{t("wsMaster")}</small>
+                                        <pre>{displayField(draft[field])}</pre>
+                                      </div>
+                                      <div>
+                                        <small>{targetInfo?.platformName}</small>
+                                        <pre>{displayField(variant[field])}</pre>
+                                      </div>
+                                    </div>
+                                  </section>
+                                ))}
+                              </div>
+                            ) : (
+                              <>
+                                <label className="pp-field">
+                                  <span className="pp-field-head">
+                                    <span>{t(view === "master" ? "wsMasterTitle" : "wsVersionTitle")}</span>
+                                    {view === "version" && (
+                                      <small
+                                        className={`pp-limit ${titleLimit !== undefined && titleCount > titleLimit ? "pp-limit-over" : ""}`}
+                                        title={
+                                          titleLimit !== undefined
+                                            ? t("wsLimitHint", t("wsVersionTitle"), titleCount, titleLimit)
+                                            : undefined
+                                        }>
+                                        <AnimatedCounter value={titleCount} max={titleLimit} />
+                                      </small>
+                                    )}
+                                  </span>
+                                  <textarea
+                                    ref={titleInput}
+                                    data-field="title"
+                                    className="pp-title-input"
+                                    rows={2}
+                                    placeholder={t("wsTitlePlaceholder")}
+                                    aria-label={t(view === "master" ? "wsMasterTitle" : "wsVersionTitle")}
+                                    value={view === "master" ? draft.title : (variant.title ?? "")}
+                                    onChange={(event) => {
+                                      view === "master"
+                                        ? editor.update({ title: event.target.value })
+                                        : patchVariant({ title: event.target.value });
+                                      setChecked(false);
+                                    }}
+                                  />
+                                </label>
+                                {inheritance("title")}
+                                <label className="pp-field">
+                                  <span className="pp-field-head">
+                                    <span>{t(view === "master" ? "wsMasterBody" : "wsVersionBody")}</span>
+                                    {view === "version" && (
+                                      <small
+                                        className={`pp-limit ${bodyLimit !== undefined && bodyCount > bodyLimit ? "pp-limit-over" : ""}`}
+                                        title={
+                                          bodyLimit !== undefined
+                                            ? t("wsLimitHint", t("wsVersionBody"), bodyCount, bodyLimit)
+                                            : undefined
+                                        }>
+                                        <AnimatedCounter value={bodyCount} max={bodyLimit} />
+                                      </small>
+                                    )}
+                                  </span>
+                                  <textarea
+                                    data-field="content"
+                                    className="pp-body-input"
+                                    placeholder={t("wsBodyPlaceholder")}
+                                    aria-label={t(view === "master" ? "wsMasterBody" : "wsVersionBody")}
+                                    value={view === "master" ? draft.content : (variant.content ?? "")}
+                                    onChange={(event) => {
+                                      view === "master"
+                                        ? editor.update({ content: event.target.value })
+                                        : patchVariant({ content: event.target.value });
+                                      setChecked(false);
+                                    }}
+                                  />
+                                </label>
+                                {inheritance("content")}
+                                <label className="pp-field pp-tags-field">
+                                  <span className="pp-field-head">
+                                    <span>{t("wsTags")}</span>
+                                    {view === "version" && (
+                                      <small
+                                        className={`pp-limit ${tagLimit !== undefined && currentTags.length > tagLimit ? "pp-limit-over" : ""}`}
+                                        title={
+                                          tagLimit !== undefined
+                                            ? t("wsLimitHint", t("wsTags"), currentTags.length, tagLimit)
+                                            : undefined
+                                        }>
+                                        <AnimatedCounter value={currentTags.length} max={tagLimit} />
+                                      </small>
+                                    )}
+                                  </span>
+                                  <input
+                                    data-field="tags"
+                                    aria-label={t("wsTags")}
+                                    placeholder={t("wsTagsPlaceholder")}
+                                    value={tagsInput}
+                                    onChange={(event) => {
+                                      setTagsInput(event.target.value);
+                                      view === "master"
+                                        ? editor.update({ tags: parseTags(event.target.value) })
+                                        : patchVariant({ tags: parseTags(event.target.value) });
+                                    }}
+                                  />
+                                </label>
+                                {inheritance("tags")}
+                                {view === "version" && ["article", "video"].includes(draft.contentType) && (
+                                  <>
+                                    <label className="pp-field pp-tags-field">
+                                      {t("wsSummary")}
+                                      <textarea
+                                        rows={3}
+                                        value={variant.description ?? ""}
+                                        onChange={(event) => patchVariant({ description: event.target.value })}
+                                      />
+                                    </label>
+                                    {inheritance("description")}
+                                  </>
+                                )}
+                              </>
+                            )}
+                          </div>
+                          <div className="pp-editor-foot">
+                            <span>
+                              {isZhLocale ? (
+                                <>
+                                  标题 <AnimatedCounter value={count(draft.title)} /> 字 · 正文{" "}
+                                  <AnimatedCounter value={count(draft.content)} /> 字
+                                </>
+                              ) : (
+                                <>
+                                  Title <AnimatedCounter value={count(draft.title)} /> · Body{" "}
+                                  <AnimatedCounter value={count(draft.content)} />
+                                </>
+                              )}
+                            </span>
+                            {draft.contentType === "article" && (
+                              <button
+                                type="button"
+                                data-variant="secondary"
+                                data-action="copy-article"
+                                onClick={() => void copyArticle()}>
+                                <Copy size={14} />
+                                {t("wsCopyArticle")}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              data-variant="secondary"
+                              data-action="history"
+                              onClick={() => void showHistory()}>
+                              <History size={14} />
+                              {t("wsHistory")}
+                              {draft.version ? ` · ${draft.version}` : ""}
+                            </button>
+                          </div>
+                          {!isEmpty && (
+                            <details className="pp-adapt-details">
+                              <summary>{t("wsAdaptSection")}</summary>
+                              <section className="pp-adapt-toolbar" aria-label={t("wsAdaptHeading")}>
+                                <div className="pp-adapt-intro">
+                                  <Sparkles size={18} aria-hidden="true" />
+                                  <div>
+                                    <strong>{t("wsAdaptHeading")}</strong>
+                                    <p>{t("wsAdaptHelp")}</p>
+                                  </div>
+                                </div>
+                                <div className="pp-adapt-controls">
+                                  <select
+                                    data-field="adapt-scope"
+                                    aria-label={t("wsAdaptScope")}
+                                    value={adaptScope}
+                                    disabled={busy || !selected.length}
+                                    onChange={(event) => setAdaptScope(event.target.value as "all" | "current")}>
+                                    <option value="all">{t("wsAdaptAll", selected.length)}</option>
+                                    <option value="current" disabled={!targetId}>
+                                      {t("wsAdaptCurrent", targetInfo?.platformName ?? t("wsNoChannel"))}
+                                    </option>
+                                  </select>
+                                  <button
+                                    className="pp-primary"
+                                    type="button"
+                                    data-action="ai-adapt"
+                                    disabled={
+                                      busy ||
+                                      !aiConfigReady ||
+                                      !selected.length ||
+                                      (!draft.title.trim() && !draft.content.trim()) ||
+                                      draft.contentType === "podcast"
+                                    }
+                                    onClick={() => (aiConfigured ? void adapt(true) : void navigate("settings"))}>
+                                    <Sparkles size={15} aria-hidden="true" />
+                                    {t(
+                                      busy
+                                        ? "wsAIWorking"
+                                        : adaptScope === "current"
+                                          ? "wsAIAdaptCurrent"
+                                          : "wsAIAdaptAll",
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-action="format-cleanup"
+                                    disabled={
+                                      busy || !selected.length || (!draft.title.trim() && !draft.content.trim())
+                                    }
+                                    onClick={() => void adapt(false)}>
+                                    {t("wsRuleAdapt")}
+                                  </button>
+                                </div>
+                                <div className="pp-ai-connection">
+                                  <span>
+                                    {aiConfigReady
+                                      ? t(aiConfigured ? "wsAIConfigured" : "wsAIUnconfigured", aiName)
+                                      : t("wsAIConnectionLoading")}
+                                  </span>
+                                  <button type="button" onClick={() => void navigate("settings")}>
+                                    {t("wsAIConfigure")}
+                                  </button>
+                                </div>
+                                {draft.contentType === "podcast" && (
+                                  <p className="pp-muted">{t("wsAIPodcastUnavailable")}</p>
+                                )}
+                                <WorkspaceLanguages
+                                  draft={draft}
+                                  platforms={selected
+                                    .map((id) => byId.get(id))
+                                    .filter((platform): platform is PlatformInfo => Boolean(platform))}
+                                  browserLanguage={browserLanguage}
+                                  onChange={editor.update}
+                                />
+                              </section>
+                            </details>
+                          )}
+                        </div>
+                        <MediaDropzone
                           disabled={busy}
-                          onClick={() => window.open("https://filehelper.weixin.qq.com/", "_blank", "noopener")}>
-                          <Smartphone size={14} />
-                          {t("wsPhoneUpload")}
+                          inputAriaLabel={t("wsAddMedia")}
+                          rejectMessage={
+                            isZhLocale
+                              ? "请拖入图片、视频或音频文件，不支持其他格式。"
+                              : "Please drop image, video, or audio files only."
+                          }
+                          onFiles={(files) => {
+                            void addFiles(files).then((added) => {
+                              if (added.length > 0) {
+                                toast.success(
+                                  isZhLocale ? `已添加 ${added.length} 个素材` : `Added ${added.length} media file(s)`,
+                                );
+                              }
+                            });
+                          }}>
+                          {({ open, isDragActive }) => (
+                            <>
+                              <ImagePlus />
+                              <div>
+                                <strong>
+                                  {isDragActive
+                                    ? isZhLocale
+                                      ? "松开即可添加素材"
+                                      : "Drop files to attach"
+                                    : t("wsMediaHeading")}
+                                </strong>
+                                <p>{t("wsMediaHelp")}</p>
+                              </div>
+                              <button type="button" data-variant="secondary" disabled={busy} onClick={open}>
+                                {t("wsAddMedia")}
+                              </button>
+                              <button
+                                type="button"
+                                data-variant="secondary"
+                                data-action="phone-upload"
+                                title={t("wsPhoneHint")}
+                                disabled={busy}
+                                onClick={() => window.open("https://filehelper.weixin.qq.com/", "_blank", "noopener")}>
+                                <Smartphone size={14} />
+                                {t("wsPhoneUpload")}
+                              </button>
+                              <button
+                                type="button"
+                                data-variant="secondary"
+                                data-action="ai-image-open"
+                                title={t("wsImageOpenHint")}
+                                disabled={busy}
+                                onClick={() => setImageOpen(true)}>
+                                <Sparkles size={14} />
+                                {t("wsImageOpen")}
+                              </button>
+                            </>
+                          )}
+                        </MediaDropzone>
+                        <SortableMediaList
+                          items={media}
+                          onReorder={(fromUrl, toUrl) => moveMedia(fromUrl, toUrl)}
+                          onRemove={removeMediaWithUndo}
+                          dragLabel={(name) => (isZhLocale ? `拖动调整顺序：${name}` : `Drag to reorder: ${name}`)}
+                          moveUpLabel={(name) => t("wsMoveMediaUp", name)}
+                          moveDownLabel={(name) => t("wsMoveMediaDown", name)}
+                          removeLabel={(name) => t("wsRemoveMedia", name)}
+                        />
+                        {["video", "article"].includes(draft.contentType) && (
+                          <div className="pp-panel pp-settings-panel" style={{ marginTop: 12 }}>
+                            <ScheduleDatePicker
+                              value={draft.scheduledPublishTime}
+                              onChange={(nextTimestamp) => editor.update({ scheduledPublishTime: nextTimestamp })}
+                              isZh={isZhLocale}
+                              label={isZhLocale ? "日历定时发布" : "Schedule date"}
+                              clearLabel={isZhLocale ? "清除时间" : "Clear"}
+                              tomorrowLabel={isZhLocale ? "明天 09:00" : "Tomorrow 09:00"}
+                              timeLabel={isZhLocale ? "发送时间" : "Publish time"}
+                              placeholderLabel={isZhLocale ? "立即或手动发送" : "Not scheduled"}
+                              disabled={busy}
+                            />
+                          </div>
+                        )}
+                        <WorkspaceDetails
+                          draft={draft}
+                          urls={mediaUrls}
+                          busy={busy}
+                          nativeScheduleLabels={localized
+                            .filter((platform) => supportsNativeScheduling(platform.name))
+                            .map((platform) => platform.platformName)}
+                          onChange={editor.update}
+                          onCover={(file, role) => void addFiles([file], role)}
+                          onFormat={(format) =>
+                            editor.update({
+                              format,
+                              content: convertFormat(draft, format, mediaUrls),
+                              variants: Object.fromEntries(
+                                Object.entries(draft.variants).map(([id, value]) => [
+                                  id,
+                                  {
+                                    ...value,
+                                    ...(value.content === undefined
+                                      ? {}
+                                      : {
+                                          content: convertFormat(
+                                            { ...draft, content: value.content },
+                                            format,
+                                            mediaUrls,
+                                          ),
+                                        }),
+                                  },
+                                ]),
+                              ),
+                            })
+                          }
+                        />
+                        <p className="pp-muted">{t("wsStorageHelp")}</p>
+                      </section>
+                      <section className="pp-preview-col">
+                        <div className="pp-preview-heading">
+                          <strong>{t("wsPreview")}</strong>
+                          <select
+                            aria-label={t("wsPreviewChannel")}
+                            value={targetId}
+                            onChange={(event) => setTarget(event.target.value)}>
+                            <option value="" disabled>
+                              {t("wsChooseChannels")}
+                            </option>
+                            {selected.map((id) => (
+                              <option key={id} value={id}>
+                                {byId.get(id)?.platformName ?? id}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <article className="pp-native-card">
+                          {(() => {
+                            const previewAccount = targetId
+                              ? resolveSelectedAccountsForPlatform(
+                                  targetId,
+                                  draft.platformAccounts,
+                                  connectedRecordsForPlatform(targetInfo),
+                                )[0]
+                              : undefined;
+                            const previewAvatar =
+                              previewAccount?.avatarUrl && /^https?:\/\//i.test(previewAccount.avatarUrl)
+                                ? previewAccount.avatarUrl
+                                : undefined;
+                            return (
+                              <div className="pp-native-author">
+                                <img
+                                  src={previewAvatar || logo}
+                                  className={previewAvatar ? "pp-native-avatar" : undefined}
+                                  width={39}
+                                  height={39}
+                                  alt=""
+                                  referrerPolicy="no-referrer"
+                                  onError={(event) => {
+                                    if (event.currentTarget.src !== logo) {
+                                      event.currentTarget.src = logo;
+                                      event.currentTarget.classList.remove("pp-native-avatar");
+                                    }
+                                  }}
+                                />
+                                <div>
+                                  <strong>
+                                    {previewAccount?.username ??
+                                      targetInfo?.accountInfo?.username ??
+                                      t("wsPreviewAccount")}
+                                  </strong>
+                                  <small>
+                                    {targetInfo?.platformName ?? t("wsNoChannel")} · {t("wsPreviewDisclaimer")}
+                                  </small>
+                                </div>
+                              </div>
+                            );
+                          })()}
+                          <h2>{variant.title || t("wsPreviewTitle")}</h2>
+                          {draft.contentType === "article" ? (
+                            <div
+                              className="pp-native-article"
+                              dangerouslySetInnerHTML={{
+                                __html: articleHtml(
+                                  { content: variant.content ?? "", format: draft.format },
+                                  mediaUrls,
+                                ),
+                              }}
+                            />
+                          ) : (
+                            <p className="pp-native-text">{variant.content || t("wsPreviewEmpty")}</p>
+                          )}
+                          <p className="pp-native-tags">{(variant.tags ?? []).map((tag) => `#${tag}`).join("　")}</p>
+                          <div className="pp-native-media">
+                            <MediaCarousel
+                              items={mediaCarouselItems}
+                              label={isZhLocale ? "多图与媒体预览" : "Post media preview"}
+                              prevLabel={isZhLocale ? "上一张" : "Previous media"}
+                              nextLabel={isZhLocale ? "下一张" : "Next media"}
+                              slideLabel={(index, total) =>
+                                isZhLocale ? `第 ${index} 项，共 ${total} 项` : `Item ${index} of ${total}`
+                              }
+                            />
+                          </div>
+                        </article>
+                        {targetId && (
+                          <div className="pp-backup-actions" style={{ marginTop: 10 }}>
+                            <button
+                              type="button"
+                              data-action="copy-channel-adapted"
+                              onClick={() => {
+                                const tagLine = (variant.tags ?? []).length
+                                  ? `\n\n${(variant.tags ?? []).map((tg) => `#${tg}`).join(" ")}`
+                                  : "";
+                                const combined =
+                                  `${variant.title ? `${variant.title}\n\n` : ""}${variant.content ?? ""}${tagLine}`.trim();
+                                void navigator.clipboard
+                                  .writeText(combined)
+                                  .then(() => setNotice({ key: "wsAdaptedChannelCopied" }))
+                                  .catch(report);
+                              }}>
+                              <Copy size={14} aria-hidden="true" />
+                              {t("wsCopyAdaptedChannel")}
+                            </button>
+                            {(() => {
+                              const studioHref = [targetInfo?.injectUrl, targetInfo?.homeUrl].find((u) =>
+                                /^https?:\/\//.test(u ?? ""),
+                              );
+                              return studioHref ? (
+                                <a
+                                  className="pp-channel-open"
+                                  data-action="open-target-studio"
+                                  href={studioHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer">
+                                  {t("wsOpenCreatorStudio")}
+                                </a>
+                              ) : null;
+                            })()}
+                          </div>
+                        )}
+                      </section>
+                      {!isEmpty && (
+                        <aside className="pp-channels">
+                          <details className="pp-panel pp-settings-panel pp-channel-details">
+                            <summary>{t("wsChannelAccounts", selected.length)}</summary>
+                            <div className="pp-channel-list">
+                              {selected
+                                .map((id) => byId.get(id))
+                                .filter((platform): platform is PlatformInfo => Boolean(platform))
+                                .map((platform) => platformRow(platform))}
+                            </div>
+                            <button
+                              className="pp-catalog-button"
+                              type="button"
+                              data-action="open-catalog"
+                              onClick={openCatalog}>
+                              <Plus size={14} />
+                              {t("wsChooseChannels")}
+                            </button>
+                            <p className="pp-muted">
+                              {t("wsCatalogSummary", platforms.length, DIRECTORY_CHANNELS.length)}
+                            </p>
+                          </details>
+                          <div className="pp-readiness">
+                            <div className="pp-section-heading">
+                              <h2>{t("wsCheckHeading")}</h2>
+                              {checked && selected.length > 0 && (
+                                <span>
+                                  {pendingChecks || unknownChecks ? (
+                                    <>
+                                      {isZhLocale ? "待处理 " : "To fix "}
+                                      <AnimatedCounter value={pendingChecks} />
+                                      {unknownChecks > 0 && (
+                                        <>
+                                          {" · "}
+                                          {isZhLocale ? "待确认 " : "Unverified "}
+                                          <AnimatedCounter value={unknownChecks} />
+                                        </>
+                                      )}
+                                    </>
+                                  ) : (
+                                    t("wsCheckAllClear", selected.length)
+                                  )}
+                                </span>
+                              )}
+                            </div>
+                            {!checked ? (
+                              <p className="pp-muted">{t("wsCheckHint")}</p>
+                            ) : !selected.length ? (
+                              <p>{t("wsChooseFirst")}</p>
+                            ) : (
+                              <div className="pp-check-chips">
+                                {issues.map((entry) => {
+                                  const name = byId.get(entry.key)?.platformName ?? entry.key;
+                                  const level = checkLevel(entry);
+                                  const badge = checkBadge(entry);
+                                  const jumpToChannel = () => {
+                                    setTarget(entry.key);
+                                    setView("version");
+                                    requestAnimationFrame(() => {
+                                      document
+                                        .querySelector(".pp-channel-editor-switch")
+                                        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                                    });
+                                  };
+                                  return (
+                                    <span
+                                      key={entry.key}
+                                      style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                      <button
+                                        type="button"
+                                        data-check-channel={entry.key}
+                                        className={`pp-check-chip pp-check-chip-${level}`}
+                                        aria-pressed={targetId === entry.key}
+                                        aria-label={t("wsCheckChannel", name)}
+                                        onClick={jumpToChannel}>
+                                        <span className={`pp-dot pp-dot-${level}`} />
+                                        <span>{name}</span>
+                                        {badge && <em className={`pp-pill-badge pp-pill-${level}`}>{badge}</em>}
+                                      </button>
+                                      {level !== "ok" && (
+                                        <FloatingHint
+                                          triggerLabel={
+                                            isZhLocale ? `查看 ${name} 的修改建议` : `Show fix hints for ${name}`
+                                          }
+                                          triggerText="?"
+                                          tone={level === "error" ? "error" : "warn"}
+                                          title={isZhLocale ? `${name} · 修改建议` : `${name} · How to fix`}
+                                          items={lintFixTips(entry)}
+                                          actionLabel={isZhLocale ? "去修改" : "Fix now"}
+                                          onAction={jumpToChannel}
+                                        />
+                                      )}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                          <WorkspacePublications
+                            draftId={draft.id}
+                            currentVersion={draft.version}
+                            names={Object.fromEntries(
+                              localized.map((platform) => [platform.name, platform.platformName]),
+                            )}
+                            compact
+                          />
+                        </aside>
+                      )}
+                    </div>
+                    <footer className="pp-bottom" ref={footerRef}>
+                      <div>
+                        <strong>{t("wsBottomHeading")}</strong>
+                        <p>{t("wsBottomHelp")}</p>
+                        <label className="pp-auto">
+                          <input
+                            type="checkbox"
+                            name="autoPublish"
+                            data-field="autoPublish"
+                            aria-label={t("wsAutoPublish")}
+                            checked={Boolean(draft.autoPublish)}
+                            onChange={(event) => editor.update({ autoPublish: event.target.checked })}
+                          />
+                          {t("wsAutoPublish")}
+                        </label>
+                        <details data-first-comment-disclosure style={{ marginTop: 8 }}>
+                          <summary style={{ cursor: "pointer", fontSize: 13 }}>
+                            {locale.toLowerCase().startsWith("zh")
+                              ? `自动首评 CTA（可选 · 外链放评论区防降权）${draft.firstComment?.trim() ? " · 已填写" : ""}`
+                              : `Auto First-Comment CTA (Optional · Keep links in comments)${draft.firstComment?.trim() ? " · Set" : ""}`}
+                          </summary>
+                          <div className="pp-field" style={{ marginTop: 6 }}>
+                            <label htmlFor="pp-compose-first-comment">
+                              {locale.toLowerCase().startsWith("zh")
+                                ? "主帖发布成功后自动追加第一条评论"
+                                : "Auto-posted as the first comment right after publishing"}
+                            </label>
+                            <textarea
+                              id="pp-compose-first-comment"
+                              name="firstComment"
+                              data-field="firstComment"
+                              rows={2}
+                              maxLength={1000}
+                              style={{ fontSize: 16 }}
+                              value={draft.firstComment ?? ""}
+                              onChange={(event) => editor.update({ firstComment: event.target.value })}
+                              placeholder={
+                                locale.toLowerCase().startsWith("zh")
+                                  ? "例如：项目开源地址与文档见评论区：https://github.com/..."
+                                  : "e.g. Open-source repo & docs link: https://github.com/..."
+                              }
+                            />
+                          </div>
+                        </details>
+                        {draft.scheduledPublishTime ? (
+                          <p className="pp-muted">{t("wsScheduleNeedsConfirmation")}</p>
+                        ) : null}
+                        {draft.autoPublish ? (
+                          <>
+                            {unverifiedAutoTargets.length > 0 ? (
+                              <p className="pp-check-error" data-auto-publish-state="downgrade">
+                                {t("wsAutoPublishDowngrade", unverifiedAutoTargets.length)}
+                              </p>
+                            ) : selected.length > 0 ? (
+                              <p className="pp-notice" data-auto-publish-state="verified">
+                                {t("wsAutoPublishVerified")}
+                              </p>
+                            ) : null}
+                            <p className="pp-muted">{t("wsAutoPublishMatrix")}</p>
+                          </>
+                        ) : null}
+                      </div>
+                      <div className="pp-bottom-actions">
+                        <button
+                          type="button"
+                          data-variant="secondary"
+                          data-action="check-draft"
+                          onClick={() => setChecked(true)}>
+                          {t("wsCheck")}
+                        </button>
+                        <button
+                          className="pp-primary"
+                          data-action="review-delivery"
+                          type="button"
+                          disabled={busy || !publishable}
+                          onClick={() => void preparePublish()}>
+                          <SquareArrowOutUpRight size={14} />
+                          {t("wsPublishNext")}
+                        </button>
+                      </div>
+                    </footer>
+                    {quickActions && !isEmpty && (
+                      // biome-ignore lint/a11y/useSemanticElements: the quick-action bar is a styled group, not a form fieldset.
+                      <div className="pp-quick-actions" role="group" aria-label={t("wsQuickActions")}>
+                        <button type="button" data-action="check-draft" onClick={() => setChecked(true)}>
+                          {t("wsCheck")}
                         </button>
                         <button
                           type="button"
                           className="pp-primary"
-                          data-action="ai-image-open"
-                          title={t("wsImageOpenHint")}
-                          disabled={busy}
-                          onClick={() => setImageOpen(true)}>
-                          <Sparkles size={14} />
-                          {t("wsImageOpen")}
+                          data-action="review-delivery"
+                          disabled={busy || !publishable}
+                          onClick={() => void preparePublish()}>
+                          <SquareArrowOutUpRight size={14} />
+                          {t("wsPublishNext")}
                         </button>
-                        <input
-                          ref={fileInput}
-                          type="file"
-                          data-field="media"
-                          accept="image/*,video/*,audio/*"
-                          multiple
-                          hidden
-                          onChange={(event) => {
-                            void addFiles([...(event.target.files ?? [])]);
-                            event.target.value = "";
-                          }}
-                        />
                       </div>
-                      {media.map((file, index) => (
-                        <div
-                          className="pp-media-item"
-                          key={file.url}
-                          draggable
-                          onDragStart={(event) => event.dataTransfer.setData("application/x-postpilot-media", file.url)}
-                          onDragOver={(event) => event.preventDefault()}
-                          onDrop={(event) => {
-                            const source = event.dataTransfer.getData("application/x-postpilot-media");
-                            if (!source) return;
-                            event.preventDefault();
-                            event.stopPropagation();
-                            moveMedia(source, file.url);
-                          }}>
-                          <span>{file.name}</span>
-                          <small>{Math.ceil((file.size ?? 0) / 1024)} KB</small>
-                          <button
-                            type="button"
-                            aria-label={t("wsMoveMediaUp", file.name)}
-                            disabled={index === 0}
-                            onClick={() => moveMedia(file.url, media[index - 1]?.url)}>
-                            <ArrowUp size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={t("wsMoveMediaDown", file.name)}
-                            disabled={index === media.length - 1}
-                            onClick={() => moveMedia(file.url, media[index + 1]?.url)}>
-                            <ArrowDown size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={t("wsRemoveMedia", file.name)}
-                            onClick={() => editor.update({ media: media.filter((item) => item.url !== file.url) })}>
-                            <X size={14} />
-                          </button>
+                    )}
+                  </>
+                )}
+                {nav === "images" && (
+                  <WorkspaceImages
+                    draft={draft}
+                    busy={busy}
+                    urls={mediaUrls}
+                    onAdd={async (file) => {
+                      await addFiles([file]);
+                    }}
+                    onSetCover={async (file, role) => {
+                      await addFiles([file], role);
+                    }}
+                    onReport={report}
+                  />
+                )}
+                {nav === "drafts" && (
+                  <section>
+                    <div className="pp-heading">
+                      <div>
+                        <h1>{t("wsDrafts")}</h1>
+                        <p>{t("wsDraftsHelp")}</p>
+                      </div>
+                      <div className="pp-actions">
+                        <button
+                          type="button"
+                          className="pp-primary"
+                          onClick={() =>
+                            void editor
+                              .open(emptyDraft(draft.contentType))
+                              .then(() => setNav("workbench"))
+                              .catch(report)
+                          }>
+                          {t("wsNewDraft")}
+                        </button>
+                        <button type="button" data-variant="secondary" onClick={() => void exportDraft()}>
+                          {t("wsExport")}
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="search"
+                      className="pp-search"
+                      aria-label={t("wsSearchDrafts")}
+                      placeholder={t("wsSearchDrafts")}
+                      value={draftQuery}
+                      onChange={(event) => setDraftQuery(event.target.value)}
+                    />
+                    {drafts
+                      .filter((item) =>
+                        `${item.title} ${item.content}`.toLowerCase().includes(draftQuery.toLowerCase()),
+                      )
+                      .map((item) => (
+                        <div className="pp-draft-row" key={item.id}>
+                          <div>
+                            <strong>{item.title || t("wsUntitled")}</strong>
+                            <p>
+                              {t(
+                                "wsDraftMeta",
+                                t(MODES[item.contentType]),
+                                dateLabel(item.updatedAt),
+                                item.version,
+                                item.platforms.length,
+                              )}
+                            </p>
+                            {item.publishResults?.length ? (
+                              <p className="pp-muted">
+                                {t("wsPublicationVersion", item.publicationVersion ?? item.version)} ·{" "}
+                                {t("wsPublicationResultsSaved")}
+                              </p>
+                            ) : null}
+                          </div>
+                          <div className="pp-draft-actions">
+                            <button
+                              type="button"
+                              data-variant="secondary"
+                              onClick={() =>
+                                void editor
+                                  .open(item)
+                                  .then(() => {
+                                    setView("master");
+                                    setNav("workbench");
+                                    setChecked(false);
+                                  })
+                                  .catch(report)
+                              }>
+                              {t("wsContinue")}
+                            </button>
+                            <button
+                              type="button"
+                              data-variant="secondary"
+                              onClick={() =>
+                                void editor
+                                  .open({
+                                    ...item,
+                                    id: crypto.randomUUID(),
+                                    version: 0,
+                                    createdAt: Date.now(),
+                                    autoPublish: false,
+                                    status: "draft",
+                                    publicationVersion: undefined,
+                                    publishResults: undefined,
+                                    publishedAt: undefined,
+                                  })
+                                  .then(() => {
+                                    editor.update({ title: t("wsCopyTitle", item.title) });
+                                    setNav("workbench");
+                                  })
+                                  .catch(report)
+                              }>
+                              {t("wsDuplicate")}
+                            </button>
+                            <button
+                              type="button"
+                              data-variant="secondary"
+                              className="pp-danger"
+                              data-action="delete-draft"
+                              data-draft-id={item.id}
+                              aria-label={`${t("wsDraftDelete")}：${item.title || t("wsUntitled")}`}
+                              onClick={() => void deleteDraftFromList(item)}>
+                              <Trash2 size={14} aria-hidden="true" />
+                              <span>{t("wsDraftDelete")}</span>
+                            </button>
+                          </div>
                         </div>
                       ))}
-                      <WorkspaceDetails
-                        draft={draft}
-                        urls={mediaUrls}
-                        busy={busy}
-                        nativeScheduleLabels={localized
-                          .filter((platform) => supportsNativeScheduling(platform.name))
-                          .map((platform) => platform.platformName)}
-                        onChange={editor.update}
-                        onCover={(file, role) => void addFiles([file], role)}
-                        onFormat={(format) =>
-                          editor.update({
-                            format,
-                            content: convertFormat(draft, format, mediaUrls),
-                            variants: Object.fromEntries(
-                              Object.entries(draft.variants).map(([id, value]) => [
-                                id,
-                                {
-                                  ...value,
-                                  ...(value.content === undefined
-                                    ? {}
-                                    : {
-                                        content: convertFormat({ ...draft, content: value.content }, format, mediaUrls),
-                                      }),
-                                },
-                              ]),
-                            ),
-                          })
-                        }
-                      />
-                      <p className="pp-muted">{t("wsStorageHelp")}</p>
-                    </section>
-                    <section className="pp-preview-col">
-                      <div className="pp-preview-heading">
-                        <strong>{t("wsPreview")}</strong>
-                        <select
-                          aria-label={t("wsPreviewChannel")}
-                          value={targetId}
-                          onChange={(event) => setTarget(event.target.value)}>
-                          <option value="" disabled>
-                            {t("wsChooseChannels")}
-                          </option>
-                          {selected.map((id) => (
-                            <option key={id} value={id}>
-                              {byId.get(id)?.platformName ?? id}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <article className="pp-native-card">
-                        {(() => {
-                          const previewAccount = targetId
-                            ? resolveSelectedAccountsForPlatform(
-                                targetId,
-                                draft.platformAccounts,
-                                connectedRecordsForPlatform(targetInfo),
-                              )[0]
-                            : undefined;
-                          const previewAvatar =
-                            previewAccount?.avatarUrl && /^https?:\/\//i.test(previewAccount.avatarUrl)
-                              ? previewAccount.avatarUrl
-                              : undefined;
-                          return (
-                            <div className="pp-native-author">
-                              <img
-                                src={previewAvatar || logo}
-                                className={previewAvatar ? "pp-native-avatar" : undefined}
-                                width={39}
-                                height={39}
-                                alt=""
-                                referrerPolicy="no-referrer"
-                                onError={(event) => {
-                                  if (event.currentTarget.src !== logo) {
-                                    event.currentTarget.src = logo;
-                                    event.currentTarget.classList.remove("pp-native-avatar");
-                                  }
-                                }}
-                              />
-                              <div>
-                                <strong>
-                                  {previewAccount?.username ??
-                                    targetInfo?.accountInfo?.username ??
-                                    t("wsPreviewAccount")}
-                                </strong>
-                                <small>
-                                  {targetInfo?.platformName ?? t("wsNoChannel")} · {t("wsPreviewDisclaimer")}
-                                </small>
-                              </div>
-                            </div>
-                          );
-                        })()}
-                        <h2>{variant.title || t("wsPreviewTitle")}</h2>
-                        {draft.contentType === "article" ? (
-                          <div
-                            className="pp-native-article"
-                            dangerouslySetInnerHTML={{
-                              __html: articleHtml({ content: variant.content ?? "", format: draft.format }, mediaUrls),
-                            }}
-                          />
-                        ) : (
-                          <p className="pp-native-text">{variant.content || t("wsPreviewEmpty")}</p>
-                        )}
-                        <p className="pp-native-tags">{(variant.tags ?? []).map((tag) => `#${tag}`).join("　")}</p>
-                        <div className="pp-native-media">
-                          {media
-                            .filter(() => draft.contentType !== "article")
-                            .map((file) =>
-                              file.type?.startsWith("image/") ? (
-                                <img key={file.url} src={mediaUrls[file.url]} alt={file.name} />
-                              ) : file.type?.startsWith("video/") ? (
-                                <video key={file.url} src={mediaUrls[file.url]} controls muted />
-                              ) : file.type?.startsWith("audio/") ? (
-                                // biome-ignore lint/a11y/useMediaCaption: Original local audio may not include a caption track.
-                                <audio key={file.url} src={mediaUrls[file.url]} controls aria-label={file.name} />
-                              ) : (
-                                <p key={file.url}>{file.name}</p>
-                              ),
-                            )}
-                        </div>
-                      </article>
-                      {targetId && (
-                        <div className="pp-backup-actions" style={{ marginTop: 10 }}>
-                          <button
-                            type="button"
-                            data-action="copy-channel-adapted"
-                            onClick={() => {
-                              const tagLine = (variant.tags ?? []).length
-                                ? `\n\n${(variant.tags ?? []).map((tg) => `#${tg}`).join(" ")}`
-                                : "";
-                              const combined =
-                                `${variant.title ? `${variant.title}\n\n` : ""}${variant.content ?? ""}${tagLine}`.trim();
-                              void navigator.clipboard
-                                .writeText(combined)
-                                .then(() => setNotice({ key: "wsAdaptedChannelCopied" }))
-                                .catch(report);
-                            }}>
-                            <Copy size={14} aria-hidden="true" />
-                            {t("wsCopyAdaptedChannel")}
+                    {drafts.length > 0 &&
+                      drafts.filter((item) =>
+                        `${item.title} ${item.content}`.toLowerCase().includes(draftQuery.toLowerCase()),
+                      ).length === 0 && (
+                        <div className="pp-empty">
+                          <p>{t("wsNoDraftMatches")}</p>
+                          <button type="button" data-action="clear-draft-search" onClick={() => setDraftQuery("")}>
+                            {t("wsClearDraftSearch")}
                           </button>
-                          {(() => {
-                            const studioHref = [targetInfo?.injectUrl, targetInfo?.homeUrl].find((u) =>
-                              /^https?:\/\//.test(u ?? ""),
-                            );
-                            return studioHref ? (
-                              <a
-                                className="pp-channel-open"
-                                data-action="open-target-studio"
-                                href={studioHref}
-                                target="_blank"
-                                rel="noopener noreferrer">
-                                {t("wsOpenCreatorStudio")}
-                              </a>
-                            ) : null;
-                          })()}
                         </div>
                       )}
-                    </section>
-                    {!isEmpty && (
-                      <aside className="pp-channels">
-                        <details className="pp-panel pp-settings-panel pp-channel-details">
-                          <summary>{t("wsChannelAccounts", selected.length)}</summary>
-                          <div className="pp-channel-list">
-                            {selected
-                              .map((id) => byId.get(id))
-                              .filter((platform): platform is PlatformInfo => Boolean(platform))
-                              .map((platform) => platformRow(platform))}
-                          </div>
-                          <button
-                            className="pp-catalog-button"
-                            type="button"
-                            data-action="open-catalog"
-                            onClick={openCatalog}>
-                            <Plus size={14} />
-                            {t("wsChooseChannels")}
-                          </button>
-                          <p className="pp-muted">
-                            {t("wsCatalogSummary", platforms.length, DIRECTORY_CHANNELS.length)}
-                          </p>
-                        </details>
-                        <div className="pp-readiness">
-                          <div className="pp-section-heading">
-                            <h2>{t("wsCheckHeading")}</h2>
-                            {checked && selected.length > 0 && (
-                              <span>
-                                {pendingChecks || unknownChecks
-                                  ? t("wsCheckSummary", selected.length, pendingChecks, unknownChecks)
-                                  : t("wsCheckAllClear", selected.length)}
-                              </span>
-                            )}
-                          </div>
-                          {!checked ? (
-                            <p className="pp-muted">{t("wsCheckHint")}</p>
-                          ) : !selected.length ? (
-                            <p>{t("wsChooseFirst")}</p>
-                          ) : (
-                            <div className="pp-check-chips">
-                              {issues.map((entry) => {
-                                const name = byId.get(entry.key)?.platformName ?? entry.key;
-                                const level = checkLevel(entry);
-                                const badge = checkBadge(entry);
-                                return (
-                                  <button
-                                    type="button"
-                                    key={entry.key}
-                                    data-check-channel={entry.key}
-                                    className={`pp-check-chip pp-check-chip-${level}`}
-                                    aria-pressed={targetId === entry.key}
-                                    aria-label={t("wsCheckChannel", name)}
-                                    title={checkText(entry)}
-                                    onClick={() => {
-                                      setTarget(entry.key);
-                                      setView("version");
-                                      requestAnimationFrame(() => {
-                                        document
-                                          .querySelector(".pp-channel-editor-switch")
-                                          ?.scrollIntoView({ behavior: "smooth", block: "center" });
-                                      });
-                                    }}>
-                                    <span className={`pp-dot pp-dot-${level}`} />
-                                    <span>{name}</span>
-                                    {badge && <em className={`pp-pill-badge pp-pill-${level}`}>{badge}</em>}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                        <WorkspacePublications
-                          draftId={draft.id}
-                          currentVersion={draft.version}
-                          names={Object.fromEntries(
-                            localized.map((platform) => [platform.name, platform.platformName]),
-                          )}
-                          compact
-                        />
-                      </aside>
-                    )}
-                  </div>
-                  <footer className="pp-bottom" ref={footerRef}>
-                    <div>
-                      <strong>{t("wsBottomHeading")}</strong>
-                      <p>{t("wsBottomHelp")}</p>
-                      <label className="pp-auto">
-                        <input
-                          type="checkbox"
-                          name="autoPublish"
-                          data-field="autoPublish"
-                          aria-label={t("wsAutoPublish")}
-                          checked={Boolean(draft.autoPublish)}
-                          onChange={(event) => editor.update({ autoPublish: event.target.checked })}
-                        />
-                        {t("wsAutoPublish")}
-                      </label>
-                      <details data-first-comment-disclosure style={{ marginTop: 8 }}>
-                        <summary style={{ cursor: "pointer", fontSize: 13 }}>
-                          {locale.toLowerCase().startsWith("zh")
-                            ? `自动首评 CTA（可选 · 外链放评论区防降权）${draft.firstComment?.trim() ? " · 已填写" : ""}`
-                            : `Auto First-Comment CTA (Optional · Keep links in comments)${draft.firstComment?.trim() ? " · Set" : ""}`}
-                        </summary>
-                        <div className="pp-field" style={{ marginTop: 6 }}>
-                          <label htmlFor="pp-compose-first-comment">
-                            {locale.toLowerCase().startsWith("zh")
-                              ? "主帖发布成功后自动追加第一条评论"
-                              : "Auto-posted as the first comment right after publishing"}
-                          </label>
-                          <textarea
-                            id="pp-compose-first-comment"
-                            name="firstComment"
-                            data-field="firstComment"
-                            rows={2}
-                            maxLength={1000}
-                            style={{ fontSize: 16 }}
-                            value={draft.firstComment ?? ""}
-                            onChange={(event) => editor.update({ firstComment: event.target.value })}
-                            placeholder={
-                              locale.toLowerCase().startsWith("zh")
-                                ? "例如：项目开源地址与文档见评论区：https://github.com/..."
-                                : "e.g. Open-source repo & docs link: https://github.com/..."
-                            }
+                    {!drafts.length && <p className="pp-empty">{t("wsNoDrafts")}</p>}
+                  </section>
+                )}
+                {nav === "channels" && (
+                  <section>
+                    <div className="pp-channels-head">
+                      <div>
+                        <h1>{t("wsChannels")}</h1>
+                        <p className="pp-muted">{t("wsChannelsSubtitle")}</p>
+                      </div>
+                      <div className="pp-channels-head-actions">
+                        <span className="pp-channels-stat" data-channels-connected-summary>
+                          <span
+                            className={`pp-dot ${liveConnectedPlatformCount > 0 ? "pp-dot-ok" : "pp-dot-warn"}`}
+                            aria-hidden="true"
                           />
-                        </div>
-                      </details>
-                      {draft.scheduledPublishTime ? (
-                        <p className="pp-muted">{t("wsScheduleNeedsConfirmation")}</p>
-                      ) : null}
-                      {draft.autoPublish ? (
-                        <>
-                          {unverifiedAutoTargets.length > 0 ? (
-                            <p className="pp-check-error" data-auto-publish-state="downgrade">
-                              {t("wsAutoPublishDowngrade", unverifiedAutoTargets.length)}
-                            </p>
-                          ) : selected.length > 0 ? (
-                            <p className="pp-notice" data-auto-publish-state="verified">
-                              {t("wsAutoPublishVerified")}
-                            </p>
-                          ) : null}
-                          <p className="pp-muted">{t("wsAutoPublishMatrix")}</p>
-                        </>
-                      ) : null}
-                    </div>
-                    <div className="pp-bottom-actions">
-                      <button type="button" data-action="check-draft" onClick={() => setChecked(true)}>
-                        {t("wsCheck")}
-                      </button>
-                      <button
-                        className="pp-primary"
-                        data-action="review-delivery"
-                        type="button"
-                        disabled={busy || !publishable}
-                        onClick={() => void preparePublish()}>
-                        <SquareArrowOutUpRight size={14} />
-                        {t("wsPublishNext")}
-                      </button>
-                    </div>
-                  </footer>
-                  {quickActions && !isEmpty && (
-                    // biome-ignore lint/a11y/useSemanticElements: the quick-action bar is a styled group, not a form fieldset.
-                    <div className="pp-quick-actions" role="group" aria-label={t("wsQuickActions")}>
-                      <button type="button" data-action="check-draft" onClick={() => setChecked(true)}>
-                        {t("wsCheck")}
-                      </button>
-                      <button
-                        type="button"
-                        className="pp-primary"
-                        data-action="review-delivery"
-                        disabled={busy || !publishable}
-                        onClick={() => void preparePublish()}>
-                        <SquareArrowOutUpRight size={14} />
-                        {t("wsPublishNext")}
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
-              {nav === "images" && (
-                <WorkspaceImages
-                  draft={draft}
-                  busy={busy}
-                  urls={mediaUrls}
-                  onAdd={async (file) => {
-                    await addFiles([file]);
-                  }}
-                  onSetCover={async (file, role) => {
-                    await addFiles([file], role);
-                  }}
-                  onReport={report}
-                />
-              )}
-              {nav === "drafts" && (
-                <section>
-                  <div className="pp-heading">
-                    <div>
-                      <h1>{t("wsDrafts")}</h1>
-                      <p>{t("wsDraftsHelp")}</p>
-                    </div>
-                    <div className="pp-actions">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void editor
-                            .open(emptyDraft(draft.contentType))
-                            .then(() => setNav("workbench"))
-                            .catch(report)
-                        }>
-                        {t("wsNewDraft")}
-                      </button>
-                      <button type="button" onClick={() => void exportDraft()}>
-                        {t("wsExport")}
-                      </button>
-                    </div>
-                  </div>
-                  <input
-                    type="search"
-                    className="pp-search"
-                    aria-label={t("wsSearchDrafts")}
-                    placeholder={t("wsSearchDrafts")}
-                    value={draftQuery}
-                    onChange={(event) => setDraftQuery(event.target.value)}
-                  />
-                  {drafts
-                    .filter((item) => `${item.title} ${item.content}`.toLowerCase().includes(draftQuery.toLowerCase()))
-                    .map((item) => (
-                      <div className="pp-draft-row" key={item.id}>
-                        <div>
-                          <strong>{item.title || t("wsUntitled")}</strong>
-                          <p>
-                            {t(
-                              "wsDraftMeta",
-                              t(MODES[item.contentType]),
-                              dateLabel(item.updatedAt),
-                              item.version,
-                              item.platforms.length,
-                            )}
-                          </p>
-                          {item.publishResults?.length ? (
-                            <p className="pp-muted">
-                              {t("wsPublicationVersion", item.publicationVersion ?? item.version)} ·{" "}
-                              {t("wsPublicationResultsSaved")}
-                            </p>
-                          ) : null}
-                        </div>
+                          {t("wsConnectedBadge", liveConnectedPlatformCount, liveConnectedRecords.length)}
+                        </span>
                         <button
                           type="button"
-                          onClick={() =>
-                            void editor
-                              .open(item)
-                              .then(() => {
-                                setView("master");
-                                setNav("workbench");
-                                setChecked(false);
-                              })
-                              .catch(report)
-                          }>
-                          {t("wsContinue")}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void editor
-                              .open({
-                                ...item,
-                                id: crypto.randomUUID(),
-                                version: 0,
-                                createdAt: Date.now(),
-                                autoPublish: false,
-                                status: "draft",
-                                publicationVersion: undefined,
-                                publishResults: undefined,
-                                publishedAt: undefined,
-                              })
-                              .then(() => {
-                                editor.update({ title: t("wsCopyTitle", item.title) });
-                                setNav("workbench");
-                              })
-                              .catch(report)
-                          }>
-                          {t("wsDuplicate")}
+                          data-action="refresh-accounts"
+                          disabled={refreshingAccounts}
+                          aria-busy={refreshingAccounts}
+                          onClick={() => void refreshChannelAccounts()}>
+                          <RefreshCw
+                            size={14}
+                            className={refreshingAccounts ? "pp-spin" : undefined}
+                            aria-hidden="true"
+                          />
+                          {t("wsRefreshAccounts")}
                         </button>
                       </div>
-                    ))}
-                  {drafts.length > 0 &&
-                    drafts.filter((item) =>
-                      `${item.title} ${item.content}`.toLowerCase().includes(draftQuery.toLowerCase()),
-                    ).length === 0 && (
-                      <div className="pp-empty">
-                        <p>{t("wsNoDraftMatches")}</p>
-                        <button type="button" data-action="clear-draft-search" onClick={() => setDraftQuery("")}>
-                          {t("wsClearDraftSearch")}
-                        </button>
-                      </div>
-                    )}
-                  {!drafts.length && <p className="pp-empty">{t("wsNoDrafts")}</p>}
-                </section>
-              )}
-              {nav === "channels" && (
-                <section>
-                  <div className="pp-channels-head">
-                    <div>
-                      <h1>{t("wsChannels")}</h1>
-                      <p className="pp-muted">{t("wsChannelsSubtitle")}</p>
                     </div>
-                    <div className="pp-channels-head-actions">
-                      <span className="pp-channels-stat" data-channels-connected-summary>
-                        <span
-                          className={`pp-dot ${liveConnectedPlatformCount > 0 ? "pp-dot-ok" : "pp-dot-warn"}`}
-                          aria-hidden="true"
-                        />
-                        {t("wsConnectedBadge", liveConnectedPlatformCount, liveConnectedRecords.length)}
-                      </span>
-                      <button
-                        type="button"
-                        data-action="refresh-accounts"
-                        disabled={refreshingAccounts}
-                        aria-busy={refreshingAccounts}
-                        onClick={() => void refreshChannelAccounts()}>
-                        <RefreshCw
-                          size={14}
-                          className={refreshingAccounts ? "pp-spin" : undefined}
-                          aria-hidden="true"
-                        />
-                        {t("wsRefreshAccounts")}
-                      </button>
-                    </div>
-                  </div>
-                  <p className="pp-muted">
-                    {catalogKind === "all"
-                      ? t("wsCatalogDedupSummary", uniquePlatformTotal, platforms.length, DIRECTORY_CHANNELS.length)
-                      : t("wsCatalogSummary", platforms.length, DIRECTORY_CHANNELS.length)}
-                  </p>
-                  {catalog(true)}
-                </section>
-              )}
-              {nav === "progress" && (
-                <>
-                  <WorkspacePublications
-                    names={Object.fromEntries(localized.map((platform) => [platform.name, platform.platformName]))}
+                    <p className="pp-muted">
+                      {catalogKind === "all"
+                        ? t("wsCatalogDedupSummary", uniquePlatformTotal, platforms.length, DIRECTORY_CHANNELS.length)
+                        : t("wsCatalogSummary", platforms.length, DIRECTORY_CHANNELS.length)}
+                    </p>
+                    {catalog(true)}
+                  </section>
+                )}
+                {nav === "progress" && (
+                  <>
+                    <WorkspacePublications
+                      names={Object.fromEntries(localized.map((platform) => [platform.name, platform.platformName]))}
+                    />
+                    <details>
+                      <summary>{t("wsPublicationOpenTabs")}</summary>
+                      <TabsManager />
+                    </details>
+                  </>
+                )}
+                {nav === "agents" && (
+                  <WorkspaceAgents
+                    onOpenWorkbench={() => void navigate("workbench")}
+                    onOpenDraft={(staged) => {
+                      void editor
+                        .open(staged)
+                        .then(() => navigate("workbench"))
+                        .catch(report);
+                    }}
                   />
-                  <details>
-                    <summary>{t("wsPublicationOpenTabs")}</summary>
-                    <TabsManager />
-                  </details>
-                </>
-              )}
-              {nav === "agents" && (
-                <WorkspaceAgents
-                  onOpenWorkbench={() => void navigate("workbench")}
-                  onOpenDraft={(staged) => {
-                    void editor
-                      .open(staged)
-                      .then(() => navigate("workbench"))
-                      .catch(report);
-                  }}
-                />
-              )}
-              {nav === "settings" && (
-                <WorkspaceSettings theme={theme} onTheme={applyTheme} onClearDraft={() => void clearDraftAndCache()} />
-              )}
-            </>
-          )}
-        </div>
-      </main>
-      {catalogOpen && (
-        <dialog
-          className="pp-dialog"
-          ref={bindCatalog}
-          aria-label={t("wsChannels")}
-          onClose={() => setCatalogOpen(false)}
-          onCancel={() => setCatalogOpen(false)}>
-          <div className="pp-dialog-head">
-            <div>
-              <h2>{t("wsChannels")}</h2>
-              <p>{t("wsCatalogSummary", platforms.length, DIRECTORY_CHANNELS.length)}</p>
-            </div>
-            <button type="button" aria-label={t("wsClose")} onClick={() => dialog.current?.close()}>
-              <X />
-            </button>
-          </div>
-          <div className="pp-dialog-body">{catalog(false)}</div>
-          <div className="pp-dialog-foot">
-            <span>{t("wsSelectedCount", selected.length)}</span>
-            <button type="button" className="pp-primary" onClick={() => dialog.current?.close()}>
-              {t("wsDone")}
-            </button>
-          </div>
-        </dialog>
-      )}
-      {publication && (
-        <dialog
-          className="pp-dialog"
-          ref={bindPublish}
-          aria-label={t("wsPublishHeading")}
-          onClose={() => setPublication(null)}
-          onCancel={(event) => {
-            if (busy) event.preventDefault();
-            else setPublication(null);
-          }}>
-          <div className="pp-dialog-head">
-            <div>
-              <h2>{t("wsPublishHeading")}</h2>
-              <p>{t("wsPublishHelp")}</p>
-            </div>
-            <button
-              type="button"
-              aria-label={t("wsClose")}
-              disabled={busy}
-              onClick={() => publishDialog.current?.close()}>
-              <X />
-            </button>
-          </div>
-          <div className="pp-dialog-body">
-            <h3>{publication.title || t("wsUntitled")}</h3>
-            <p className={publication.request.isAutoPublish ? "pp-check-error" : "pp-muted"}>
-              {t(publication.request.isAutoPublish ? "wsAutoWarning" : "wsManualPublish")}
-            </p>
-            {"scheduledPublishTime" in publication.request.data && publication.request.data.scheduledPublishTime && (
-              <div className="pp-notice">
-                <strong>{dateLabel(publication.request.data.scheduledPublishTime)}</strong>
-                <p>{t("wsScheduleNeedsConfirmation")}</p>
-                <p>{t("wsSchedulePlatformAccepted")}</p>
-              </div>
+                )}
+                {nav === "settings" && (
+                  <WorkspaceSettings
+                    theme={theme}
+                    onTheme={applyTheme}
+                    onClearDraft={() => void clearDraftAndCache()}
+                  />
+                )}
+              </>
             )}
-            <div className="pp-channel-list">
-              {publication.request.platforms.map((item, idx) => {
-                const targetPlatform = byId.get(item.name);
-                const acctDisplay = item.accountName || targetPlatform?.accountInfo?.username;
-                const matchedAcct = item.accountId
-                  ? allConnectedRecords.find((r) => r.id === item.accountId)
-                  : undefined;
-                return (
-                  <div className="pp-channel" key={`${item.name}-${item.accountId ?? idx}`}>
-                    <span className="pp-channel-copy">
-                      <strong>
-                        {targetPlatform?.platformName ?? item.name}
-                        {acctDisplay ? ` · ${acctDisplay}` : ""}
-                      </strong>
-                      <small>
-                        {acctDisplay
-                          ? `${t("wsCachedAccount", acctDisplay)}${matchedAcct?.profileLabel ? ` (${matchedAcct.profileLabel})` : ""}`
-                          : t("wsAccountUnknown")}
-                      </small>
-                      {publication.targets
-                        .filter((target) => target.platform === item.name && target.url)
-                        .map((target) => (
-                          <small key={target.url}>{t("wsTargetWillOpen", target.url!)}</small>
-                        ))}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-            <p className="pp-muted">{t("wsPublishDisclaimer")}</p>
           </div>
-          <div className="pp-dialog-foot">
-            <button
-              type="button"
-              data-action="cancel-delivery"
-              disabled={busy}
-              onClick={() => publishDialog.current?.close()}>
-              {t("wsCancel")}
-            </button>
-            <button
-              type="button"
-              className="pp-primary"
-              data-action="confirm-delivery"
-              disabled={busy}
-              onClick={() => void confirmPublish()}>
-              {t("wsPublishConfirm")}
-            </button>
-          </div>
-        </dialog>
-      )}
-      {versions && (
-        <dialog
-          className="pp-history"
-          ref={bindHistory}
-          aria-label={t("wsHistory")}
-          onClose={() => setVersions(null)}
-          onCancel={() => setVersions(null)}>
-          <div className="pp-history-panel">
+        </main>
+        {catalogOpen && (
+          <dialog
+            className="pp-dialog"
+            ref={bindCatalog}
+            aria-label={t("wsChannels")}
+            onClose={() => setCatalogOpen(false)}
+            onCancel={() => setCatalogOpen(false)}>
             <div className="pp-dialog-head">
-              <h2>{t("wsHistory")}</h2>
-              <button type="button" aria-label={t("wsClose")} onClick={() => setVersions(null)}>
+              <div>
+                <h2>{t("wsChannels")}</h2>
+                <p>{t("wsCatalogSummary", platforms.length, DIRECTORY_CHANNELS.length)}</p>
+              </div>
+              <button type="button" aria-label={t("wsClose")} onClick={() => dialog.current?.close()}>
                 <X />
               </button>
             </div>
-            <p className="pp-muted">{t("wsHistoryHelp")}</p>
-            {versions.length ? (
-              versions.map((version) => (
-                <section className="pp-history-row" key={version.id}>
-                  <div>
-                    <strong>{t("wsVersionNumber", version.version)}</strong>
-                    <small>{dateLabel(version.createdAt)}</small>
-                  </div>
-                  <h3>{version.title || t("wsUntitled")}</h3>
-                  <pre>{version.content}</pre>
-                  <button type="button" onClick={() => void restore(version)}>
-                    {t("wsRestore")}
-                  </button>
-                </section>
-              ))
-            ) : (
-              <p>{t("wsHistoryEmpty")}</p>
-            )}
-          </div>
-        </dialog>
-      )}
-      <AiImageDialog
-        open={imageOpen}
-        onClose={() => setImageOpen(false)}
-        draftId={draft?.id ?? ""}
-        contentType={draft?.contentType ?? "dynamic"}
-        defaultPrompt={draft ? [draft.title, draft.content].filter(Boolean).join(" · ").slice(0, 200) : ""}
-        onInsert={async (file, target: ImageTarget) => {
-          if (target === "media") await addFiles([file]);
-          else await addFiles([file], target as CoverRole);
-        }}
-        onReport={report}
-      />
-    </div>
+            <div className="pp-dialog-body">{catalog(false)}</div>
+            <div className="pp-dialog-foot">
+              <span>{t("wsSelectedCount", selected.length)}</span>
+              <button type="button" className="pp-primary" onClick={() => dialog.current?.close()}>
+                {t("wsDone")}
+              </button>
+            </div>
+          </dialog>
+        )}
+        {publication && (
+          <dialog
+            className="pp-dialog"
+            ref={bindPublish}
+            aria-label={t("wsPublishHeading")}
+            onClose={() => setPublication(null)}
+            onCancel={(event) => {
+              if (busy) event.preventDefault();
+              else setPublication(null);
+            }}>
+            <div className="pp-dialog-head">
+              <div>
+                <h2>{t("wsPublishHeading")}</h2>
+                <p>{t("wsPublishHelp")}</p>
+              </div>
+              <button
+                type="button"
+                aria-label={t("wsClose")}
+                disabled={busy}
+                onClick={() => publishDialog.current?.close()}>
+                <X />
+              </button>
+            </div>
+            <div className="pp-dialog-body">
+              <h3>{publication.title || t("wsUntitled")}</h3>
+              <p className={publication.request.isAutoPublish ? "pp-check-error" : "pp-muted"}>
+                {t(publication.request.isAutoPublish ? "wsAutoWarning" : "wsManualPublish")}
+              </p>
+              {"scheduledPublishTime" in publication.request.data && publication.request.data.scheduledPublishTime && (
+                <div className="pp-notice">
+                  <strong>{dateLabel(publication.request.data.scheduledPublishTime)}</strong>
+                  <p>{t("wsScheduleNeedsConfirmation")}</p>
+                  <p>{t("wsSchedulePlatformAccepted")}</p>
+                </div>
+              )}
+              <div className="pp-channel-list">
+                {publication.request.platforms.map((item, idx) => {
+                  const targetPlatform = byId.get(item.name);
+                  const acctDisplay = item.accountName || targetPlatform?.accountInfo?.username;
+                  const matchedAcct = item.accountId
+                    ? allConnectedRecords.find((r) => r.id === item.accountId)
+                    : undefined;
+                  return (
+                    <div className="pp-channel" key={`${item.name}-${item.accountId ?? idx}`}>
+                      <span className="pp-channel-copy">
+                        <strong>
+                          {targetPlatform?.platformName ?? item.name}
+                          {acctDisplay ? ` · ${acctDisplay}` : ""}
+                        </strong>
+                        <small>
+                          {acctDisplay
+                            ? `${t("wsCachedAccount", acctDisplay)}${matchedAcct?.profileLabel ? ` (${matchedAcct.profileLabel})` : ""}`
+                            : t("wsAccountUnknown")}
+                        </small>
+                        {publication.targets
+                          .filter((target) => target.platform === item.name && target.url)
+                          .map((target) => (
+                            <small key={target.url}>{t("wsTargetWillOpen", target.url!)}</small>
+                          ))}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="pp-muted">{t("wsPublishDisclaimer")}</p>
+            </div>
+            <div className="pp-dialog-foot">
+              <button
+                type="button"
+                data-action="cancel-delivery"
+                disabled={busy}
+                onClick={() => publishDialog.current?.close()}>
+                {t("wsCancel")}
+              </button>
+              <button
+                type="button"
+                className="pp-primary"
+                data-action="confirm-delivery"
+                disabled={busy}
+                onClick={() => void confirmPublish()}>
+                {t("wsPublishConfirm")}
+              </button>
+            </div>
+          </dialog>
+        )}
+        {versions && (
+          <dialog
+            className="pp-history"
+            ref={bindHistory}
+            aria-label={t("wsHistory")}
+            onClose={() => setVersions(null)}
+            onCancel={() => setVersions(null)}>
+            <div className="pp-history-panel">
+              <div className="pp-dialog-head">
+                <h2>{t("wsHistory")}</h2>
+                <button type="button" aria-label={t("wsClose")} onClick={() => setVersions(null)}>
+                  <X />
+                </button>
+              </div>
+              <p className="pp-muted">{t("wsHistoryHelp")}</p>
+              {versions.length ? (
+                versions.map((version) => (
+                  <section className="pp-history-row" key={version.id}>
+                    <div>
+                      <strong>{t("wsVersionNumber", version.version)}</strong>
+                      <small>{dateLabel(version.createdAt)}</small>
+                    </div>
+                    <h3>{version.title || t("wsUntitled")}</h3>
+                    <pre>{version.content}</pre>
+                    <button type="button" onClick={() => void restore(version)}>
+                      {t("wsRestore")}
+                    </button>
+                  </section>
+                ))
+              ) : (
+                <p>{t("wsHistoryEmpty")}</p>
+              )}
+            </div>
+          </dialog>
+        )}
+        <AiImageDialog
+          open={imageOpen}
+          onClose={() => setImageOpen(false)}
+          draftId={draft?.id ?? ""}
+          contentType={draft?.contentType ?? "dynamic"}
+          defaultPrompt={draft ? [draft.title, draft.content].filter(Boolean).join(" · ").slice(0, 200) : ""}
+          onInsert={async (file, target: ImageTarget) => {
+            if (target === "media") await addFiles([file]);
+            else await addFiles([file], target as CoverRole);
+          }}
+          onReport={report}
+        />
+      </div>
+    </>
   );
 }

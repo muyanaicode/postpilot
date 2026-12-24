@@ -1,7 +1,21 @@
 import type { DynamicData, FileData, SyncData } from "../common";
 
 export async function DynamicThreads(data: SyncData) {
-  const { title, content, images, videos, tags } = data.data as DynamicData;
+  const payload = data.data as Partial<DynamicData & { video?: FileData }>;
+  const title = payload.title || "";
+  const content = payload.content || "";
+  const tags = Array.isArray(payload.tags) ? payload.tags : [];
+  const images = Array.isArray(payload.images) ? payload.images : [];
+  const seenVideo = new Set<string>();
+  const videos = [
+    ...(Array.isArray(payload.videos) ? payload.videos : []),
+    ...(payload.video ? [payload.video] : []),
+  ].filter((item) => {
+    const key = item.originUrl || item.url || item.name;
+    if (!key || seenVideo.has(key)) return false;
+    seenVideo.add(key);
+    return true;
+  });
 
   const sleep = (ms: number) =>
     new Promise<void>((resolve) => {
@@ -64,6 +78,21 @@ export async function DynamicThreads(data: SyncData) {
   }
 
   async function readMediaAsFile(media: FileData): Promise<File | null> {
+    const reader = (
+      window as unknown as {
+        __ppReadBridgeFile?: (
+          item: { url?: string; originUrl?: string; name?: string; type?: string },
+          name: string,
+          type: string,
+        ) => Promise<File | null>;
+      }
+    ).__ppReadBridgeFile;
+    if (typeof reader === "function") {
+      const streamed = await reader(media, media.name || "media", media.type || "application/octet-stream").catch(
+        () => null,
+      );
+      if (streamed) return streamed;
+    }
     const candidates = [media.url, media.originUrl].filter(
       (u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx,
     );
@@ -91,12 +120,12 @@ export async function DynamicThreads(data: SyncData) {
     if (findCreateIcon()) return false;
     if (document.querySelector('div[contenteditable="true"][aria-placeholder]')) return false;
     const hasLoginBtn = Boolean(
-      document.querySelector('a[href*="/login"], a[href*="instagram.com/accounts/login"], button[type="submit"]'),
+      document.querySelector('a[href*="/login"], a[href*="instagram.com/accounts/login"], input[type="password"]'),
     );
     const bodyText = document.body?.innerText || "";
     return (
       hasLoginBtn ||
-      /Log in with Instagram|Continue with Instagram|Sign up with Instagram|Log in to Threads|登录|使用 Instagram 登录|登录 Threads/i.test(
+      /Log in with Instagram|Continue with Instagram|Sign up with Instagram|Log in to Threads|登录 Threads|使用 Instagram 登录/i.test(
         bodyText,
       )
     );
@@ -134,25 +163,47 @@ export async function DynamicThreads(data: SyncData) {
     return waitForElement(selector, timeout).catch(() => null);
   }
 
-  // Threads 的入口图标是 svg[aria-label],按 UI 语言不同走不同字符串
+  // Threads 的入口图标是 svg[aria-label] 或导航按钮,按 UI 语言不同走不同字符串
   function findCreateIcon(): HTMLElement | null {
-    const labels = ["创建", "建立", "Create", "新貼文", "New post"];
+    const labels = ["创建", "建立", "Create", "新貼文", "New post", "New thread", "新串文", "写帖子", "Post"];
     for (const label of labels) {
       const svg = document.querySelector(`svg[aria-label="${label}"]`);
-      if (svg) return svg.closest("a, div, button") as HTMLElement | null;
+      if (svg)
+        return (svg.closest('a, button, div[role="button"], div[role="link"]') ||
+          svg.parentElement) as HTMLElement | null;
     }
-    return null;
+    const intentLink = document.querySelector<HTMLElement>('a[href*="/intent/post"]');
+    if (intentLink) return intentLink;
+    return (
+      Array.from(document.querySelectorAll<HTMLElement>('button, div[role="button"]')).find((el) => {
+        const text = (el.textContent || "").trim();
+        return /^(?:New thread|New post|Start a thread|有什么新鲜事|What's new\?)$/i.test(text);
+      }) || null
+    );
   }
 
-  async function findMediaFileInput(): Promise<HTMLInputElement | null> {
-    const selectors = [
-      'input[type="file"][accept="image/avif,image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm"]',
-      'input[type="file"][accept*="image/jpeg"][accept*="video/mp4"]',
-      'input[type="file"][accept*="image/"][accept*="video/"]',
-    ];
-    for (const selector of selectors) {
-      const input = document.querySelector(selector) as HTMLInputElement | null;
-      if (input) return input;
+  async function findMediaFileInput(dialog: ParentNode, preferVideo: boolean): Promise<HTMLInputElement | null> {
+    const selectors = preferVideo
+      ? [
+          'input[type="file"][accept*="video/mp4"]',
+          'input[type="file"][accept*="video/"]',
+          'input[type="file"][accept="image/avif,image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm"]',
+          'input[type="file"][accept*="image/jpeg"][accept*="video/mp4"]',
+          'input[type="file"][accept*="image/"][accept*="video/"]',
+          'input[type="file"]',
+        ]
+      : [
+          'input[type="file"][accept="image/avif,image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm"]',
+          'input[type="file"][accept*="image/jpeg"][accept*="video/mp4"]',
+          'input[type="file"][accept*="image/"][accept*="video/"]',
+          'input[type="file"][accept*="image/"]',
+          'input[type="file"]',
+        ];
+    for (const scope of [dialog, document]) {
+      for (const selector of selectors) {
+        const input = scope.querySelector(selector) as HTMLInputElement | null;
+        if (input) return input;
+      }
     }
     for (const selector of selectors) {
       const input = (await waitForElementOptional(selector, 3000)) as HTMLInputElement | null;
@@ -201,14 +252,34 @@ export async function DynamicThreads(data: SyncData) {
       return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
     }
 
-    // 等待并点击占位元素(可能是占位帖编辑区,也可能是顶部 Create 图标)
-    const composeIcon = findCreateIcon();
+    // 等待并点击占位元素(可能是占位帖编辑区,也可能是顶部/侧栏 Create 图标)
+    let composeIcon: HTMLElement | null = null;
+    const iconDeadline = Date.now() + 10_000;
+    while (Date.now() < iconDeadline) {
+      if (isLoginRequired()) {
+        return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
+      }
+      composeIcon = findCreateIcon();
+      if (composeIcon) break;
+      if (
+        document.querySelector(
+          'div[aria-label="文本栏为空白。请输入内容，撰写新帖子。"], div[contenteditable="true"][aria-placeholder]',
+        )
+      ) {
+        break;
+      }
+      await sleep(500);
+    }
     if (composeIcon) {
       composeIcon.click();
-      await sleep(2000);
+      await waitForElementOptional(
+        'div[role="dialog"] div[contenteditable="true"], div[contenteditable="true"][aria-placeholder]',
+        8000,
+      );
+      await sleep(800);
     } else {
       const placeholder = (await waitForElementOptional(
-        'div[aria-label="文本栏为空白。请输入内容，撰写新帖子。"], div[contenteditable="true"][aria-placeholder]',
+        'div[aria-label="文本栏为空白。请输入内容，撰写新帖子。"], div[contenteditable="true"][aria-placeholder], div[contenteditable="true"][role="textbox"]',
         8000,
       )) as HTMLElement | null;
       if (!placeholder) {
@@ -219,22 +290,38 @@ export async function DynamicThreads(data: SyncData) {
         };
       }
       placeholder.click();
-      await sleep(2000);
+      await sleep(1500);
     }
     const dialog = document.querySelector("div[role='dialog']") || document.body;
-    // 参考 88e6c 用 aria-placeholder 精确定位编辑器（threads.com 英文界面为 What's new? / Write a caption）
-    const editorPlaceholders = ["What's new?", "Write a caption", "有什么新鲜事吗？", "撰寫說明文字"];
-    const placeholderEditor = Array.from(dialog.querySelectorAll<HTMLElement>('div[contenteditable="true"]')).find(
-      (el) => {
+    const startedInDialog = Boolean(document.querySelector("div[role='dialog']"));
+    // 用 aria-placeholder 精确定位编辑器（threads.com 英文界面为 What's new? / Start a thread / Write a caption）
+    const editorPlaceholders = [
+      "What's new?",
+      "Start a thread",
+      "Write a caption",
+      "有什么新鲜事吗？",
+      "有什麼新鮮事嗎？",
+      "撰寫說明文字",
+      "撰写新帖子",
+    ];
+    const editorDeadline = Date.now() + 10_000;
+    let editor: HTMLElement | null = null;
+    while (Date.now() < editorDeadline) {
+      const activeDialog = document.querySelector("div[role='dialog']") || dialog;
+      const placeholderEditor = Array.from(
+        activeDialog.querySelectorAll<HTMLElement>('div[contenteditable="true"]'),
+      ).find((el) => {
         const placeholder = el.getAttribute("aria-placeholder");
         return editorPlaceholders.some((text) => placeholder?.includes(text));
-      },
-    );
-    // 查找并填写帖子内容,优先用 contenteditable 通用选择器,再回退到旧的中文 aria-label
-    const editor = (placeholderEditor ||
-      dialog.querySelector('div[contenteditable="true"][aria-placeholder]') ||
-      dialog.querySelector('div[contenteditable="true"]') ||
-      dialog.querySelector('div[aria-label="文本栏为空白。请输入内容，撰写新帖子。"]')) as HTMLElement | null;
+      });
+      editor = (placeholderEditor ||
+        activeDialog.querySelector('div[contenteditable="true"][aria-placeholder]') ||
+        activeDialog.querySelector('div[contenteditable="true"][role="textbox"]') ||
+        activeDialog.querySelector('div[contenteditable="true"]') ||
+        activeDialog.querySelector('div[aria-label="文本栏为空白。请输入内容，撰写新帖子。"]')) as HTMLElement | null;
+      if (editor) break;
+      await sleep(500);
+    }
     if (!editor) {
       return {
         postpilotPrepared: false,
@@ -255,11 +342,12 @@ export async function DynamicThreads(data: SyncData) {
 
     console.debug("成功填入Threads内容");
 
-    const mediaFiles = [...(images || []), ...(videos || [])].slice(0, 20);
+    const mediaFiles = [...images, ...videos].slice(0, 20);
     const requestedMediaCount = mediaFiles.length;
     let attachedMediaCount = 0;
     if (mediaFiles.length > 0) {
-      const fileInput = await findMediaFileInput();
+      const activeDialog = document.querySelector("div[role='dialog']") || dialog;
+      const fileInput = await findMediaFileInput(activeDialog, videos.length > 0);
 
       if (!fileInput) {
         return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "upload_failed" };
@@ -285,7 +373,7 @@ export async function DynamicThreads(data: SyncData) {
       return { postpilotPrepared: true, postpilotPublished: false };
     }
 
-    await sleep(5000);
+    await sleep(videos.length > 0 ? 8000 : 4000);
     if (requestedMediaCount > 0 && attachedMediaCount !== requestedMediaCount) {
       return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "upload_failed" };
     }
@@ -293,7 +381,8 @@ export async function DynamicThreads(data: SyncData) {
     let publishElement: HTMLElement | null = null;
     const readyDeadline = Date.now() + 90_000;
     while (Date.now() < readyDeadline) {
-      const candidate = findPublishElement(dialog);
+      const activeDialog = document.querySelector("div[role='dialog']") || dialog;
+      const candidate = findPublishElement(activeDialog);
       if (
         candidate &&
         candidate.getAttribute("aria-disabled") !== "true" &&
@@ -307,23 +396,47 @@ export async function DynamicThreads(data: SyncData) {
 
     if (publishElement) {
       publishElement.click();
-    } else {
+    } else if (videos.length === 0) {
       dispatchPublishShortcut(editor);
+    } else {
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_button_disabled" };
     }
 
+    const existingPostLinks = new Set(
+      Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/post/"]')).map((a) => a.href),
+    );
     let confirmed = false;
+    let postpilotUrl: string | undefined;
     for (let i = 0; i < 90; i++) {
       await sleep(1000);
       const stillDialog = Boolean(document.querySelector("div[role='dialog']"));
-      const txt = document.body?.innerText || "";
-      if (!stillDialog || /Posted|已发布|已發佈/i.test(txt)) {
+      const toastText = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="alert"], [role="status"], [data-testid*="toast"]'),
+      )
+        .map((n) => n.textContent || "")
+        .join(" ");
+      const hasError = /couldn't post|failed to post|something went wrong|发布失败|發佈失敗|请重试/i.test(toastText);
+      if (hasError) {
+        return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_unconfirmed" };
+      }
+      const newPostLink = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/post/"]')).find(
+        (a) => /threads\.(?:com|net)\/@[^/]+\/post\/[A-Za-z0-9_-]+/i.test(a.href) && !existingPostLinks.has(a.href),
+      );
+      if (/Posted|已发布|已發佈|View post|查看帖子/i.test(toastText)) {
         confirmed = true;
+        postpilotUrl = newPostLink?.href;
+        break;
+      }
+      if (startedInDialog && !stillDialog && i >= 1 && !hasError) {
+        confirmed = true;
+        postpilotUrl = newPostLink?.href;
         break;
       }
     }
     return {
       postpilotPrepared: true,
       postpilotPublished: confirmed,
+      ...(postpilotUrl ? { postpilotUrl } : {}),
       postpilotReason: confirmed ? "published_confirmed" : "publish_unconfirmed",
     };
   } catch (error) {

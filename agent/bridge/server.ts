@@ -292,7 +292,7 @@ async function dispatchScheduledJobToExtension(input: {
       };
     }
     const blockingReason =
-      /^(?:login_required|captcha_required|qr_required|sms_required|account_restricted|upload_failed|upload_timeout|daily_quota_reached)$/i.test(
+      /^(?:login_required|captcha_required|qr_required|sms_required|account_restricted|upload_failed|upload_timeout|daily_quota_reached|media_required_missing)$/i.test(
         target.reason || "",
       );
     if (

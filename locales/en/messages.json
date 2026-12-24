@@ -43,14 +43,6 @@
     "message": "Sync Publish",
     "description": "Sync publish button tooltip text"
   },
-  "popupBubbleboxTooltip": {
-    "message": "Bubblebox",
-    "description": "Tooltip text for the bubblebox button"
-  },
-  "popupGiftTooltip": {
-    "message": "Gift",
-    "description": "Tooltip text for the gift button"
-  },
   "popupDefaultNickname": {
     "message": "No Nickname Set",
     "description": "Default nickname text"
@@ -139,14 +131,6 @@
     "message": "Here you can manage the data to be synced",
     "description": "Sync settings page description"
   },
-  "optionsGiftSyncTooltip": {
-    "message": "This will sync your gift data, including captain's log records",
-    "description": "Gift sync tooltip"
-  },
-  "optionsGiftSync": {
-    "message": "Gift Data Sync",
-    "description": "Gift sync option"
-  },
   "optionsSyncedAt": {
     "message": "Synced At",
     "description": "Last sync time label"
@@ -177,7 +161,7 @@
   },
   "optionsLogin2SOMEren": {
     "message": "Please login to PostPilot",
-    "description": "Login to Multipost prompt"
+    "description": "Login to PostPilot prompt"
   },
   "optionsNotBoundBilibili": {
     "message": "Not Bound to Bilibili",
@@ -206,22 +190,6 @@
   "optionsSyncPaused": {
     "message": "Sync paused",
     "description": "Text prompt for sync paused"
-  },
-  "optionsGuardListSyncTooltip": {
-    "message": "This will sync your current guard list",
-    "description": "Tooltip text for guard list sync"
-  },
-  "optionsGuardListSync": {
-    "message": "Guard List Sync",
-    "description": "Guard list sync option"
-  },
-  "optionsDanmuTokenSyncTooltip": {
-    "message": "This will sync your danmu identity information",
-    "description": "Tooltip text for danmu token sync"
-  },
-  "optionsDanmuTokenSync": {
-    "message": "Danmu Identity Sync",
-    "description": "Danmu token sync option"
   },
   "optionsSessionSyncTooltip": {
     "message": "This will sync your live session data",
@@ -753,10 +721,6 @@
     "message": "Toutiao",
     "description": "Platform name for Toutiao"
   },
-  "optionsQQGroup": {
-    "message": "QQ Group",
-    "description": "QQ group number"
-  },
   "platformThreads": {
     "message": "Threads",
     "description": "Platform name for Threads"
@@ -822,10 +786,6 @@
   "popupLoadingMessage": {
     "message": "Opening application...",
     "description": "Loading message"
-  },
-  "optionsQQGroupTitle": {
-    "message": "QQ Group",
-    "description": "Title for QQ group popover"
   },
   "optionsEmailTitle": {
     "message": "Email Support",
@@ -1197,6 +1157,9 @@
   },
   "ppLintImages": {
     "message": "Images $1/$2"
+  },
+  "ppLintImagesMin": {
+    "message": "At least $2 image(s) required ($1 added)"
   },
   "ppLintEmpty": {
     "message": "Content is empty"

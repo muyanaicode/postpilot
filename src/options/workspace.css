@@ -1746,9 +1746,23 @@
   margin-bottom: 15px;
   font-size: 13px;
 }
-.pp-error button {
-  display: block;
+.pp-blocked-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 8px;
+}
+.pp-draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: none;
+  align-items: center;
+}
+.pp-draft-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .pp-notice {
   display: block;
@@ -1773,6 +1787,7 @@
 }
 .pp-draft-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   padding: 14px;
@@ -2479,20 +2494,74 @@ dialog::backdrop {
     animation: none;
   }
 }
+.pp-workbench a.pp-primary,
+.pp-workbench a.pp-link-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.pp-workbench a.pp-link-button {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+}
+.pp-workbench a.pp-link-button:hover {
+  background: var(--accent-soft);
+  border-color: var(--line-strong);
+}
+.pp-tier-highlights {
+  grid-column: 1 / -1;
+  margin: 4px 0 0;
+  padding-inline-start: 18px;
+  display: grid;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.pp-tier-highlights li {
+  display: list-item;
+  padding: 0;
+  border: 0;
+}
 @media (max-width: 480px) {
-  .pp-workbench input,
-  .pp-workbench textarea,
-  .pp-workbench select {
+  .pp-workbench :where(input, textarea, select) {
     font-size: 16px !important;
   }
-  .pp-rail nav button,
-  .pp-dialog-tools select,
-  .pp-search-label input,
-  .pp-search,
-  .pp-bottom-actions button {
+  .pp-workbench
+    :where(
+      button,
+      select,
+      input:not([type="checkbox"], [type="radio"], [type="file"], .sr-only),
+      .pp-gtm-link,
+      .pp-link-button,
+      .pp-channel-open,
+      .pp-import-file,
+      .pp-account-link
+    ) {
     min-height: 44px;
+    min-width: 44px;
   }
-  .pp-rail nav button {
+  .pp-workbench :where(label:has(input[type="checkbox"], input[type="radio"])) {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .pp-workbench .pp-cmdk-trigger,
+  .pp-workbench .pp-theme-toggle,
+  .pp-workbench .pp-modes button,
+  .pp-workbench .pp-language select,
+  .pp-workbench .pp-connected-filters button,
+  .pp-workbench .pp-account-chip-action,
+  .pp-workbench .pp-account-link,
+  .pp-workbench .pp-rail nav button {
+    min-height: 44px;
     min-width: 44px;
   }
 }

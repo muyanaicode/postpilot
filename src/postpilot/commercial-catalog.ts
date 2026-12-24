@@ -158,8 +158,8 @@ export function fallbackCommercialCatalog(brand: ActiveConsoleBrand, locale: "zh
         badge: isEn ? "Open-Core Local" : "开源极客本地版",
         name: isEn ? "Community Local" : "本地开源免费版",
         summary: isEn
-          ? "Unthrottled local Agent runtime for Claude Code, Cursor, Codex, and CLI with your own API keys."
-          : "面向开发者与极客的本地智能体发布运行时，完整开放本地协议与自带密钥直连。",
+          ? "Free local publishing runtime for your AI assistants using your own keys."
+          : "免费本地智能体发布运行时，自带模型密钥即可长期使用。",
         priceLabel: isGlobal ? "$0" : "¥0",
         yearlyLabel: null,
         monthlyCny: 0,
@@ -168,12 +168,12 @@ export function fallbackCommercialCatalog(brand: ActiveConsoleBrand, locale: "zh
         ctaUrl: `${consoleOrigin}/agents`,
         highlights: isEn
           ? [
-              "Unlimited local MCP, CLI, A2A, and Skill publishing runs",
+              "Unlimited local AI assistant publishing runs",
               "100+ browser channels with quiet background scheduling",
-              "Lossless dual-ratio cover canvas & bring-your-own API keys",
+              "Lossless dual-ratio cover canvas & bring-your-own keys",
             ]
           : [
-              "本地智能体协议（MCP / CLI / A2A / Skill）不限次调用",
+              "本地智能体不限次调用，免费管理多平台草稿",
               "100+ 国内外浏览器登录态渠道，独立后台静默排期不抢焦点",
               "双比例无损封面画布与本地格式整理，自带模型密钥零云端成本",
             ],

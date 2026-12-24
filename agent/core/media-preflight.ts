@@ -99,11 +99,11 @@ export const DEFAULT_MAX_DURATION_SEC = 3600;
 export const PLATFORM_MEDIA_MAX_BYTES: Partial<Record<string, Partial<Record<MediaKind, number>>>> = {
   VIDEO_ZHIHU: { video: 500 * MIB, image: 20 * MIB },
   VIDEO_KUAISHOU: { video: 500 * MIB, image: 20 * MIB },
-  VIDEO_BILIBILI: { video: 500 * MIB, image: 20 * MIB },
-  VIDEO_DOUYIN: { video: 500 * MIB, image: 20 * MIB },
-  VIDEO_REDNOTE: { video: 500 * MIB, image: 20 * MIB },
-  VIDEO_WEIXINCHANNEL: { video: 500 * MIB, image: 20 * MIB },
-  VIDEO_YOUTUBE: { video: 500 * MIB, image: 20 * MIB },
+  VIDEO_BILIBILI: { video: 4096 * MIB, image: 20 * MIB },
+  VIDEO_DOUYIN: { video: 2048 * MIB, image: 20 * MIB },
+  VIDEO_REDNOTE: { video: 2048 * MIB, image: 20 * MIB },
+  VIDEO_WEIXINCHANNEL: { video: 2048 * MIB, image: 20 * MIB },
+  VIDEO_YOUTUBE: { video: 4096 * MIB, image: 20 * MIB },
   VIDEO_TIKTOK: { video: 287 * MIB, image: 20 * MIB },
   VIDEO_X: { video: 512 * MIB, image: 5 * MIB },
   DYNAMIC_X: { image: 5 * MIB, video: 512 * MIB },
@@ -114,6 +114,8 @@ export const PLATFORM_VIDEO_MAX_DURATION_SEC: Partial<Record<string, number>> = 
   VIDEO_TIKTOK: 600,
   VIDEO_WEIXINCHANNEL: 3600,
   VIDEO_KUAISHOU: 900,
+  VIDEO_BILIBILI: 10 * 3600,
+  VIDEO_YOUTUBE: 12 * 3600,
 };
 
 export const MEDIA_REQUIRED_DYNAMIC_PLATFORMS = new Set<string>([

@@ -24,6 +24,7 @@ import {
   getLocalWeChatMpConfigSummary,
   saveLocalWeChatMpConfig,
 } from "../agent/dist/engines/wechat-mp.js";
+import { buildSyntheticMp4 } from "./lib/synthetic-media.mjs";
 
 const tempHome = await mkdtemp(join(tmpdir(), "postpilot-auto-sched-"));
 process.env.POSTPILOT_HOME = tempHome;
@@ -34,7 +35,7 @@ const tinyPng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",
 );
-await writeFile(sampleVideo, Buffer.from("00000018ftypmp42mockvideo"));
+await writeFile(sampleVideo, buildSyntheticMp4({ durationSec: 12.5, width: 1080, height: 1920 }));
 await writeFile(sampleCover, tinyPng);
 
 let mockWeChatMode = "ok";
@@ -322,7 +323,7 @@ try {
 
   await rm(join(tempHome, "autonomous-queue.json"), { force: true });
 
-  // ---- Scenario 6: Cross-platform head-of-line fairness + wsPublicationInterrupted zero-penalty retry ----
+  // ---- Scenario 6: Cross-platform head-of-line fairness + At-Most-Once pause on uncertain outcomes ----
   clockMs = Date.parse("2026-12-17T00:00:00+08:00");
   let wxAttempt = 0;
   const s6Order = [];
@@ -357,32 +358,54 @@ try {
       { clipId: "B1", title: "BILI 1", content: "Body", contentType: "video", platforms: ["VIDEO_BILIBILI"], videoPath: sampleVideo },
     ],
   });
-  // Tick 1: K1 times out -> K1 & sibling K2 both enter waiting_quota_window
+  // Tick 1: K1 hits upload_timeout -> ONLY K1 pauses (publish_outcome_uncertain); sibling K2 stays pending
   const t6a = await sched6.tick();
   assert.equal(t6a.platform, "VIDEO_KUAISHOU");
-  assert.equal(t6a.status, "waiting_quota_window");
-  const ksJobs = await sched6.listJobs({ platform: "VIDEO_KUAISHOU" });
-  assert.equal(ksJobs.every((j) => j.status === "waiting_quota_window"), true, "sibling Kuaishou job must back off too");
+  assert.equal(t6a.status, "paused_human_action");
+  assert.equal(t6a.reason, "publish_outcome_uncertain");
+  const ksAfterT1 = await sched6.listJobs({ platform: "VIDEO_KUAISHOU" });
+  const k1AfterT1 = ksAfterT1.find((j) => j.clipId === "K1");
+  const k2AfterT1 = ksAfterT1.find((j) => j.clipId === "K2");
+  assert.equal(k1AfterT1.status, "paused_human_action");
+  assert.equal(k1AfterT1.humanActionReason, "publish_outcome_uncertain");
+  assert.equal(k1AfterT1.attempts, 1, "upload_timeout must not decrement retry attempts");
+  assert.equal(k2AfterT1.status, "pending", "clean sibling Kuaishou job must stay pending");
 
-  // Tick 2: W1 hits wsPublicationInterrupted -> attempts stays 0 (not burned), W1 & W2 defer 10s
+  // Tick 2: K2 runs independently (never pushed to waiting_quota_window by K1) and pauses on its own upload_timeout
   const t6b = await sched6.tick();
-  assert.equal(t6b.platform, "VIDEO_WEIXINCHANNEL");
-  assert.equal(t6b.reason, "interrupted_requeued");
-  const wxJobsAfterInterrupt = await sched6.listJobs({ platform: "VIDEO_WEIXINCHANNEL" });
-  assert.equal(wxJobsAfterInterrupt[0].attempts, 0, "wsPublicationInterrupted must not burn retry attempts");
+  assert.equal(t6b.platform, "VIDEO_KUAISHOU");
+  assert.equal(t6b.status, "paused_human_action");
+  assert.equal(t6b.reason, "publish_outcome_uncertain");
 
-  // Tick 3: B1 (healthy platform!) runs immediately without waiting on K2 or W2
+  // Tick 3: W1 hits wsPublicationInterrupted -> ONLY W1 pauses; attempts stays 1 (NEVER decremented/requeued in 10s)
   const t6c = await sched6.tick();
-  assert.equal(t6c.platform, "VIDEO_BILIBILI");
-  assert.equal(t6c.status, "completed");
+  assert.equal(t6c.platform, "VIDEO_WEIXINCHANNEL");
+  assert.equal(t6c.status, "paused_human_action");
+  assert.equal(t6c.reason, "publish_outcome_uncertain");
+  const wxAfterInterrupt = await sched6.listJobs({ platform: "VIDEO_WEIXINCHANNEL" });
+  const w1AfterInterrupt = wxAfterInterrupt.find((j) => j.clipId === "W1");
+  const w2AfterInterrupt = wxAfterInterrupt.find((j) => j.clipId === "W2");
+  assert.equal(w1AfterInterrupt.attempts, 1, "wsPublicationInterrupted must not decrement retry attempts");
+  assert.ok(w1AfterInterrupt.nextAttemptAtMs > clockMs + 365 * 24 * 3600_000, "uncertain job must not requeue in 10s");
+  assert.equal(w2AfterInterrupt.status, "pending", "clean sibling WeixinChannel job must stay pending");
 
-  // Advance clock 15s -> W1 retries and hits publish_unconfirmed -> sibling W2 defers by 3m
-  clockMs += 15_000;
+  // Tick 4: W2 hits wsAutoPublishUnconfirmed -> pauses as publish_outcome_uncertain (attempts=1)
   const t6d = await sched6.tick();
   assert.equal(t6d.platform, "VIDEO_WEIXINCHANNEL");
-  assert.equal(t6d.reason, "publish_unconfirmed");
-  const wxJobsAfterUnconf = await sched6.listJobs({ platform: "VIDEO_WEIXINCHANNEL" });
-  assert.equal(wxJobsAfterUnconf[1].nextAttemptAtMs >= clockMs + 180_000, true, "sibling WX job defers 3m on transient error");
+  assert.equal(t6d.status, "paused_human_action");
+  assert.equal(t6d.reason, "publish_outcome_uncertain");
+  assert.equal(wxAttempt, 2);
+
+  // Tick 5: B1 (healthy platform!) runs and completes cleanly, never blocked by paused K1/K2/W1/W2
+  const t6e = await sched6.tick();
+  assert.equal(t6e.platform, "VIDEO_BILIBILI");
+  assert.equal(t6e.status, "completed");
+  const s6All = await sched6.listJobs();
+  assert.equal(
+    s6All.filter((j) => j.platform !== "VIDEO_BILIBILI").every((j) => j.status === "paused_human_action" && j.attempts === 1),
+    true,
+    "all uncertain outcomes must stay paused_human_action with attempts=1",
+  );
 
   await rm(join(tempHome, "autonomous-queue.json"), { force: true });
 
@@ -394,13 +417,14 @@ try {
     isWeChatMpConfigured: async () => false,
     nowMs: () => clockMs,
     pacingMs: 0,
+    quotaRetryDelayMs: 10 * 60_000,
     uploadTimeoutRetryMs: 10 * 60_000,
     dispatchBrowserPublish: async (input) => {
-      if (input.platform === "VIDEO_YOUTUBE" && s7Mode === "upload_timeout") {
-        return { ok: false, reason: "upload_timeout", error: "wsPublicationMediaFailed" };
+      if (input.platform === "VIDEO_YOUTUBE" && s7Mode === "quota_limit") {
+        return { ok: false, reason: "quota_window_full", error: "quota_window_full" };
       }
       if (input.platform === "VIDEO_YOUTUBE" && s7Mode === "fail") {
-        return { ok: false, reason: "publish_unconfirmed", error: "wsAutoPublishUnconfirmed" };
+        return { ok: false, reason: "composer_not_found", error: "wsPublicationNotStarted" };
       }
       return { ok: true, taskId: `t_s7_${Date.now()}`, targetStatus: "confirmed_published" };
     },
@@ -483,8 +507,8 @@ try {
     "Resumed failed jobs must stay staggered >= 60m apart",
   );
 
-  // Verify waiting_quota_window siblings also receive 3m cooldown when upstream sibling fails transiently
-  s7Mode = "upload_timeout";
+  // Verify waiting_quota_window siblings also receive 3m cooldown when upstream sibling fails transiently (pre-submit)
+  s7Mode = "quota_limit";
   const t7a = await sched7.tick();
   assert.equal(t7a.status, "waiting_quota_window");
   clockMs += 10 * 60_000 + 1000;
@@ -652,7 +676,7 @@ try {
 
   await rm(join(tempHome, "autonomous-queue.json"), { force: true });
 
-  // ---- Scenario 10: healReadyJobs recovers waiting_quota_window jobs stalled on upload_timeout ----
+  // ---- Scenario 10: healReadyJobs refuses uncertain upload_timeout jobs & leaves clean siblings untouched ----
   clockMs = Date.parse("2026-12-19T10:00:00+08:00");
   let s10Mode = "timeout";
   const sched10 = new AutonomousDripScheduler({
@@ -692,20 +716,35 @@ try {
     ],
   });
   const t10Timeout = await sched10.tick();
-  assert.equal(t10Timeout.reason, "upload_timeout");
+  assert.equal(t10Timeout.status, "paused_human_action");
+  assert.equal(t10Timeout.reason, "publish_outcome_uncertain");
   const zhBeforeHeal = await sched10.listJobs({ platform: "VIDEO_ZHIHU" });
-  assert.equal(zhBeforeHeal.every((j) => j.status === "waiting_quota_window" && j.lastReason === "upload_timeout"), true);
+  const zhA = zhBeforeHeal.find((j) => j.clipId === "ZH_A");
+  const zhB = zhBeforeHeal.find((j) => j.clipId === "ZH_B");
+  assert.equal(zhA.status, "paused_human_action");
+  assert.equal(zhA.humanActionReason, "publish_outcome_uncertain");
+  assert.equal(zhA.attempts, 1);
+  assert.equal(zhB.status, "pending", "clean sibling must NOT be parked on upload_timeout");
 
   const heal10 = await sched10.healReadyJobs({
     connectedPlatformKeys: new Set(["zhihu"]),
     intervalMinutes: 60,
   });
-  assert.equal(heal10.resumed, 2, "Both upload_timeout stalled Zhihu jobs must recover via healReadyJobs");
+  assert.equal(heal10.resumed, 0, "healReadyJobs must refuse to auto-resume upload_timeout uncertain jobs");
+  assert.equal(heal10.keptPausedPlatforms.includes("VIDEO_ZHIHU"), true);
   const zhAfterHeal = await sched10.listJobs({ platform: "VIDEO_ZHIHU" });
-  assert.equal(zhAfterHeal.every((j) => j.status === "pending"), true);
+  assert.equal(zhAfterHeal.find((j) => j.clipId === "ZH_A").status, "paused_human_action");
+  assert.equal(zhAfterHeal.find((j) => j.clipId === "ZH_A").attempts, 1);
+  assert.equal(zhAfterHeal.find((j) => j.clipId === "ZH_B").status, "pending");
   s10Mode = "ok";
+  clockMs += 60 * 60_000;
   const t10Done = await sched10.tick();
+  assert.equal(t10Done.jobId, zhB.id);
   assert.equal(t10Done.status, "completed");
+  assert.equal(
+    (await sched10.listJobs({ platform: "VIDEO_ZHIHU" })).find((j) => j.clipId === "ZH_A").status,
+    "paused_human_action",
+  );
 
   // ---- Scenario 11: updateJob edits queued title/tags/schedule/account & sanitizes WeixinChannel short title ----
   await rm(join(tempHome, "autonomous-queue.json"), { force: true });

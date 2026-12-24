@@ -62,9 +62,27 @@ export async function DynamicBilibili(data: SyncData) {
   }
 
   async function buildImageFiles(images: DynamicData["images"]): Promise<File[]> {
+    const reader = (
+      window as unknown as {
+        __ppReadBridgeFile?: (
+          item: { url?: string; originUrl?: string; name?: string; type?: string },
+          name: string,
+          type: string,
+        ) => Promise<File | null>;
+      }
+    ).__ppReadBridgeFile;
     const files: File[] = [];
     for (const image of images) {
-      const blob = await (await fetch(image.url)).blob();
+      if (typeof reader === "function") {
+        const streamed = await reader(image, image.name || "image.png", image.type || "image/png").catch(() => null);
+        if (streamed) {
+          files.push(streamed);
+          continue;
+        }
+      }
+      const res = await fetch(image.url);
+      if (!res.ok) throw new Error(`图片读取失败: HTTP ${res.status}`);
+      const blob = await res.blob();
       files.push(new File([blob], image.name, { type: image.type || blob.type }));
     }
     return files;
@@ -72,11 +90,12 @@ export async function DynamicBilibili(data: SyncData) {
 
   // 参考实现：dynamic + autoPublish 走开放 API 发布（DOM 只用于草稿态填写）
   function getCookie(name: string): string {
-    return document.cookie
+    const matched = document.cookie
       .split(";")
-      .find((item) => item.trim().startsWith(`${name}=`))
-      ?.trim()
-      .split("=")[1] ?? "";
+      .map((item) => item.trim())
+      .find((item) => item.startsWith(`${name}=`));
+    if (!matched) return "";
+    return matched.slice(name.length + 1);
   }
 
   interface BfsUploadResult {
@@ -104,20 +123,42 @@ export async function DynamicBilibili(data: SyncData) {
     return result.data;
   }
 
-  async function publishDynamicViaApi(finalContent: string, files: File[]): Promise<void> {
+  async function publishDynamicViaApi(
+    finalContent: string,
+    title: string,
+    files: File[],
+  ): Promise<{
+    postpilotPrepared: boolean;
+    postpilotPublished: boolean;
+    postpilotUrl?: string;
+    postpilotReason: string;
+  }> {
     const csrf = getCookie("bili_jct");
     const uid = getCookie("DedeUserID");
+    if (!csrf || !uid) {
+      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
+    }
+    if (!finalContent.trim() && files.length === 0) {
+      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "upload_failed" };
+    }
+
     const uploadId = `${uid}_${Math.ceil(Date.now() / 1000)}_${Math.floor(Math.random() * 1000)}`;
     const uploadedImages: BfsUploadResult[] = [];
     for (const file of files) {
       uploadedImages.push(await uploadImageToBfs(file));
     }
 
+    const cleanTitle = title.trim().slice(0, 20);
+    const textWithTitle =
+      uploadedImages.length === 0 && cleanTitle && !finalContent.startsWith(cleanTitle)
+        ? `${cleanTitle}\n${finalContent}`.trim()
+        : finalContent;
+
     const dynReq =
       uploadedImages.length === 0
         ? {
             content: {
-              contents: [{ raw_text: finalContent, type: 1, biz_id: "" }],
+              contents: [{ raw_text: textWithTitle, type: 1, biz_id: "" }],
             },
             scene: 1,
             attach_card: null,
@@ -126,7 +167,7 @@ export async function DynamicBilibili(data: SyncData) {
           }
         : {
             content: {
-              title: (data.data as DynamicData).title?.slice(0, 20) || "",
+              title: cleanTitle,
               contents: [{ raw_text: finalContent, type: 1, biz_id: "" }],
             },
             pics: uploadedImages.map((image) => ({
@@ -142,39 +183,68 @@ export async function DynamicBilibili(data: SyncData) {
             option: { pic_mode: 0 },
           };
 
-    const url =
-      "https://api.bilibili.com/x/dynamic/feed/create/dyn" +
-      `?platform=web&csrf=${csrf}` +
-      "&x-bili-device-req-json=%7B%22platform%22:%22web%22,%22device%22:%22pc%22%7D" +
-      "&x-bili-web-req-json=%7B%22spm_id%22:%22333.1365%22%7D";
+    const url = `https://api.bilibili.com/x/dynamic/feed/create/dyn?platform=web&csrf=${encodeURIComponent(csrf)}&x-bili-device-req-json=%7B%22platform%22:%22web%22,%22device%22:%22pc%22%7D&x-bili-web-req-json=%7B%22spm_id%22:%22333.1365%22%7D`;
     const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "include",
       body: JSON.stringify({ dyn_req: dynReq }),
     });
-    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-    const result = await response.json();
-    if (result.code !== 0) throw new Error(result.message || "发布失败，请重试");
+    if (!response.ok) {
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_unconfirmed" };
+    }
+    const result = (await response.json().catch(() => null)) as {
+      code?: number;
+      message?: string;
+      data?: { dyn_id_str?: string };
+    } | null;
+    if (!result) {
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_unconfirmed" };
+    }
+    if (result.code === -101) {
+      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
+    }
+    if (result.code === -352 || result.code === -111 || /验证|风控|验证码/.test(result.message || "")) {
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "captcha_required" };
+    }
+    const dynId = typeof result.data?.dyn_id_str === "string" ? result.data.dyn_id_str.trim() : "";
+    if (result.code !== 0 || !dynId) {
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_unconfirmed" };
+    }
 
-    window.location.href = `https://www.bilibili.com/opus/${result.data.dyn_id_str}`;
+    return {
+      postpilotPrepared: true,
+      postpilotPublished: true,
+      postpilotUrl: `https://www.bilibili.com/opus/${dynId}`,
+      postpilotReason: "published_confirmed",
+    };
   }
 
   try {
     const { content, images, title, tags } = data.data as DynamicData;
 
-    // 参考实现：自动发布走 API，不需要操作 DOM 编辑器
+    // 自动发布走同源 API，直接返回结构化回执与真实 /opus/<id> URL，不在返回前强跳页面丢回执
     if (data.isAutoPublish) {
       const tagSuffix = tags && tags.length > 0 ? ` ${tags.map((t) => `#${t}#`).join(" ")}` : "";
       const files = await buildImageFiles(images ?? []);
-      await publishDynamicViaApi(`${content || ""}${tagSuffix}`, files);
-      return;
+      return await publishDynamicViaApi(`${content || ""}${tagSuffix}`, title || "", files);
+    }
+
+    if (!getCookie("bili_jct") || !getCookie("DedeUserID")) {
+      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
     }
 
     // 等待编辑器出现
-    const editor = (await waitForElement(
-      'div[placeholder="有什么想和大家分享的？"][contenteditable="true"]',
-    )) as HTMLDivElement;
+    const editor = (await waitForElement('div[placeholder="有什么想和大家分享的？"][contenteditable="true"]').catch(
+      () => null,
+    )) as HTMLDivElement | null;
+    if (!editor) {
+      return {
+        postpilotPrepared: false,
+        postpilotPublished: false,
+        postpilotReason: /login|passport/i.test(location.href) ? "login_required" : "composer_not_found",
+      };
+    }
     await sleep(1000);
 
     // 把 tags 拼到正文末尾（B 站动态目前没有独立 hashtag 字段）
@@ -193,11 +263,14 @@ export async function DynamicBilibili(data: SyncData) {
     if (title) {
       const titleInput = (await waitForElement(
         'input.bili-dyn-publishing__title__input, input[maxlength="20"][placeholder="好的标题更容易获得支持，选填20字"]',
-      )) as HTMLInputElement;
-      titleInput.focus();
-      titleInput.value = title.slice(0, 20);
-      titleInput.dispatchEvent(new Event("input", { bubbles: true }));
-      titleInput.dispatchEvent(new Event("change", { bubbles: true }));
+        5000,
+      ).catch(() => null)) as HTMLInputElement | null;
+      if (titleInput) {
+        titleInput.focus();
+        titleInput.value = title.slice(0, 20);
+        titleInput.dispatchEvent(new Event("input", { bubbles: true }));
+        titleInput.dispatchEvent(new Event("change", { bubbles: true }));
+      }
     }
 
     // 不管这次有没有图，都要先清掉编辑器里残留的图片，
@@ -218,8 +291,14 @@ export async function DynamicBilibili(data: SyncData) {
 
       await checkImageUploadCompletion(images.length, initialSuccessCount);
     }
+
+    return { postpilotPrepared: true, postpilotPublished: false };
   } catch (error) {
     console.error("B 站动态发布失败:", error);
-    throw error;
+    return {
+      postpilotPrepared: false,
+      postpilotPublished: false,
+      postpilotReason: !getCookie("bili_jct") ? "login_required" : "upload_failed",
+    };
   }
 }

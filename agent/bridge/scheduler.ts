@@ -5,7 +5,7 @@
 // executes due-time direct publishing for platforms without native schedulers (知乎/微博/动态),
 // routes certified 微信公众号 articles through official API with automatic browser fallback,
 // and auto-pauses on human gates (login/QR/CAPTCHA) with 1-click resume.
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
@@ -196,6 +196,7 @@ export interface EnqueueRequest extends EnqueueItemInput {
   startAt?: string | number;
   intervalMinutes?: number;
   autoStagger?: boolean;
+  forceDuplicate?: boolean;
   sourceClient?: string;
   items?: EnqueueItemInput[];
   seedBilibiliActiveSlots?: Array<string | number>;
@@ -311,6 +312,110 @@ const HUMAN_GATE_REASONS = new Set([
   "human_review_required",
 ]);
 
+const UNCERTAIN_PUBLISH_HUMAN_REASON = "publish_outcome_uncertain";
+const UNCERTAIN_PAUSE_NEXT_ATTEMPT_MS = Date.parse("2099-01-01T00:00:00.000Z");
+const UNCERTAIN_PUBLISH_PLAIN_ERROR =
+  "已提交到平台但未确认结果，为防重复发布已自动暂停；请先在平台确认是否已发出，再决定标记完成或手动重试。";
+const UNCERTAIN_PUBLISH_OUTCOME_RE =
+  /wsAutoPublishUnconfirmed|wsPublicationInterrupted|needs_review|upload_timeout|Timed out waiting for extension publication|publish_outcome_uncertain/i;
+const PROVEN_PRE_SUBMIT_HUMAN_REASONS = new Set([
+  "login_required",
+  "captcha_required",
+  "qr_required",
+  "sms_required",
+  "account_restricted",
+]);
+const DEDUP_ACTIVE_OR_SETTLED_STATUSES = new Set<AutonomousJobStatus>([
+  "draft",
+  "pending",
+  "running",
+  "waiting_quota_window",
+  "paused_human_action",
+  "completed",
+]);
+
+export function isUncertainPublishOutcome(
+  outcome:
+    | {
+        reason?: string | null;
+        error?: string | null;
+        targetStatus?: string | null;
+        humanActionReason?: string | null;
+      }
+    | null
+    | undefined,
+): boolean {
+  if (!outcome) return false;
+  const reasonErrorAndHuman = [outcome.reason, outcome.error, outcome.humanActionReason]
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .join(" ");
+  if (UNCERTAIN_PUBLISH_OUTCOME_RE.test(reasonErrorAndHuman)) {
+    return true;
+  }
+  const rawReason = typeof outcome.reason === "string" ? outcome.reason.trim() : "";
+  const rawError = typeof outcome.error === "string" ? outcome.error.trim() : "";
+  if (
+    PROVEN_PRE_SUBMIT_HUMAN_REASONS.has(rawReason) ||
+    rawError === "wsAutoPublishLoginRequiredNote" ||
+    rawError === "wsPublicationCaptchaRequired" ||
+    rawError === "wsPublicationNotStarted"
+  ) {
+    return false;
+  }
+  return typeof outcome.targetStatus === "string" && UNCERTAIN_PUBLISH_OUTCOME_RE.test(outcome.targetStatus);
+}
+
+function isJobUncertainPublish(job: AutonomousQueueJob): boolean {
+  return (
+    job.humanActionReason === UNCERTAIN_PUBLISH_HUMAN_REASON ||
+    isUncertainPublishOutcome({
+      reason: job.lastReason,
+      error: job.lastError,
+      humanActionReason: job.humanActionReason,
+    })
+  );
+}
+
+function normalizeFingerprintText(raw?: string): string {
+  return (raw || "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function extractCanonicalVideoRef(videoPath?: string): string {
+  const raw = (videoPath || "").trim();
+  if (!raw) return "";
+  const base = basename(raw).replace(/^[0-9a-f]{16}_/i, "");
+  return base.toLowerCase();
+}
+
+function computeJobContentFingerprint(input: {
+  platform: string;
+  accountId?: string;
+  title?: string;
+  content?: string;
+  videoPath?: string;
+}): string | null {
+  const normTitle = normalizeFingerprintText(input.title);
+  const normContent = normalizeFingerprintText(input.content);
+  const normVideo = extractCanonicalVideoRef(input.videoPath);
+  if (!normTitle && !normContent && !normVideo) {
+    return null;
+  }
+  return createHash("sha256")
+    .update(JSON.stringify([input.platform.trim(), (input.accountId || "").trim(), normTitle, normContent, normVideo]))
+    .digest("hex");
+}
+
+function jobLastActivityMs(job: AutonomousQueueJob): number {
+  const candidates = [job.createdAt, job.updatedAt, job.completedAt];
+  let latest = 0;
+  for (const iso of candidates) {
+    if (!iso) continue;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms) && ms > latest) latest = ms;
+  }
+  return latest;
+}
+
 const TRANSIENT_TRANSPORT_RE =
   /EXTENSION_TIMEOUT|EXTENSION_NOT_CONNECTED|extension_offline|LOCAL_BRIDGE_OFFLINE|PROFILE_OFFLINE|BRIDGE_NOT_READY|Tabs cannot be edited right now/i;
 
@@ -344,7 +449,6 @@ const DEFAULT_PACING_MS = 35_000;
 const DEFAULT_DRIP_INTERVAL_MINUTES = 60;
 const MIN_NATIVE_SCHEDULE_LEAD_MS = 125 * 60_000;
 const DEFAULT_QUOTA_RETRY_MS = 30 * 60_000;
-const DEFAULT_UPLOAD_RETRY_MS = 20 * 60_000;
 const DEFAULT_BILIBILI_MAX_ACTIVE = 7;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -481,10 +585,25 @@ export class AutonomousDripScheduler {
       if (parsed && Array.isArray(parsed.jobs)) {
         let normalizedLegacy = false;
         const normalizedJobs = parsed.jobs.map((rawJob) => {
-          let job =
-            rawJob.status === "running"
-              ? { ...rawJob, status: "pending" as const, updatedAt: new Date(this.now()).toISOString() }
-              : { ...rawJob };
+          let job: AutonomousQueueJob;
+          if (rawJob.status === "running") {
+            const diag = [rawJob.lastReason, rawJob.lastError]
+              .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+              .join(" / ");
+            const suffix = diag ? `${diag}; crash_recovery_while_running` : "crash_recovery_while_running";
+            job = {
+              ...rawJob,
+              status: "paused_human_action" as const,
+              humanActionReason: UNCERTAIN_PUBLISH_HUMAN_REASON,
+              lastReason: UNCERTAIN_PUBLISH_HUMAN_REASON,
+              lastError: `${UNCERTAIN_PUBLISH_PLAIN_ERROR} (${suffix})`,
+              nextAttemptAtMs: UNCERTAIN_PAUSE_NEXT_ATTEMPT_MS,
+              updatedAt: new Date(this.now()).toISOString(),
+            };
+            normalizedLegacy = true;
+          } else {
+            job = { ...rawJob };
+          }
           if (typeof job.profileId === "string" && /^browser-[a-z0-9_-]+$/i.test(job.profileId.trim())) {
             const { profileId: _stripped, ...rest } = job;
             job = rest;
@@ -816,10 +935,18 @@ export class AutonomousDripScheduler {
   async enqueue(request: EnqueueRequest): Promise<{
     seriesId: string;
     jobs: AutonomousQueueJob[];
+    skippedDuplicates?: Array<{
+      platform: string;
+      accountId?: string;
+      title: string;
+      existingJobId: string;
+      existingStatus: AutonomousJobStatus;
+    }>;
     summary: AutonomousQueueSummary;
   }> {
     await this.load();
     const now = this.now();
+    let seedsMutated = false;
 
     if (Array.isArray(request.seedBilibiliActiveSlots)) {
       const existing = new Set<number>(this.state.platformActiveSlots.VIDEO_BILIBILI ?? []);
@@ -828,6 +955,7 @@ export class AutonomousDripScheduler {
         if (ts && ts > now) existing.add(ts);
       }
       this.state.platformActiveSlots.VIDEO_BILIBILI = [...existing].sort((a, b) => a - b);
+      seedsMutated = true;
     }
     if (Array.isArray(request.seedKuaishouRecentDispatches)) {
       const existing = new Set<number>(this.state.platformRecentDispatches.VIDEO_KUAISHOU ?? []);
@@ -836,6 +964,26 @@ export class AutonomousDripScheduler {
         if (ts && now - ts < ONE_DAY_MS) existing.add(ts);
       }
       this.state.platformRecentDispatches.VIDEO_KUAISHOU = [...existing].sort((a, b) => a - b);
+      seedsMutated = true;
+    }
+
+    const forceDuplicate = request.forceDuplicate === true;
+    const recentFingerprints = new Map<string, { id: string; status: AutonomousJobStatus }>();
+    if (!forceDuplicate) {
+      for (const existing of this.state.jobs) {
+        if (!DEDUP_ACTIVE_OR_SETTLED_STATUSES.has(existing.status)) continue;
+        if (now - jobLastActivityMs(existing) > ONE_DAY_MS) continue;
+        const fp = computeJobContentFingerprint({
+          platform: existing.platform,
+          accountId: existing.accountId,
+          title: existing.title,
+          content: existing.content,
+          videoPath: existing.sourceMedia?.videoPath || existing.media?.videoPath,
+        });
+        if (fp && !recentFingerprints.has(fp)) {
+          recentFingerprints.set(fp, { id: existing.id, status: existing.status });
+        }
+      }
     }
 
     const seriesId = request.seriesId?.trim() || `ser_${randomBytes(6).toString("hex")}`;
@@ -856,6 +1004,13 @@ export class AutonomousDripScheduler {
       Array.isArray(request.items) && request.items.length > 0 ? request.items : [request];
 
     const createdJobs: AutonomousQueueJob[] = [];
+    const skippedDuplicates: Array<{
+      platform: string;
+      accountId?: string;
+      title: string;
+      existingJobId: string;
+      existingStatus: AutonomousJobStatus;
+    }> = [];
     const stagedCache = new Map<string, string>();
 
     for (let idx = 0; idx < rawItems.length; idx += 1) {
@@ -1088,6 +1243,31 @@ export class AutonomousDripScheduler {
             : "schedule";
 
         for (const targetAcct of targetAccounts) {
+          const normalizedAccountId =
+            typeof targetAcct.accountId === "string" && targetAcct.accountId.trim()
+              ? targetAcct.accountId.trim().replace(/:browser-[a-z0-9_-]+:/gi, ":profile-default:")
+              : undefined;
+          const fingerprint = computeJobContentFingerprint({
+            platform,
+            accountId: normalizedAccountId,
+            title: jobTitle,
+            content: finalJobContent,
+            videoPath: platSourceMedia?.videoPath || platMedia?.videoPath,
+          });
+          if (!forceDuplicate && fingerprint) {
+            const dup = recentFingerprints.get(fingerprint);
+            if (dup) {
+              skippedDuplicates.push({
+                platform,
+                ...(normalizedAccountId ? { accountId: normalizedAccountId } : {}),
+                title: jobTitle,
+                existingJobId: dup.id,
+                existingStatus: dup.status,
+              });
+              continue;
+            }
+          }
+
           const officialReady =
             platform !== "ARTICLE_WEIXIN" && (await this.isOfficialApiReady(platform, targetAcct.accountId));
           const strategy: AutonomousJobStrategy =
@@ -1118,10 +1298,6 @@ export class AutonomousDripScheduler {
               ? Math.max(now, effectiveScheduledMs)
               : now;
 
-          const normalizedAccountId =
-            typeof targetAcct.accountId === "string" && targetAcct.accountId.trim()
-              ? targetAcct.accountId.trim().replace(/:browser-[a-z0-9_-]+:/gi, ":profile-default:")
-              : undefined;
           const normalizedProfileId =
             typeof targetAcct.profileId === "string" &&
             targetAcct.profileId.trim() &&
@@ -1166,12 +1342,22 @@ export class AutonomousDripScheduler {
           };
           this.state.jobs.push(job);
           createdJobs.push(job);
+          if (fingerprint && !recentFingerprints.has(fingerprint)) {
+            recentFingerprints.set(fingerprint, { id: job.id, status: job.status });
+          }
         }
       }
     }
 
-    await this.save();
-    return { seriesId, jobs: createdJobs, summary: this.getSummary() };
+    if (createdJobs.length > 0 || seedsMutated) {
+      await this.save();
+    }
+    return {
+      seriesId,
+      jobs: createdJobs,
+      ...(skippedDuplicates.length > 0 ? { skippedDuplicates } : {}),
+      summary: this.getSummary(),
+    };
   }
 
   async listJobs(filter?: {
@@ -1367,9 +1553,11 @@ export class AutonomousDripScheduler {
     platform?: string;
     status?: "paused_human_action" | "failed" | "waiting_quota_window" | "all";
     intervalMinutes?: number;
+    allowUncertainRetry?: boolean;
     restagedMedia?: Record<string, AutonomousMediaPayload>;
   }): Promise<{
     resumed: number;
+    skippedUncertain: number;
     restaged: number;
     mediaErrors: number;
     summary: AutonomousQueueSummary;
@@ -1384,6 +1572,8 @@ export class AutonomousDripScheduler {
         : DEFAULT_DRIP_INTERVAL_MINUTES;
     const intervalMs = intervalMinutes * 60_000;
     const targetStatus = filter?.status ?? "all";
+    const allowExplicitUncertain = Boolean(filter?.jobId?.trim()) || filter?.allowUncertainRetry === true;
+    let skippedUncertain = 0;
 
     const matched = this.state.jobs.filter((job) => {
       if (targetStatus === "all") {
@@ -1395,11 +1585,16 @@ export class AutonomousDripScheduler {
       }
       if (filter?.jobId && job.id !== filter.jobId) return false;
       if (filter?.platform && job.platform !== filter.platform) return false;
+      // D-043 At-Most-Once Invariant: refuse bulk auto-resume of uncertain publish outcomes
+      if (isJobUncertainPublish(job) && !allowExplicitUncertain) {
+        skippedUncertain += 1;
+        return false;
+      }
       return true;
     });
 
     if (matched.length === 0) {
-      return { resumed: 0, restaged: 0, mediaErrors: 0, summary: this.getSummary() };
+      return { resumed: 0, skippedUncertain, restaged: 0, mediaErrors: 0, summary: this.getSummary() };
     }
 
     const matchedIds = new Set(matched.map((j) => j.id));
@@ -1471,7 +1666,7 @@ export class AutonomousDripScheduler {
     }
 
     if (resumed > 0 || restaged > 0 || mediaErrors > 0) await this.save();
-    return { resumed, restaged, mediaErrors, summary: this.getSummary() };
+    return { resumed, skippedUncertain, restaged, mediaErrors, summary: this.getSummary() };
   }
 
   async healReadyJobs(input: {
@@ -1509,18 +1704,21 @@ export class AutonomousDripScheduler {
       const isCore = CORE_PLATFORM_ACCOUNT_KEYS.has(accountKey);
       const isConnected = connectedKeys.has(accountKey);
 
-      if (job.status === "paused_human_action") {
-        if (isConnected) {
-          toHeal.push({ job, fromStatus: "paused_human_action" });
-        } else {
-          keptPausedPlatforms.add(job.platform);
-        }
+      // D-043 At-Most-Once Invariant: never auto-resume or reset attempts on uncertain publish outcomes
+      if (
+        (job.status === "paused_human_action" ||
+          job.status === "waiting_quota_window" ||
+          job.status === "failed" ||
+          job.status === "pending") &&
+        isJobUncertainPublish(job)
+      ) {
+        keptPausedPlatforms.add(job.platform);
         continue;
       }
 
-      if (job.status === "waiting_quota_window" && job.lastReason === "upload_timeout") {
-        if (isConnected || !isCore) {
-          toHeal.push({ job, fromStatus: "waiting_quota_window" });
+      if (job.status === "paused_human_action") {
+        if (isConnected) {
+          toHeal.push({ job, fromStatus: "paused_human_action" });
         } else {
           keptPausedPlatforms.add(job.platform);
         }
@@ -2522,8 +2720,9 @@ export class AutonomousDripScheduler {
       ...(job.media?.verticalCoverPath ? { verticalCoverPath: job.media.verticalCoverPath } : {}),
       ...(job.media?.horizontalCoverPath ? { horizontalCoverPath: job.media.horizontalCoverPath } : {}),
       ...(job.media?.audioPath ? { audioPath: job.media.audioPath } : {}),
-      ...(job.media?.imagePaths?.length ? { imagePaths: job.media.imagePaths } : {}),
+      ...(job.media?.imagePaths?.length && !(isDynamic && hasVideo) ? { imagePaths: job.media.imagePaths } : {}),
       ...(isDynamic && !hasVideo && !job.media?.imagePaths?.length ? { images: [], videos: [] } : {}),
+      ...(isDynamic && !hasVideo && job.media?.imagePaths?.length ? { videos: [] } : {}),
     };
     return {
       platforms: [
@@ -2553,7 +2752,6 @@ export class AutonomousDripScheduler {
       const now = this.now();
       this.prunePlatformCounters(now);
       const quotaRetryMs = this.deps.quotaRetryDelayMs ?? DEFAULT_QUOTA_RETRY_MS;
-      const uploadRetryMs = this.deps.uploadTimeoutRetryMs ?? DEFAULT_UPLOAD_RETRY_MS;
       const biliMax = this.deps.bilibiliMaxActive ?? DEFAULT_BILIBILI_MAX_ACTIVE;
       const pacingMs = this.deps.pacingMs ?? DEFAULT_PACING_MS;
       const enforceDailySafetyCaps = this.deps.enforceDailySafetyCaps !== false;
@@ -3068,35 +3266,30 @@ export class AutonomousDripScheduler {
           return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };
         }
 
-        if (outcome.error === "wsPublicationInterrupted") {
-          job.attempts = Math.max(0, job.attempts - 1);
-          job.status = "pending";
-          job.lastError = "wsPublicationInterrupted";
-          const deferUntil = finishedNow + 10_000;
-          job.nextAttemptAtMs = deferUntil;
+        // D-043 At-Most-Once Invariant: any post-dispatch uncertain outcome pauses ONLY this job
+        // without decrementing attempts, requeuing, or touching unrelated sibling jobs.
+        if (isUncertainPublishOutcome(outcome)) {
+          const diag = [outcome.reason, outcome.targetStatus, outcome.error]
+            .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+            .join(" / ");
+          job.status = "paused_human_action";
+          job.humanActionReason = UNCERTAIN_PUBLISH_HUMAN_REASON;
+          job.lastReason = UNCERTAIN_PUBLISH_HUMAN_REASON;
+          job.lastError = diag ? `${UNCERTAIN_PUBLISH_PLAIN_ERROR} (${diag})` : UNCERTAIN_PUBLISH_PLAIN_ERROR;
+          job.nextAttemptAtMs = UNCERTAIN_PAUSE_NEXT_ATTEMPT_MS;
           job.updatedAt = new Date(finishedNow).toISOString();
-          for (const sibling of this.state.jobs) {
-            if (
-              sibling.id !== job.id &&
-              sibling.platform === job.platform &&
-              (sibling.status === "pending" || sibling.status === "waiting_quota_window")
-            ) {
-              sibling.nextAttemptAtMs = Math.max(sibling.nextAttemptAtMs, deferUntil);
-              sibling.updatedAt = new Date(finishedNow).toISOString();
-            }
-          }
           await this.save();
           return {
             processed: 1,
             jobId: job.id,
             platform: job.platform,
             status: job.status,
-            reason: "interrupted_requeued",
+            reason: UNCERTAIN_PUBLISH_HUMAN_REASON,
           };
         }
 
         const transportSignal = `${outcome.reason || ""} ${outcome.error || ""}`;
-        if (TRANSIENT_TRANSPORT_RE.test(transportSignal)) {
+        if (!isUncertainPublishOutcome(outcome) && TRANSIENT_TRANSPORT_RE.test(transportSignal)) {
           job.attempts = Math.max(0, job.attempts - 1);
           job.transportRetries = (job.transportRetries ?? 0) + 1;
           job.lastError = outcome.error || outcome.reason || "bridge_transport_timeout";
@@ -3175,28 +3368,6 @@ export class AutonomousDripScheduler {
           }
           await this.save();
           return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };
-        }
-
-        if (outcome.reason === "upload_timeout" && job.attempts < job.maxAttempts) {
-          const retryAt = finishedNow + uploadRetryMs;
-          job.status = "waiting_quota_window";
-          job.lastError = outcome.error || "upload_timeout";
-          job.nextAttemptAtMs = retryAt;
-          job.updatedAt = new Date(finishedNow).toISOString();
-          for (const sibling of this.state.jobs) {
-            if (
-              sibling.id !== job.id &&
-              this.sameAccountScope(sibling, job) &&
-              (sibling.status === "pending" || sibling.status === "waiting_quota_window")
-            ) {
-              sibling.status = "waiting_quota_window";
-              sibling.lastReason = "upload_timeout";
-              sibling.nextAttemptAtMs = Math.max(sibling.nextAttemptAtMs, retryAt);
-              sibling.updatedAt = new Date(finishedNow).toISOString();
-            }
-          }
-          await this.save();
-          return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: "upload_timeout" };
         }
 
         job.lastError = outcome.error || outcome.reason || "dispatch_failed";

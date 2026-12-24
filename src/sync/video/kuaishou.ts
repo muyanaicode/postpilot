@@ -202,39 +202,43 @@ export async function VideoKuaishou(data: SyncData) {
     await sleep(800);
 
     const file = await readMediaFile(video, video.name || "video.mp4", video.type || "video/mp4");
-    if (!file) return false;
+    const resolvedFile =
+      file ||
+      (await (async () => {
+        await sleep(1000);
+        return readMediaFile(video, video.name || "video.mp4", video.type || "video/mp4");
+      })());
+    if (!resolvedFile) return false;
 
     const fileInput = findLiveVideoInput();
     if (!fileInput) return false;
 
     const dataTransfer = new DataTransfer();
-    dataTransfer.items.add(file);
+    dataTransfer.items.add(resolvedFile);
     fileInput.files = dataTransfer.files;
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    await sleep(3000);
-    if (
-      !document.querySelector(
-        '#work-description-edit, div[contenteditable="true"], div[contenteditable="plaintext-only"], textarea[placeholder*="作品描述"], [placeholder*="合适的话题"]',
-      ) &&
-      !hasRateLimitOrCaptcha()
-    ) {
+    fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await sleep(4500);
+    const hasUploadStarted = () =>
+      Boolean(
+        document.querySelector(
+          '#work-description-edit, div[contenteditable="true"], div[contenteditable="plaintext-only"], textarea[placeholder*="作品描述"], [placeholder*="合适的话题"], [class*="progress"], [role="progressbar"], video[src]',
+        ),
+      ) || /上传中|正在上传|取消上传|重新上传|上传进度|封面设置|作品描述|\d{1,3}%/.test(document.body?.innerText || "");
+    if (!hasUploadStarted() && !hasRateLimitOrCaptcha()) {
       await dismissDraftModalIfPresent();
       const retryInput = findLiveVideoInput();
       if (retryInput) {
         const retryDt = new DataTransfer();
-        retryDt.items.add(file);
+        retryDt.items.add(resolvedFile);
         retryInput.files = retryDt.files;
         retryInput.dispatchEvent(new Event("change", { bubbles: true }));
-        await sleep(1500);
+        retryInput.dispatchEvent(new Event("input", { bubbles: true }));
+        await sleep(2500);
       }
-      if (
-        !document.querySelector(
-          '#work-description-edit, div[contenteditable="true"], div[contenteditable="plaintext-only"], textarea[placeholder*="作品描述"], [placeholder*="合适的话题"]',
-        ) &&
-        !hasRateLimitOrCaptcha()
-      ) {
+      if (!hasUploadStarted() && !hasRateLimitOrCaptcha()) {
         const dropDt = new DataTransfer();
-        dropDt.items.add(file);
+        dropDt.items.add(resolvedFile);
         const dropTarget =
           retryInput?.closest('[class*="upload"], #joyride-wrapper') || retryInput?.parentElement || document.body;
         dropTarget.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dropDt }));
@@ -389,10 +393,11 @@ export async function VideoKuaishou(data: SyncData) {
 
     const editorSelector =
       '#work-description-edit, div[contenteditable="true"], div[contenteditable="plaintext-only"], textarea[placeholder*="作品描述"], [placeholder*="合适的话题"]';
-    let contentEditor = (await waitForElement(editorSelector, 5000).catch(() => null)) as HTMLDivElement | null;
+    let contentEditor = (await waitForElement(editorSelector, 8000).catch(() => null)) as HTMLDivElement | null;
     if (!contentEditor) {
       await dismissDraftModalIfPresent();
-      contentEditor = (await waitForElement(editorSelector, 35000).catch(() => null)) as HTMLDivElement | null;
+      const waitEditorMs = video?.size && video.size > 80 * 1024 * 1024 ? 65_000 : 45_000;
+      contentEditor = (await waitForElement(editorSelector, waitEditorMs).catch(() => null)) as HTMLDivElement | null;
     }
     if (!contentEditor) {
       return {
@@ -523,10 +528,15 @@ export async function VideoKuaishou(data: SyncData) {
         await sleep(1200);
       }
       const txt = document.body?.innerText || "";
+      const hasErrorNotice = /上传失败|发布失败|网络异常|系统繁忙/.test(txt);
       if (
         /article\/manage|content\/manage/i.test(location.href) ||
         /发布成功|定时发布成功|已设置定时/.test(txt) ||
-        (i >= 3 && !isLoginRequired() && !document.querySelector(editorSelector) && !findPublishButton())
+        (i >= 3 &&
+          !hasErrorNotice &&
+          !isLoginRequired() &&
+          !document.querySelector(editorSelector) &&
+          !findPublishButton())
       ) {
         confirmed = true;
         break;

@@ -8,7 +8,11 @@ export default function WorkspaceGuide({ onStep }: { onStep: (step: number) => v
       <ol className="pp-steps">
         {["wsStep1", "wsStep2", "wsStep3", "wsStep4"].map((key, index) => (
           <li key={key}>
-            <button type="button" data-guide-step={index + 1} onClick={() => onStep(index + 1)}>
+            <button
+              type="button"
+              data-variant="secondary"
+              data-guide-step={index + 1}
+              onClick={() => onStep(index + 1)}>
               <span>{index + 1}</span>
               {t(key)}
             </button>

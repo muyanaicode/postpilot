@@ -43,14 +43,6 @@
     "message": "同步发布",
     "description": "同步发布按钮的提示文本"
   },
-  "popupBubbleboxTooltip": {
-    "message": "泡泡树洞",
-    "description": "泡泡树洞按钮的提示文本"
-  },
-  "popupGiftTooltip": {
-    "message": "礼兮",
-    "description": "礼兮按钮的提示文本"
-  },
   "popupDefaultNickname": {
     "message": "未设置昵称",
     "description": "默认昵称文本"
@@ -139,14 +131,6 @@
     "message": "在这里你可以管理数据的同步内容",
     "description": "同步设置页面描述"
   },
-  "optionsGiftSyncTooltip": {
-    "message": "会同步你的礼物数据，包括舰长上舰记录",
-    "description": "礼物同步提示"
-  },
-  "optionsGiftSync": {
-    "message": "礼物数据同步",
-    "description": "礼物同步选项"
-  },
   "optionsSyncedAt": {
     "message": "同步于",
     "description": "上次同步时间标签"
@@ -177,7 +161,7 @@
   },
   "optionsLogin2SOMEren": {
     "message": "请登录 PostPilot",
-    "description": "登录 Multipost 提示"
+    "description": "登录 PostPilot 提示"
   },
   "optionsNotBoundBilibili": {
     "message": "未绑定 B 站账号",
@@ -206,22 +190,6 @@
   "optionsSyncPaused": {
     "message": "同步已暂停",
     "description": "同步暂停的提示文本"
-  },
-  "optionsGuardListSyncTooltip": {
-    "message": "会同步你的当前舰长列表",
-    "description": "舰长列表同步的提示文本"
-  },
-  "optionsGuardListSync": {
-    "message": "在舰舰长同步",
-    "description": "舰长列表同步选项"
-  },
-  "optionsDanmuTokenSyncTooltip": {
-    "message": "会同步你的弹幕身份信息",
-    "description": "弹幕身份同步的提示文本"
-  },
-  "optionsDanmuTokenSync": {
-    "message": "弹幕身份同步",
-    "description": "弹幕身份同步选项"
   },
   "optionsSessionSyncTooltip": {
     "message": "会同步你的直播场次数据",
@@ -731,10 +699,6 @@
     "message": "今日头条",
     "description": "今日头条平台名称"
   },
-  "optionsQQGroup": {
-    "message": "QQ交流群",
-    "description": "QQ group number"
-  },
   "platformThreads": {
     "message": "Threads",
     "description": "Threads平台名称"
@@ -820,10 +784,6 @@
   "errorImportingContent": {
     "message": "导入内容时出错",
     "description": "Error message when importing content"
-  },
-  "optionsQQGroupTitle": {
-    "message": "QQ 交流群",
-    "description": "Title for QQ group popover"
   },
   "optionsContactPrefix": {
     "message": "如遇问题，或期望支持新平台，请联系我们",
@@ -1171,6 +1131,9 @@
   },
   "ppLintImages": {
     "message": "图片 $1/$2 张"
+  },
+  "ppLintImagesMin": {
+    "message": "至少需要 $2 张图片（当前 $1 张）"
   },
   "ppLintEmpty": {
     "message": "内容为空"

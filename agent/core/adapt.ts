@@ -136,6 +136,8 @@ export function lint(v: Variant, p: PlatformProfile, imageCount = 0, media: Cont
   if (p.bodyMax && body > p.bodyMax) out.push({ level: "error", key: "ppLintBody", subs: [body, p.bodyMax] });
   if ((v.tags?.length ?? 0) > p.tagMax)
     out.push({ level: "error", key: "ppLintTags", subs: [v.tags?.length ?? 0, p.tagMax] });
+  if (p.imageMin && imageCount < p.imageMin && !media.videoCount)
+    out.push({ level: "error", key: "ppLintImagesMin", subs: [imageCount, p.imageMin] });
   if (p.imageMax && imageCount > p.imageMax)
     out.push({ level: "error", key: "ppLintImages", subs: [imageCount, p.imageMax] });
   if (!hasPublishableContent(v, imageCount, media)) out.push({ level: "error", key: "ppLintEmpty" });
