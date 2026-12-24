@@ -42,7 +42,7 @@ export const ACCOUNT_INFO_STORAGE_KEY = "multipost_account_info";
 const storage = new Storage({
   area: "local",
 });
-const ACCOUNT_CHECK_TIMEOUT_MS = 12_000;
+const ACCOUNT_CHECK_TIMEOUT_MS = 16_000;
 
 export const refreshAccountInfoMap: Record<
   string,

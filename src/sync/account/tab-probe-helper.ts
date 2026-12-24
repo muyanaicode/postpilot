@@ -17,6 +17,7 @@ export interface SilentTabProbeOptions {
   maxAttempts?: number;
   intervalMs?: number;
   timeoutMs?: number;
+  probeWhileLoading?: boolean;
 }
 
 const IS_HEADLESS_BROWSER =
@@ -165,12 +166,38 @@ export async function probeSilentTabAccountFallback(
     if (typeof createdTab.id !== "number") return null;
     tabId = createdTab.id;
 
-    // Poll tab load status from the Service Worker (immune to background-tab timer throttling)
+    // Poll tab load status from the Service Worker (immune to background-tab timer throttling).
+    // For heavy infinite-scroll SPAs (probeWhileLoading=true), cap the complete-wait to 2.5s once
+    // the tab reaches the target origin so probing begins before media streams finish loading.
+    let targetOrigin = "";
+    try {
+      targetOrigin = new URL(targetUrl).origin;
+    } catch {
+      targetOrigin = "";
+    }
+    const probeWhileLoading = Boolean(options?.probeWhileLoading);
     const loadDeadline = Math.min(deadline, Date.now() + Math.min(timeoutMs, 6_500));
+    let targetOriginDeadline: number | null = null;
     while (Date.now() < loadDeadline) {
       const info = await chrome.tabs.get(tabId).catch(() => null);
       if (!info) return null;
       if (info.status === "complete") break;
+      if (probeWhileLoading) {
+        let currentOrigin = "";
+        try {
+          currentOrigin = info.url ? new URL(info.url).origin : "";
+        } catch {
+          currentOrigin = "";
+        }
+        const onTargetOrigin =
+          currentOrigin !== "" && currentOrigin !== "null" && (!targetOrigin || currentOrigin === targetOrigin);
+        if (onTargetOrigin) {
+          if (targetOriginDeadline === null) {
+            targetOriginDeadline = Date.now() + 2_500;
+          }
+          if (Date.now() >= targetOriginDeadline) break;
+        }
+      }
       await sleep(250);
     }
 

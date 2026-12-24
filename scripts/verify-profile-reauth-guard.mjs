@@ -193,8 +193,31 @@ try {
 
   // (d) Probe & UI wiring assertions
   const xSrc = readFileSync(join(repoRoot, "src/sync/account/x.ts"), "utf8");
+  const openTabCallIdx = xSrc.indexOf("await probeOpenTabAccountFallback(");
+  const swFetchCallIdx = xSrc.indexOf('await fetch("https://x.com/home"');
+  const silentTabCallIdx = xSrc.indexOf("await probeSilentTabAccountFallback(");
+  assert.ok(openTabCallIdx > 0 && swFetchCallIdx > openTabCallIdx, "x.ts must probe open tab before SW fetch");
+  assert.ok(silentTabCallIdx > swFetchCallIdx, "x.ts must fall back to silent tab after SW fetch");
   assert.match(xSrc, /probeSilentTabAccountFallback\("https:\/\/x\.com\/home"/);
+  assert.match(xSrc, /probeWhileLoading:\s*true/);
+  assert.match(xSrc, /timeoutMs:\s*10_500/);
+  assert.match(xSrc, /signal:\s*AbortSignal\.timeout\(3_000\)/);
   assert.match(xSrc, /\/\\\/i\\\/flow\\\/login\|\\\/login\/i\.test\(location\.href\)\)\s*return\s*\{\s*loggedOut:\s*true\s*\}/);
+  assert.match(xSrc, /UserAvatar-Container-/);
+  assert.match(xSrc, /document\.cookie\.match\([\s\S]*twid/);
+  assert.match(xSrc, /fetch\(`\/i\/user\/\$\{twid\}`/);
+  assert.match(xSrc, /!twid\s*&&\s*document\.querySelector\('a\[data-testid="loginButton"\]/);
+  assert.doesNotMatch(xSrc, /AAAAA[A-Za-z0-9%+/=_-]{20,}/, "x.ts must never hardcode an X web bearer token");
+
+  const probeHelperSrc = readFileSync(join(repoRoot, "src/sync/account/tab-probe-helper.ts"), "utf8");
+  assert.match(probeHelperSrc, /probeWhileLoading\?:\s*boolean;/);
+  assert.match(probeHelperSrc, /Date\.now\(\)\s*\+\s*2_500/);
+
+  const accountSrc = readFileSync(join(repoRoot, "src/sync/account.ts"), "utf8");
+  const timeoutMatch = accountSrc.match(/const ACCOUNT_CHECK_TIMEOUT_MS = ([\d_]+);/);
+  assert.ok(timeoutMatch, "account.ts must declare ACCOUNT_CHECK_TIMEOUT_MS");
+  const timeoutVal = Number(timeoutMatch[1].replaceAll("_", ""));
+  assert.ok(timeoutVal >= 16_000, `ACCOUNT_CHECK_TIMEOUT_MS must be >= 16000, got ${timeoutVal}`);
 
   const threadsSrc = readFileSync(join(repoRoot, "src/sync/account/threads.ts"), "utf8");
   assert.match(threadsSrc, /probeOpenTabAccountFallback\([\s\S]*threads\.com[\s\S]*threads\.net/);
