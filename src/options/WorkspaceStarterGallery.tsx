@@ -54,10 +54,24 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     summaryEn: "3-point launch announcement with a clean first-comment link CTA",
     titleZh: "新版本上线：3 步把日常排版时间省一半",
     titleEn: "Just launched: 3 upgrades that cut content prep time in half",
-    contentZh:
-      "今天正式发布新版更新，专门解决大家反馈最多的 3 个小麻烦：\n\n1. 写完一份正文，自动按各平台字数和标签习惯整理好。\n2. 内置封面裁切与品牌角标，不用来回切软件做图。\n3. 可视化日历拖拽排期，提前把一周内容安排明白。\n\n如果你平时同时维护多个账号，欢迎留言说说你最想省掉哪一步？",
-    contentEn:
-      "Today we shipped a fresh update focused on the 3 workflow bottlenecks creators asked about most:\n\n1. Write once and automatically fit title, caption, and tag limits per channel.\n2. Crop covers and add your brand mark locally before posting.\n3. Plan the whole week on a drag-and-drop publishing calendar.\n\nWhich step in your weekly posting routine still takes the longest?",
+    contentZh: [
+      "今天正式发布新版更新，专门解决大家反馈最多的 3 个小麻烦：",
+      "",
+      "1. 写完一份正文，自动按各平台字数和标签习惯整理好。",
+      "2. 内置封面裁切与品牌角标，不用来回切软件做图。",
+      "3. 可视化日历拖拽排期，提前把一周内容安排明白。",
+      "",
+      "平时同时维护多个账号，你最想省掉哪一步？欢迎留言。",
+    ].join("\n"),
+    contentEn: [
+      "Today we shipped a fresh update focused on the 3 workflow bottlenecks creators asked about most:",
+      "",
+      "1. Write once and automatically fit title, caption, and tag limits per channel.",
+      "2. Crop covers and add your brand mark locally before posting.",
+      "3. Plan the whole week on a drag-and-drop publishing calendar.",
+      "",
+      "Which step in your weekly posting routine still takes the longest?",
+    ].join("\n"),
     tagsZh: ["新品上线", "效率工具", "内容创作"],
     tagsEn: ["ProductLaunch", "CreatorTools", "Workflow"],
     firstCommentZh: "完整上手清单和示例模板放在评论区，需要的朋友直接看这里。",
@@ -74,10 +88,26 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     summaryEn: "60-second step-by-step video caption ready for Shorts, Reels, and TikTok",
     titleZh: "三步搞定清晰高点击封面",
     titleEn: "3 quick steps to cleaner click-worthy covers",
-    contentZh:
-      "很多人视频内容很用心，但封面文字太密，刷到时一眼看不清主题。\n\n跟着这 3 步改一下：\n① 选画面最亮、人物主体清晰的那一帧。\n② 标题控制在 10 个字以内，只留最核心的收获。\n③ 角落放上小小品牌标识，既统一形象又不挡重点。\n\n收藏这条，下次发视频前直接对照检查。",
-    contentEn:
-      "Great videos often get skipped simply because the cover text is too crowded to read on mobile.\n\nTry this 3-step check before you upload:\n1. Scrub to a crisp frame with strong subject contrast.\n2. Keep the headline under 6 words focused on one clear outcome.\n3. Place a subtle corner mark so your feed looks consistent.\n\nSave this checklist for your next upload.",
+    contentZh: [
+      "视频内容很用心，但封面文字太密，刷到时一眼看不清主题。",
+      "",
+      "跟着这 3 步改一下：",
+      "1. 选画面最亮、人物主体清晰的那一帧。",
+      "2. 标题控制在 10 个字以内，只留最核心的收获。",
+      "3. 角落放上小小品牌标识，既统一形象又不挡重点。",
+      "",
+      "收藏这条，下次发视频前直接对照检查。",
+    ].join("\n"),
+    contentEn: [
+      "Great videos often get skipped simply because the cover text is too crowded to read on mobile.",
+      "",
+      "Try this 3-step check before you upload:",
+      "1. Scrub to a crisp frame with strong subject contrast.",
+      "2. Keep the headline under 6 words focused on one clear outcome.",
+      "3. Place a subtle corner mark so your feed looks consistent.",
+      "",
+      "Save this checklist for your next upload.",
+    ].join("\n"),
     tagsZh: ["短视频教程", "封面设计", "新手入门"],
     tagsEn: ["VideoTips", "CreatorTutorial", "ContentStrategy"],
     firstCommentZh: "我整理了各平台推荐的封面比例速查表，有需要回复「封面」即可。",
@@ -94,10 +124,36 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     summaryEn: "Lead takeaway + 3 supporting points + practical action step for long-form posts",
     titleZh: "为什么坚持周更的团队，反而花在分发上的时间更少",
     titleEn: "Why teams who publish weekly spend less time on distribution",
-    contentZh:
-      "最近聊了十多位坚持稳定更新的创作者，发现他们有一个共同习惯：从不把「写内容」和「改格式」混在同一小时里做。\n\n核心做法其实很简单：\n\n一、先打磨一篇主稿\n把观点、案例和结论讲透，不被单个平台的字数框死思路。\n\n二、建立自己的常用素材包\n高频介绍语、品牌口吻和固定结尾提前存好，每次直接套用。\n\n三、用固定节奏错峰排期\n一周集中准备一次，按各平台活跃时间自动发出，把精力留给真正的选题和读者反馈。\n\n你的团队目前是即兴发稿，还是提前排期？欢迎分享你的做法。",
-    contentEn:
-      "After speaking with a dozen teams that publish every single week without burning out, one pattern stood out: they never mix deep writing with channel reformatting in the same session.\n\nHere is the lightweight system they rely on:\n\n1. Draft one clear master piece first\nFocus on one strong argument and concrete examples before trimming for shorter feeds.\n\n2. Reuse saved brand voice rules and material packs\nKeep recurring intros, tone notes, and calls-to-action ready so every post feels consistent.\n\n3. Schedule in calm weekly batches\nSpace posts across channels on a visual calendar so your creative energy stays on research and audience replies.\n\nDo you publish on the fly or batch-schedule your week?",
+    contentZh: [
+      "聊了十多位坚持稳定更新的创作者，发现一个共同习惯：",
+      "他们从不把「写内容」和「改格式」混在同一小时里做。",
+      "",
+      "一、先打磨一篇主稿",
+      "把观点、案例和结论讲透，不被单个平台的字数框死思路。",
+      "",
+      "二、沉淀自己的常用素材包",
+      "把高频介绍语、品牌口吻和固定结尾提前存好，每次直接套用。",
+      "",
+      "三、用固定节奏错峰排期",
+      "一周集中准备一次，按各平台活跃时间自动发出。",
+      "",
+      "你的团队目前是即兴发稿，还是提前排期？欢迎分享。",
+    ].join("\n"),
+    contentEn: [
+      "After speaking with a dozen teams that publish every single week, one habit stood out:",
+      "They never mix deep writing with channel reformatting in the same session.",
+      "",
+      "1. Draft one clear master piece first",
+      "Focus on one strong argument and real examples before trimming for shorter feeds.",
+      "",
+      "2. Reuse saved brand voice rules and material packs",
+      "Keep recurring intros, tone notes, and calls-to-action ready so every post stays consistent.",
+      "",
+      "3. Schedule in calm weekly batches",
+      "Space posts across channels on a visual calendar so your energy stays on research and replies.",
+      "",
+      "Do you publish on the fly or batch-schedule your week?",
+    ].join("\n"),
     tagsZh: ["内容运营", "行业思考", "长期主义"],
     tagsEn: ["ContentOps", "EditorialStrategy", "CreatorEconomy"],
     firstCommentZh: "如果你有更顺手的周更排期方法，欢迎在评论区一起交流。",
@@ -114,10 +170,20 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     summaryEn: "Crisp update structure tailored for cross-border founders and global audiences",
     titleZh: "本周进展速览：更稳、更省心的内容发布体验",
     titleEn: "Weekly Build Note: Smoother cross-channel publishing",
-    contentZh:
-      "本周我们和海外用户一起打磨了两个小细节：\n- 提前标出各平台字数和比例限制，写稿时就能一眼避坑。\n- 支持按品牌分组管理常用语调，不同业务线再也不怕串味。\n\n下周你最希望看到哪一项改进？评论区告诉我。",
-    contentEn:
-      "Two small quality-of-life improvements we shipped with our community this week:\n- Live character and media limit badges across every selected channel so there are zero last-minute surprises.\n- Reusable brand voice presets per group so each product line keeps its own distinct tone.\n\nWhat should we polish next? Let us know in the replies.",
+    contentZh: [
+      "本周和海外用户一起打磨了两个实用小细节：",
+      "- 提前标出各平台字数和比例限制，写稿时一眼避坑。",
+      "- 支持按品牌分组管理语调，不同业务线再也不怕串味。",
+      "",
+      "下周你最希望看到哪一项改进？评论区告诉我。",
+    ].join("\n"),
+    contentEn: [
+      "Two small quality-of-life improvements we shipped with our community this week:",
+      "- Live character and media limit badges across every selected channel so there are zero surprises.",
+      "- Reusable brand voice presets per group so each product line keeps its own distinct tone.",
+      "",
+      "What should we polish next? Let us know in the replies.",
+    ].join("\n"),
     tagsZh: ["出海笔记", "产品周报", "创作者更新"],
     tagsEn: ["BuildInPublic", "WeeklyUpdate", "GlobalCreators"],
     firstCommentZh: "欢迎留下你最常发布的 2 个平台，我们会优先做体验优化。",
@@ -141,13 +207,13 @@ function toAppliedPayload(template: StarterTemplate, isEn: boolean): AppliedStar
 function categoryIcon(category: StarterTemplate["category"]) {
   switch (category) {
     case "launch":
-      return <Rocket size={16} aria-hidden="true" />;
+      return <Rocket size={15} aria-hidden="true" />;
     case "tutorial":
-      return <Video size={16} aria-hidden="true" />;
+      return <Video size={15} aria-hidden="true" />;
     case "insight":
-      return <FileText size={16} aria-hidden="true" />;
+      return <FileText size={15} aria-hidden="true" />;
     case "bilingual":
-      return <Globe size={16} aria-hidden="true" />;
+      return <Globe size={15} aria-hidden="true" />;
   }
 }
 
@@ -162,70 +228,37 @@ export function WorkspaceStarterGallery({ isEn: isEnProp, onApplyStarter, onTryS
 
   return (
     <section
-      className="pp-panel"
+      className="pp-panel pp-starter-panel"
       data-view="starter-gallery"
-      aria-labelledby="pp-starter-gallery-heading"
-      style={{ padding: "20px 22px", marginBottom: 18 }}>
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 16,
-          paddingBottom: 16,
-          borderBottom: "1px solid var(--line)",
-        }}>
-        <div style={{ minWidth: 0, flex: "1 1 280px" }}>
-          <h2
-            id="pp-starter-gallery-heading"
-            style={{
-              margin: 0,
-              fontSize: 16,
-              fontWeight: 650,
-              color: "var(--ink)",
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-            }}>
-            <Sparkles size={17} aria-hidden="true" style={{ color: "var(--accent)", flex: "none" }} />
+      aria-labelledby="pp-starter-gallery-heading">
+      <div className="pp-starter-head">
+        <div className="pp-starter-head-copy">
+          <h2 id="pp-starter-gallery-heading" className="pp-starter-title">
+            <span className="pp-starter-spark-badge" aria-hidden="true">
+              <Sparkles size={15} />
+            </span>
             <span>
               {isEn ? "Not sure where to start? Try a sample post first" : "不知道从哪开始？先试一条示例内容"}
             </span>
           </h2>
-          <p className="pp-muted" style={{ margin: "6px 0 0", fontSize: 13 }}>
+          <p className="pp-muted pp-starter-lead">
             {isEn
               ? "See how one draft adapts across channels in seconds. Nothing publishes until you confirm."
               : "点一下就能看到各平台自动排版与字数检查效果，不会真的发出去，随时可修改或清空。"}
           </p>
         </div>
 
-        <button
-          type="button"
-          className="pp-primary"
-          data-action="try-sample-post"
-          onClick={onTrySample}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 7,
-            padding: "10px 16px",
-            borderRadius: "var(--radius-sm)",
-            fontWeight: 600,
-            fontSize: 13,
-            whiteSpace: "nowrap",
-            cursor: "pointer",
-          }}>
+        <button type="button" className="pp-primary pp-starter-cta" data-action="try-sample-post" onClick={onTrySample}>
           <Sparkles size={15} aria-hidden="true" />
           <span>{isEn ? "Try Sample Post" : "一键试发示例内容"}</span>
         </button>
       </div>
 
-      <div style={{ marginTop: 14 }}>
-        <p className="pp-muted" style={{ margin: "0 0 10px", fontSize: 12, fontWeight: 600 }}>
+      <div className="pp-starter-body">
+        <p className="pp-muted pp-starter-section-label">
           {isEn ? "Or pick a ready-to-edit starter template:" : "或任选一个常用创作模板直接开写："}
         </p>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="pp-starter-grid">
           {STARTER_TEMPLATES.map((template) => {
             const name = isEn ? template.nameEn : template.nameZh;
             const summary = isEn ? template.summaryEn : template.summaryZh;
@@ -233,98 +266,26 @@ export function WorkspaceStarterGallery({ isEn: isEnProp, onApplyStarter, onTryS
             const tags = isEn ? template.tagsEn : template.tagsZh;
 
             return (
-              <article
-                key={template.id}
-                data-starter-id={template.id}
-                style={{
-                  border: "1px solid var(--line)",
-                  borderRadius: "var(--radius-sm)",
-                  background: "var(--canvas)",
-                  padding: "13px 14px",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 8,
-                  minWidth: 0,
-                }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <span
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 6,
-                      fontWeight: 650,
-                      fontSize: 14,
-                      color: "var(--ink)",
-                    }}>
-                    <span style={{ color: "var(--accent-ink)", display: "inline-flex" }}>
-                      {categoryIcon(template.category)}
-                    </span>
-                    {name}
+              <article key={template.id} data-starter-id={template.id} className="pp-starter-card">
+                <div className="pp-starter-card-head">
+                  <span className="pp-starter-card-title">
+                    <span className="pp-starter-card-icon">{categoryIcon(template.category)}</span>
+                    <span>{name}</span>
                   </span>
-                  <span
-                    style={{
-                      fontSize: 11,
-                      padding: "2px 8px",
-                      borderRadius: 999,
-                      background: "var(--accent-soft)",
-                      color: "var(--accent-ink)",
-                      fontWeight: 600,
-                      flex: "none",
-                    }}>
-                    {contentTypeLabel(template.contentType, isEn)}
-                  </span>
+                  <span className="pp-starter-type-pill">{contentTypeLabel(template.contentType, isEn)}</span>
                 </div>
 
-                <p className="pp-muted" style={{ margin: 0, fontSize: 12, lineHeight: 1.5 }}>
-                  {summary}
-                </p>
+                <p className="pp-muted pp-starter-summary">{summary}</p>
 
-                <p
-                  style={{
-                    margin: 0,
-                    fontSize: 12,
-                    color: "var(--ink)",
-                    background: "var(--paper)",
-                    border: "1px solid var(--line)",
-                    borderRadius: 6,
-                    padding: "6px 9px",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}>
-                  {previewTitle}
-                </p>
+                <p className="pp-starter-preview">{previewTitle}</p>
 
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    marginTop: "auto",
-                    paddingTop: 4,
-                    flexWrap: "wrap",
-                  }}>
-                  <span className="pp-muted" style={{ fontSize: 11 }}>
-                    {tags.slice(0, 3).join(" · ")}
-                  </span>
+                <div className="pp-starter-card-foot">
+                  <span className="pp-muted pp-starter-tags">{tags.slice(0, 3).join(" · ")}</span>
                   <button
                     type="button"
+                    className="pp-starter-use-btn"
                     data-action={`apply-starter-${template.id}`}
-                    onClick={() => onApplyStarter(toAppliedPayload(template, isEn))}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      fontSize: 12,
-                      padding: "5px 10px",
-                      borderRadius: 6,
-                      border: "1px solid var(--line-strong)",
-                      background: "var(--paper)",
-                      color: "var(--ink)",
-                      cursor: "pointer",
-                      fontWeight: 600,
-                    }}>
+                    onClick={() => onApplyStarter(toAppliedPayload(template, isEn))}>
                     <span>{isEn ? "Use Template" : "使用此模板"}</span>
                     <ArrowRight size={13} aria-hidden="true" />
                   </button>
@@ -363,113 +324,46 @@ export function ErrorSummaryBanner({ groups, isEn: isEnProp, onJumpToField }: Er
       open={hasErrors || undefined}
       data-component="error-summary-banner"
       aria-live="polite"
-      style={{
-        border: `1px solid ${hasErrors ? "var(--danger)" : "var(--amber)"}`,
-        borderRadius: "var(--radius-sm)",
-        background: hasErrors
-          ? "color-mix(in oklch, var(--danger) 7%, var(--paper))"
-          : "color-mix(in oklch, var(--amber) 8%, var(--paper))",
-        padding: "11px 14px",
-        marginBottom: 14,
-      }}>
-      <summary
-        style={{
-          cursor: "pointer",
-          fontWeight: 650,
-          fontSize: 13,
-          color: hasErrors ? "var(--danger)" : "var(--amber)",
-          display: "list-item",
-        }}>
-        {summaryText}
-      </summary>
+      className={`pp-error-summary ${hasErrors ? "is-error" : "is-warn"}`}>
+      <summary className="pp-error-summary-head">{summaryText}</summary>
 
-      <div style={{ display: "grid", gap: 10, marginTop: 10 }}>
+      <div className="pp-error-summary-groups">
         {nonEmptyGroups.map((group) => (
-          <div
-            key={group.targetKey}
-            data-summary-target={group.targetKey}
-            style={{
-              background: "var(--paper)",
-              border: "1px solid var(--line)",
-              borderRadius: 8,
-              padding: "9px 11px",
-            }}>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                marginBottom: 6,
-                flexWrap: "wrap",
-              }}>
-              <strong style={{ fontSize: 12, color: "var(--ink)" }}>{group.label}</strong>
-              <span className="pp-muted" style={{ fontSize: 11 }}>
+          <div key={group.targetKey} data-summary-target={group.targetKey} className="pp-error-summary-group">
+            <div className="pp-error-summary-group-head">
+              <strong>{group.label}</strong>
+              <span className="pp-muted">
                 {isEn
                   ? `${group.errors.length} error${group.errors.length === 1 ? "" : "s"} · ${group.warnings.length} tip${group.warnings.length === 1 ? "" : "s"}`
                   : `${group.errors.length} 项待改 · ${group.warnings.length} 条提醒`}
               </span>
             </div>
 
-            <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 6 }}>
+            <ul className="pp-error-summary-list">
               {[...group.errors, ...group.warnings].map((item) => {
                 const isErr = item.level === "error";
                 return (
                   <li key={item.id}>
                     <button
                       type="button"
+                      className="pp-error-summary-jump"
                       data-jump-field={item.fieldId}
                       data-jump-target={group.targetKey}
-                      onClick={() => onJumpToField(item.fieldId, group.targetKey)}
-                      style={{
-                        width: "100%",
-                        display: "flex",
-                        alignItems: "flex-start",
-                        justifyContent: "space-between",
-                        gap: 10,
-                        textAlign: "left",
-                        padding: "7px 9px",
-                        borderRadius: 6,
-                        border: "1px solid var(--line)",
-                        background: "var(--canvas)",
-                        color: "var(--ink)",
-                        cursor: "pointer",
-                        fontSize: 12,
-                      }}>
-                      <span style={{ display: "flex", alignItems: "flex-start", gap: 7, minWidth: 0 }}>
+                      onClick={() => onJumpToField(item.fieldId, group.targetKey)}>
+                      <span className="pp-error-summary-item-copy">
                         {isErr ? (
-                          <AlertCircle
-                            size={14}
-                            aria-hidden="true"
-                            style={{ color: "var(--danger)", marginTop: 2, flex: "none" }}
-                          />
+                          <AlertCircle size={14} aria-hidden="true" className="pp-error-summary-icon is-error" />
                         ) : (
-                          <AlertTriangle
-                            size={14}
-                            aria-hidden="true"
-                            style={{ color: "var(--amber)", marginTop: 2, flex: "none" }}
-                          />
+                          <AlertTriangle size={14} aria-hidden="true" className="pp-error-summary-icon is-warn" />
                         )}
-                        <span style={{ minWidth: 0 }}>
-                          <span style={{ display: "block", fontWeight: isErr ? 600 : 500 }}>{item.message}</span>
-                          {item.fixHint && (
-                            <span className="pp-muted" style={{ display: "block", fontSize: 11, marginTop: 2 }}>
-                              {item.fixHint}
-                            </span>
-                          )}
+                        <span className="pp-error-summary-item-text">
+                          <span className={isErr ? "pp-error-summary-msg is-error" : "pp-error-summary-msg"}>
+                            {item.message}
+                          </span>
+                          {item.fixHint && <span className="pp-muted pp-error-summary-hint">{item.fixHint}</span>}
                         </span>
                       </span>
-                      <span
-                        style={{
-                          color: "var(--accent-ink)",
-                          fontSize: 11,
-                          fontWeight: 600,
-                          whiteSpace: "nowrap",
-                          flex: "none",
-                          marginTop: 1,
-                        }}>
-                        {isEn ? "Jump →" : "去修改 →"}
-                      </span>
+                      <span className="pp-error-summary-action">{isEn ? "Jump →" : "去修改 →"}</span>
                     </button>
                   </li>
                 );

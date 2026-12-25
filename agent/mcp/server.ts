@@ -125,6 +125,7 @@ import {
   triggerPlatformIntegrationTool,
 } from "../core/platform-settings.js";
 import { getProfile, listPlatforms } from "../core/profiles.js";
+import { isLongTailEnabled, isPlatformAllowed, listCoreChannelIds } from "../core/top18-channels.js";
 import { checkOfficialApiHealth } from "../engines/official-apis.js";
 
 function formatYamlScalar(value: unknown): string {
@@ -1202,16 +1203,31 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
   switch (name) {
     case "postpilot_list_platforms": {
-      const profiles = listPlatforms().map((key) => {
-        const p = getProfile(key)!;
-        return { key, titleMax: p.titleMax, bodyMax: p.bodyMax, tagMax: p.tagMax, tone: p.tone, lang: p.lang };
-      });
+      const longTailEnabled = isLongTailEnabled();
+      const coreChannels = listCoreChannelIds();
+      const profiles = listPlatforms()
+        .filter((key) => isPlatformAllowed(key))
+        .map((key) => {
+          const p = getProfile(key)!;
+          return { key, titleMax: p.titleMax, bodyMax: p.bodyMax, tagMax: p.tagMax, tone: p.tone, lang: p.lang };
+        });
       try {
         const platforms = await bridgePlatforms();
-        return jsonResult({ source: "extension", platforms, count: platforms.length, profiles });
+        return jsonResult({
+          source: "extension",
+          coreChannelCount: coreChannels.length,
+          coreChannels,
+          longTailEnabled,
+          platforms,
+          count: platforms.length,
+          profiles,
+        });
       } catch (error) {
         return jsonResult({
           source: "local-profiles",
+          coreChannelCount: coreChannels.length,
+          coreChannels,
+          longTailEnabled,
           platforms: profiles,
           count: profiles.length,
           bridgeError: error instanceof Error ? error.message : String(error),

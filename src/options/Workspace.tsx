@@ -130,12 +130,14 @@ const MODE_ORDER: readonly Draft["contentType"][] = ["dynamic", "article", "vide
 const CORE_KEY_SET = new Set<string>(CORE_ACCOUNT_KEYS);
 const THEMES = ["system", "light", "dark"] as const;
 const NAV = {
+  agents: "wsAgents",
   workbench: "wsWorkbench",
+  calendar: "wsCalendarNav",
+  materials: "wsMaterialsNav",
   drafts: "wsDrafts",
   channels: "wsChannels",
   images: "wsImages",
   progress: "wsProgress",
-  agents: "wsAgents",
   settings: "wsSettings",
 } as const;
 type Nav = keyof typeof NAV;
@@ -821,12 +823,18 @@ export default function Workspace() {
   };
 
   useEffect(() => {
-    if (nav === "drafts" && draftsSubTab === "materials") {
+    if (nav === "materials" || (nav === "drafts" && draftsSubTab === "materials")) {
       void refreshMaterialsAndVoice();
-    } else if (nav === "drafts" && draftsSubTab === "calendar") {
+    } else if (nav === "calendar" || (nav === "drafts" && draftsSubTab === "calendar")) {
       void refreshCalendarJobs();
     }
   }, [nav, draftsSubTab]);
+
+  useEffect(() => {
+    if (!bridgeOnline) return;
+    void refreshCalendarJobs();
+    void refreshMaterialsAndVoice();
+  }, [bridgeOnline]);
 
   useEffect(() => {
     if (!targetId || nav !== "workbench") {
@@ -1218,7 +1226,10 @@ export default function Workspace() {
   async function navigate(next: Nav) {
     try {
       await editor.flush();
-      if (next === "drafts" && nav === "drafts") setDrafts(await listDrafts());
+      if (next === "drafts") {
+        setDraftsSubTab("drafts");
+        if (nav === "drafts") setDrafts(await listDrafts());
+      }
       setNav(next);
       if (typeof history !== "undefined") {
         history.replaceState(null, "", `#view=${next}`);
@@ -2163,12 +2174,21 @@ export default function Workspace() {
   const navItems = [
     ["agents", Bot],
     ["workbench", PenLine],
+    ["calendar", Calendar],
+    ["materials", Layers],
     ["channels", Grid2X2],
     ["drafts", Files],
     ["images", Images],
     ["progress", History],
     ["settings", Settings],
   ] as const;
+  const activeScheduledCount = useMemo(
+    () => calendarJobs.filter((job) => job.status !== "cancelled" && job.status !== "completed").length,
+    [calendarJobs],
+  );
+  const libraryItemCount = materialsList.length + voicePresets.length;
+  const isCalendarActive = nav === "calendar" || (nav === "drafts" && draftsSubTab === "calendar");
+  const isMaterialsActive = nav === "materials" || (nav === "drafts" && draftsSubTab === "materials");
   const isZhLocale = locale.toLowerCase().startsWith("zh");
   const lintFixTips = (entry: CheckEntry): string[] => {
     const tips = entry.items.map((issue) => {
@@ -2217,29 +2237,14 @@ export default function Workspace() {
         group: navGroup,
         label: t(NAV[id]),
         meta: nav === id ? (isZhLocale ? "当前" : "Current") : undefined,
-        keywords: [id, t(NAV[id])],
+        keywords:
+          id === "calendar"
+            ? [id, t(NAV[id]), "calendar", "schedule", "日历", "排期", "节气"]
+            : id === "materials"
+              ? [id, t(NAV[id]), "materials", "voice", "memory", "素材库", "品牌人设", "风格记忆"]
+              : [id, t(NAV[id])],
         onSelect: () => void navigate(id),
       })),
-      {
-        id: "nav:materials-library",
-        group: navGroup,
-        label: isZhLocale ? "素材库与品牌风格" : "Material Library & Brand Voice",
-        keywords: ["materials", "voice", "memory", "素材库", "品牌人设"],
-        onSelect: () => {
-          setDraftsSubTab("materials");
-          void navigate("drafts");
-        },
-      },
-      {
-        id: "nav:visual-calendar",
-        group: navGroup,
-        label: isZhLocale ? "可视化发布日历" : "Visual Publishing Calendar",
-        keywords: ["calendar", "schedule", "日历", "排期"],
-        onSelect: () => {
-          setDraftsSubTab("calendar");
-          void navigate("drafts");
-        },
-      },
       {
         id: "action:new-draft",
         group: actionGroup,
@@ -2353,6 +2358,218 @@ export default function Workspace() {
     );
   }
 
+  const renderMaterialsPanel = () => (
+    <WorkspaceMaterials
+      isEn={!isZhLocale}
+      loading={materialsLoading}
+      groups={mergedMaterialGroups}
+      materials={materialsList}
+      mediaAssets={mediaLibraryAssets}
+      voicePresets={voicePresets}
+      styleMemory={styleMemoryRules}
+      canSaveCurrentDraft={Boolean(draft && (draft.title.trim() || draft.content.trim()))}
+      onRefresh={refreshMaterialsAndVoice}
+      onUseMaterial={async (pack) => {
+        editor.update({
+          title: pack.title,
+          content: pack.content,
+          tags: pack.tags,
+          firstComment: pack.firstComment ?? draft?.firstComment,
+          ...(pack.targetPlatforms?.length ? { platforms: pack.targetPlatforms.filter((p) => byId.has(p)) } : {}),
+        });
+        setTagsInput(pack.tags.join(", "));
+        setView("master");
+        await navigate("workbench");
+        toast.success(isZhLocale ? "已套用素材包到创作台" : "Applied material pack to Workbench");
+      }}
+      onPickOptimal={async ({ groupId, platform }) => {
+        const effectivePlatform = platform || selected[0] || "DYNAMIC_X";
+        const res = await callBridgeProxy<{ material?: MaterialPack; pack?: MaterialPack } | MaterialPack>(
+          "POST",
+          "/v1/materials/pick-optimal",
+          {
+            groupId,
+            platform: effectivePlatform,
+            contentType: draft?.contentType ?? "dynamic",
+          },
+        );
+        if (res.ok && res.result) {
+          const picked = "id" in res.result ? res.result : (res.result.material ?? res.result.pack ?? null);
+          if (picked) return picked;
+        }
+        const candidates = materialsList
+          .filter((p) => p.status === "active")
+          .filter((p) => !groupId || p.groupId === groupId)
+          .filter((p) => !p.maxUseCount || p.useCount < p.maxUseCount)
+          .sort((a, b) => a.useCount - b.useCount);
+        return candidates[0] ?? null;
+      }}
+      onSaveCurrentAsPack={handleSaveCurrentDraftAsPack}
+      onDeleteMaterial={async (id) => {
+        await callBridgeProxy("DELETE", `/v1/materials/${encodeURIComponent(id)}`);
+        const next = materialsList.filter((item) => item.id !== id);
+        setMaterialsList(next);
+        writeLocalJson(LOCAL_MATERIALS_KEY, next);
+      }}
+      onArchiveMaterial={async (id, status) => {
+        await callBridgeProxy("POST", `/v1/materials/${encodeURIComponent(id)}/archive`, { status });
+        const next = materialsList.map((item) => (item.id === id ? { ...item, status } : item));
+        setMaterialsList(next);
+        writeLocalJson(LOCAL_MATERIALS_KEY, next);
+      }}
+      onToggleMediaFavorite={async (assetId, favorite) => {
+        await callBridgeProxy("PATCH", `/v1/media-library/${encodeURIComponent(assetId)}`, {
+          favorite,
+        });
+        setMediaLibraryAssets((prev) => prev.map((item) => (item.id === assetId ? { ...item, favorite } : item)));
+      }}
+      onDeleteMediaAsset={async (assetId) => {
+        await callBridgeProxy("DELETE", `/v1/media-library/${encodeURIComponent(assetId)}`);
+        setMediaLibraryAssets((prev) => prev.filter((item) => item.id !== assetId));
+      }}
+      onSaveVoicePreset={async (preset) => {
+        const res = await callBridgeProxy<BrandVoicePreset>("POST", "/v1/brand-voice/presets", preset);
+        const saved: BrandVoicePreset =
+          res.ok && res.result?.id
+            ? res.result
+            : {
+                ...preset,
+                id: preset.id || `local-voice-${crypto.randomUUID().slice(0, 8)}`,
+                updatedAt: Date.now(),
+              };
+        const next = [saved, ...voicePresets.filter((item) => item.id !== saved.id)];
+        setVoicePresets(next);
+        writeLocalJson(LOCAL_VOICE_KEY, next);
+      }}
+      onDeleteVoicePreset={async (id) => {
+        await callBridgeProxy("DELETE", `/v1/brand-voice/presets/${encodeURIComponent(id)}`);
+        const next = voicePresets.filter((item) => item.id !== id);
+        setVoicePresets(next);
+        writeLocalJson(LOCAL_VOICE_KEY, next);
+      }}
+      onToggleStyleRule={async (id, enabled) => {
+        await callBridgeProxy("PATCH", `/v1/style-memory/${encodeURIComponent(id)}`, { enabled });
+        const next = styleMemoryRules.map((item) => (item.id === id ? { ...item, enabled } : item));
+        setStyleMemoryRules(next);
+        writeLocalJson(LOCAL_MEMORY_KEY, next);
+      }}
+      onAddStyleRule={async ({ rule, category }: { rule: string; category: StyleMemoryCategory }) => {
+        const res = await callBridgeProxy<StyleMemoryRule>("POST", "/v1/style-memory", {
+          rule,
+          category,
+        });
+        const created: StyleMemoryRule =
+          res.ok && res.result?.id
+            ? res.result
+            : {
+                id: `local-rule-${crypto.randomUUID().slice(0, 8)}`,
+                rule,
+                category,
+                enabled: true,
+                source: "manual",
+                createdAt: Date.now(),
+              };
+        const next = [created, ...styleMemoryRules];
+        setStyleMemoryRules(next);
+        writeLocalJson(LOCAL_MEMORY_KEY, next);
+      }}
+      onDeleteStyleRule={async (id) => {
+        await callBridgeProxy("DELETE", `/v1/style-memory/${encodeURIComponent(id)}`);
+        const next = styleMemoryRules.filter((item) => item.id !== id);
+        setStyleMemoryRules(next);
+        writeLocalJson(LOCAL_MEMORY_KEY, next);
+      }}
+      onDistillStyleMemory={async () => {
+        const res = await callBridgeProxy<{ rules?: StyleMemoryRule[] }>("POST", "/v1/style-memory/distill", {});
+        if (res.ok) {
+          if (res.result && Array.isArray(res.result.rules) && res.result.rules.length > 0) {
+            const byRuleId = new Map(styleMemoryRules.map((item) => [item.id, item]));
+            for (const added of res.result.rules) {
+              byRuleId.set(added.id, added);
+            }
+            const mergedRules = [...byRuleId.values()];
+            setStyleMemoryRules(mergedRules);
+            writeLocalJson(LOCAL_MEMORY_KEY, mergedRules);
+          }
+          await refreshMaterialsAndVoice();
+          return;
+        }
+        const fallbackRule: StyleMemoryRule = {
+          id: `local-distilled-${Date.now()}`,
+          rule: isZhLocale
+            ? "开头先亮出核心收获，正文分条说明并保留清晰互动提问。"
+            : "Lead with one clear outcome, use numbered takeaways, and end with one reader question.",
+          category: "structure",
+          enabled: true,
+          source: "distilled",
+          createdAt: Date.now(),
+        };
+        const next = [fallbackRule, ...styleMemoryRules].slice(0, 20);
+        setStyleMemoryRules(next);
+        writeLocalJson(LOCAL_MEMORY_KEY, next);
+      }}
+    />
+  );
+
+  const renderCalendarPanel = () => (
+    <WorkspaceCalendar
+      jobs={calendarJobs}
+      groups={snapshotGroups.map((g) => ({
+        id: g.id,
+        name: g.name,
+        accountCount: g.accountCount,
+        platforms: g.platforms,
+      }))}
+      isEn={!isZhLocale}
+      loading={calendarLoading}
+      onReschedule={async (jobId, newScheduledAtIso, keepTime) => {
+        const res = await callBridgeProxy("POST", "/v1/queue/reschedule", {
+          jobId,
+          scheduledAt: newScheduledAtIso,
+          preserveTimeOfDay: keepTime,
+        });
+        if (!res.ok) {
+          const localMatch = drafts.find((d) => d.id === jobId);
+          if (localMatch) {
+            setCalendarJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, scheduledAt: newScheduledAtIso } : j)));
+            return;
+          }
+          throw new Error(res.error || (isZhLocale ? "本地排期服务未在线" : "Local scheduler offline"));
+        }
+        await refreshCalendarJobs();
+      }}
+      onToggleMode={async (jobId, mode) => {
+        const res = await callBridgeProxy("POST", "/v1/queue/status-mode", { jobId, mode });
+        if (!res.ok) {
+          throw new Error(res.error || (isZhLocale ? "切换状态失败" : "Failed to switch mode"));
+        }
+        await refreshCalendarJobs();
+      }}
+      onEditJob={(job) => {
+        const match = drafts.find((d) => d.id === job.id);
+        if (match) {
+          void editor
+            .open(match)
+            .then(() => navigate("workbench"))
+            .catch(report);
+        } else {
+          void navigate("agents");
+        }
+      }}
+      onCancelJob={async (jobId) => {
+        await new Promise((resolve) => {
+          chrome.runtime.sendMessage(
+            { action: "POSTPILOT_AUTONOMOUS_QUEUE_ACTION", queueAction: "cancel", jobId },
+            resolve,
+          );
+        });
+        await refreshCalendarJobs();
+      }}
+      onRefresh={refreshCalendarJobs}
+      onCreateForDate={handleCreatePostForDate}
+    />
+  );
+
   return (
     <>
       <AppToaster theme={theme} />
@@ -2374,18 +2591,22 @@ export default function Workspace() {
             PostPilot
           </div>
           <nav aria-label={t("wsNavigation")}>
-            {navItems.map(([id, Icon]) => (
-              <button
-                type="button"
-                data-nav={id}
-                key={id}
-                aria-current={nav === id ? "page" : undefined}
-                aria-label={t(NAV[id])}
-                onClick={() => void navigate(id)}>
-                <Icon size={18} />
-                <span>{t(NAV[id])}</span>
-              </button>
-            ))}
+            {navItems.map(([id, Icon]) => {
+              const badgeCount = id === "calendar" ? activeScheduledCount : id === "materials" ? libraryItemCount : 0;
+              return (
+                <button
+                  type="button"
+                  data-nav={id}
+                  key={id}
+                  aria-current={nav === id ? "page" : undefined}
+                  aria-label={t(NAV[id])}
+                  onClick={() => void navigate(id)}>
+                  <Icon size={18} aria-hidden="true" />
+                  <span className="pp-nav-label">{t(NAV[id])}</span>
+                  {badgeCount > 0 && <span className="pp-nav-count">{badgeCount}</span>}
+                </button>
+              );
+            })}
           </nav>
           <button
             type="button"
@@ -2406,7 +2627,7 @@ export default function Workspace() {
           </button>
           <p className="pp-rail-note">{t("wsRailNote")}</p>
         </aside>
-        <main className="pp-workspace">
+        <main className="pp-workspace pp-main">
           <header className="pp-topbar">
             <div className="pp-crumb">
               {nav === "workbench" || nav === "images" ? (
@@ -2419,17 +2640,6 @@ export default function Workspace() {
               )}
             </div>
             <div className="pp-topbar-tools">
-              <button
-                type="button"
-                data-variant="secondary"
-                className="pp-cmdk-trigger"
-                data-action="open-command-palette"
-                aria-label={isZhLocale ? "打开快速跳转（Command+K）" : "Open quick jump (Command+K)"}
-                onClick={() => setCommandOpen(true)}>
-                <Search size={14} aria-hidden="true" />
-                <span>{isZhLocale ? "快速跳转" : "Jump"}</span>
-                <kbd>⌘K</kbd>
-              </button>
               <a
                 className="pp-gtm-link"
                 data-variant="secondary"
@@ -2491,6 +2701,67 @@ export default function Workspace() {
             </div>
           </header>
           <div className="pp-content">
+            <section className="pp-studio-bar" data-studio-bar aria-label={t("wsStudioBarLabel")}>
+              <button
+                type="button"
+                data-variant="secondary"
+                className="pp-cmdk-trigger pp-studio-search-pill"
+                data-action="open-command-palette"
+                aria-label={t("wsQuickJumpAria")}
+                onClick={() => setCommandOpen(true)}>
+                <span className="pp-studio-search-copy">
+                  <Search size={15} aria-hidden="true" />
+                  <span>{t("wsQuickJumpPill")}</span>
+                </span>
+                <kbd>⌘K</kbd>
+              </button>
+              <nav className="pp-studio-switcher" data-studio-switcher aria-label={t("wsStudioSwitcherLabel")}>
+                <button
+                  type="button"
+                  className="pp-studio-switcher-btn"
+                  data-studio-jump="workbench"
+                  aria-current={nav === "workbench" ? "page" : undefined}
+                  onClick={() => void navigate("workbench")}>
+                  <PenLine size={14} aria-hidden="true" />
+                  <span>{t("wsStudioWorkbenchShort")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="pp-studio-switcher-btn"
+                  data-studio-jump="calendar"
+                  aria-current={isCalendarActive ? "page" : undefined}
+                  onClick={() => void navigate("calendar")}>
+                  <Calendar size={14} aria-hidden="true" />
+                  <span>{t("wsStudioCalendarShort")}</span>
+                  {activeScheduledCount > 0 && <span className="pp-studio-badge">{activeScheduledCount}</span>}
+                </button>
+                <button
+                  type="button"
+                  className="pp-studio-switcher-btn"
+                  data-studio-jump="materials"
+                  aria-current={isMaterialsActive ? "page" : undefined}
+                  onClick={() => void navigate("materials")}>
+                  <Layers size={14} aria-hidden="true" />
+                  <span>{t("wsStudioMaterialsShort")}</span>
+                  {libraryItemCount > 0 && <span className="pp-studio-badge">{libraryItemCount}</span>}
+                </button>
+              </nav>
+              <button
+                type="button"
+                className="pp-studio-status-pill"
+                data-action="studio-connected-status"
+                onClick={() => void navigate("channels")}>
+                <span
+                  className={`pp-dot ${liveConnectedPlatformCount > 0 ? "pp-dot-ok" : "pp-dot-warn"}`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {liveConnectedPlatformCount > 0
+                    ? t("wsStudioConnectedPill", liveConnectedPlatformCount)
+                    : t("wsStudioConnectNow")}
+                </span>
+              </button>
+            </section>
             {Boolean(error || editor.error) && (
               <div className="pp-error" role="alert">
                 <p style={{ margin: 0 }}>{errorMessage(error || editor.error)}</p>
@@ -3760,6 +4031,8 @@ export default function Workspace() {
                     onReport={report}
                   />
                 )}
+                {nav === "calendar" && renderCalendarPanel()}
+                {nav === "materials" && renderMaterialsPanel()}
                 {nav === "drafts" && (
                   <section>
                     <div className="pp-subtabs" role="tablist" aria-label={isZhLocale ? "内容库视图" : "Library views"}>
@@ -3793,228 +4066,9 @@ export default function Workspace() {
                     </div>
 
                     {draftsSubTab === "materials" ? (
-                      <WorkspaceMaterials
-                        isEn={!isZhLocale}
-                        loading={materialsLoading}
-                        groups={mergedMaterialGroups}
-                        materials={materialsList}
-                        mediaAssets={mediaLibraryAssets}
-                        voicePresets={voicePresets}
-                        styleMemory={styleMemoryRules}
-                        canSaveCurrentDraft={Boolean(draft && (draft.title.trim() || draft.content.trim()))}
-                        onRefresh={refreshMaterialsAndVoice}
-                        onUseMaterial={async (pack) => {
-                          editor.update({
-                            title: pack.title,
-                            content: pack.content,
-                            tags: pack.tags,
-                            firstComment: pack.firstComment ?? draft.firstComment,
-                            ...(pack.targetPlatforms?.length
-                              ? { platforms: pack.targetPlatforms.filter((p) => byId.has(p)) }
-                              : {}),
-                          });
-                          setTagsInput(pack.tags.join(", "));
-                          setView("master");
-                          await navigate("workbench");
-                          toast.success(isZhLocale ? "已套用素材包到创作台" : "Applied material pack to Workbench");
-                        }}
-                        onPickOptimal={async ({ groupId, platform }) => {
-                          const effectivePlatform = platform || selected[0] || "DYNAMIC_X";
-                          const res = await callBridgeProxy<
-                            { material?: MaterialPack; pack?: MaterialPack } | MaterialPack
-                          >("POST", "/v1/materials/pick-optimal", {
-                            groupId,
-                            platform: effectivePlatform,
-                            contentType: draft.contentType,
-                          });
-                          if (res.ok && res.result) {
-                            const picked =
-                              "id" in res.result ? res.result : (res.result.material ?? res.result.pack ?? null);
-                            if (picked) return picked;
-                          }
-                          const candidates = materialsList
-                            .filter((p) => p.status === "active")
-                            .filter((p) => !groupId || p.groupId === groupId)
-                            .filter((p) => !p.maxUseCount || p.useCount < p.maxUseCount)
-                            .sort((a, b) => a.useCount - b.useCount);
-                          return candidates[0] ?? null;
-                        }}
-                        onSaveCurrentAsPack={handleSaveCurrentDraftAsPack}
-                        onDeleteMaterial={async (id) => {
-                          await callBridgeProxy("DELETE", `/v1/materials/${encodeURIComponent(id)}`);
-                          const next = materialsList.filter((item) => item.id !== id);
-                          setMaterialsList(next);
-                          writeLocalJson(LOCAL_MATERIALS_KEY, next);
-                        }}
-                        onArchiveMaterial={async (id, status) => {
-                          await callBridgeProxy("POST", `/v1/materials/${encodeURIComponent(id)}/archive`, { status });
-                          const next = materialsList.map((item) => (item.id === id ? { ...item, status } : item));
-                          setMaterialsList(next);
-                          writeLocalJson(LOCAL_MATERIALS_KEY, next);
-                        }}
-                        onToggleMediaFavorite={async (assetId, favorite) => {
-                          await callBridgeProxy("PATCH", `/v1/media-library/${encodeURIComponent(assetId)}`, {
-                            favorite,
-                          });
-                          setMediaLibraryAssets((prev) =>
-                            prev.map((item) => (item.id === assetId ? { ...item, favorite } : item)),
-                          );
-                        }}
-                        onDeleteMediaAsset={async (assetId) => {
-                          await callBridgeProxy("DELETE", `/v1/media-library/${encodeURIComponent(assetId)}`);
-                          setMediaLibraryAssets((prev) => prev.filter((item) => item.id !== assetId));
-                        }}
-                        onSaveVoicePreset={async (preset) => {
-                          const res = await callBridgeProxy<BrandVoicePreset>(
-                            "POST",
-                            "/v1/brand-voice/presets",
-                            preset,
-                          );
-                          const saved: BrandVoicePreset =
-                            res.ok && res.result?.id
-                              ? res.result
-                              : {
-                                  ...preset,
-                                  id: preset.id || `local-voice-${crypto.randomUUID().slice(0, 8)}`,
-                                  updatedAt: Date.now(),
-                                };
-                          const next = [saved, ...voicePresets.filter((item) => item.id !== saved.id)];
-                          setVoicePresets(next);
-                          writeLocalJson(LOCAL_VOICE_KEY, next);
-                        }}
-                        onDeleteVoicePreset={async (id) => {
-                          await callBridgeProxy("DELETE", `/v1/brand-voice/presets/${encodeURIComponent(id)}`);
-                          const next = voicePresets.filter((item) => item.id !== id);
-                          setVoicePresets(next);
-                          writeLocalJson(LOCAL_VOICE_KEY, next);
-                        }}
-                        onToggleStyleRule={async (id, enabled) => {
-                          await callBridgeProxy("PATCH", `/v1/style-memory/${encodeURIComponent(id)}`, { enabled });
-                          const next = styleMemoryRules.map((item) => (item.id === id ? { ...item, enabled } : item));
-                          setStyleMemoryRules(next);
-                          writeLocalJson(LOCAL_MEMORY_KEY, next);
-                        }}
-                        onAddStyleRule={async ({ rule, category }: { rule: string; category: StyleMemoryCategory }) => {
-                          const res = await callBridgeProxy<StyleMemoryRule>("POST", "/v1/style-memory", {
-                            rule,
-                            category,
-                          });
-                          const created: StyleMemoryRule =
-                            res.ok && res.result?.id
-                              ? res.result
-                              : {
-                                  id: `local-rule-${crypto.randomUUID().slice(0, 8)}`,
-                                  rule,
-                                  category,
-                                  enabled: true,
-                                  source: "manual",
-                                  createdAt: Date.now(),
-                                };
-                          const next = [created, ...styleMemoryRules];
-                          setStyleMemoryRules(next);
-                          writeLocalJson(LOCAL_MEMORY_KEY, next);
-                        }}
-                        onDeleteStyleRule={async (id) => {
-                          await callBridgeProxy("DELETE", `/v1/style-memory/${encodeURIComponent(id)}`);
-                          const next = styleMemoryRules.filter((item) => item.id !== id);
-                          setStyleMemoryRules(next);
-                          writeLocalJson(LOCAL_MEMORY_KEY, next);
-                        }}
-                        onDistillStyleMemory={async () => {
-                          const res = await callBridgeProxy<{ rules?: StyleMemoryRule[] }>(
-                            "POST",
-                            "/v1/style-memory/distill",
-                            {},
-                          );
-                          if (res.ok) {
-                            if (res.result && Array.isArray(res.result.rules) && res.result.rules.length > 0) {
-                              const byRuleId = new Map(styleMemoryRules.map((item) => [item.id, item]));
-                              for (const added of res.result.rules) {
-                                byRuleId.set(added.id, added);
-                              }
-                              const mergedRules = [...byRuleId.values()];
-                              setStyleMemoryRules(mergedRules);
-                              writeLocalJson(LOCAL_MEMORY_KEY, mergedRules);
-                            }
-                            await refreshMaterialsAndVoice();
-                            return;
-                          }
-                          const fallbackRule: StyleMemoryRule = {
-                            id: `local-distilled-${Date.now()}`,
-                            rule: isZhLocale
-                              ? "开头先亮出核心收获，正文分条说明并保留清晰互动提问。"
-                              : "Lead with one clear outcome, use numbered takeaways, and end with one reader question.",
-                            category: "structure",
-                            enabled: true,
-                            source: "distilled",
-                            createdAt: Date.now(),
-                          };
-                          const next = [fallbackRule, ...styleMemoryRules].slice(0, 20);
-                          setStyleMemoryRules(next);
-                          writeLocalJson(LOCAL_MEMORY_KEY, next);
-                        }}
-                      />
+                      renderMaterialsPanel()
                     ) : draftsSubTab === "calendar" ? (
-                      <WorkspaceCalendar
-                        jobs={calendarJobs}
-                        groups={snapshotGroups.map((g) => ({
-                          id: g.id,
-                          name: g.name,
-                          accountCount: g.accountCount,
-                          platforms: g.platforms,
-                        }))}
-                        isEn={!isZhLocale}
-                        loading={calendarLoading}
-                        onReschedule={async (jobId, newScheduledAtIso, keepTime) => {
-                          const res = await callBridgeProxy("POST", "/v1/queue/reschedule", {
-                            jobId,
-                            scheduledAt: newScheduledAtIso,
-                            preserveTimeOfDay: keepTime,
-                          });
-                          if (!res.ok) {
-                            const localMatch = drafts.find((d) => d.id === jobId);
-                            if (localMatch) {
-                              setCalendarJobs((prev) =>
-                                prev.map((j) => (j.id === jobId ? { ...j, scheduledAt: newScheduledAtIso } : j)),
-                              );
-                              return;
-                            }
-                            throw new Error(
-                              res.error || (isZhLocale ? "本地排期服务未在线" : "Local scheduler offline"),
-                            );
-                          }
-                          await refreshCalendarJobs();
-                        }}
-                        onToggleMode={async (jobId, mode) => {
-                          const res = await callBridgeProxy("POST", "/v1/queue/status-mode", { jobId, mode });
-                          if (!res.ok) {
-                            throw new Error(res.error || (isZhLocale ? "切换状态失败" : "Failed to switch mode"));
-                          }
-                          await refreshCalendarJobs();
-                        }}
-                        onEditJob={(job) => {
-                          const match = drafts.find((d) => d.id === job.id);
-                          if (match) {
-                            void editor
-                              .open(match)
-                              .then(() => navigate("workbench"))
-                              .catch(report);
-                          } else {
-                            void navigate("agents");
-                          }
-                        }}
-                        onCancelJob={async (jobId) => {
-                          await new Promise((resolve) => {
-                            chrome.runtime.sendMessage(
-                              { action: "POSTPILOT_AUTONOMOUS_QUEUE_ACTION", queueAction: "cancel", jobId },
-                              resolve,
-                            );
-                          });
-                          await refreshCalendarJobs();
-                        }}
-                        onRefresh={refreshCalendarJobs}
-                        onCreateForDate={handleCreatePostForDate}
-                      />
+                      renderCalendarPanel()
                     ) : (
                       <>
                         <div className="pp-heading">

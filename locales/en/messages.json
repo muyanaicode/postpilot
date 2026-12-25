@@ -1268,5 +1268,38 @@
   },
   "wsAutoResumeRecoverable": {
     "message": "Signed back in — ready to resume paused posts"
+  },
+  "wsCalendarNav": {
+    "message": "Calendar"
+  },
+  "wsMaterialsNav": {
+    "message": "Materials & Voice"
+  },
+  "wsQuickJumpPill": {
+    "message": "Quick jump"
+  },
+  "wsQuickJumpAria": {
+    "message": "Open quick jump (Command+K)"
+  },
+  "wsStudioBarLabel": {
+    "message": "Quick studio bar"
+  },
+  "wsStudioSwitcherLabel": {
+    "message": "Studio switcher"
+  },
+  "wsStudioWorkbenchShort": {
+    "message": "Workbench"
+  },
+  "wsStudioCalendarShort": {
+    "message": "Visual Calendar"
+  },
+  "wsStudioMaterialsShort": {
+    "message": "Materials & Voice"
+  },
+  "wsStudioConnectedPill": {
+    "message": "$1 connected"
+  },
+  "wsStudioConnectNow": {
+    "message": "Connect channels"
   }
 }

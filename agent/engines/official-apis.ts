@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { resolvePostPilotHome } from "./wechat-mp.js";
+import { detectExternalUrls, shouldFallbackToBrowserForProvider } from "./hybrid-router.js";
 
 export type OfficialApiProvider =
   | "youtube"
@@ -668,7 +669,7 @@ function normalizeConnector(raw: Partial<OfficialApiConnectorConfig>, idx: numbe
     provider,
     label: typeof raw.label === "string" && raw.label.trim() ? raw.label.trim() : defaultLabels[provider],
     enabled: raw.enabled !== false,
-    fallbackToBrowser: raw.fallbackToBrowser !== false,
+    fallbackToBrowser: shouldFallbackToBrowserForProvider(provider, raw.fallbackToBrowser),
     ...(clientId ? { clientId } : {}),
     ...(clientSecret ? { clientSecret } : {}),
     ...(accessToken ? { accessToken } : {}),
@@ -1278,7 +1279,10 @@ export async function saveLocalOfficialApiConfig(input: {
       provider,
       label: input.label?.trim() || existing?.label,
       enabled: input.enabled ?? existing?.enabled ?? true,
-      fallbackToBrowser: input.fallbackToBrowser ?? existing?.fallbackToBrowser ?? true,
+      fallbackToBrowser: shouldFallbackToBrowserForProvider(
+        provider,
+        input.fallbackToBrowser ?? existing?.fallbackToBrowser,
+      ),
       clientId,
       clientSecret,
       accessToken,
@@ -3026,7 +3030,7 @@ export async function executeOfficialApiComment(
       provider,
       code: "OFFICIAL_API_NOT_CONFIGURED",
       errmsg: `${provider} official API is not configured.`,
-      fallbackToBrowser: true,
+      fallbackToBrowser: shouldFallbackToBrowserForProvider(provider, undefined),
     };
   }
   const targetId = extractOfficialTargetId(provider, params.targetIdOrUrl);
@@ -3036,7 +3040,7 @@ export async function executeOfficialApiComment(
       provider,
       code: "OFFICIAL_API_INVALID_TARGET",
       errmsg: `Could not extract ${provider} post/video ID from target URL.`,
-      fallbackToBrowser: true,
+      fallbackToBrowser: shouldFallbackToBrowserForProvider(provider, cfg.fallbackToBrowser),
     };
   }
   const fetchFn = params.fetchFn ?? fetch;
@@ -3080,7 +3084,7 @@ export async function executeOfficialApiComment(
           provider,
           code: "LINKEDIN_AUTHOR_URN_MISSING",
           errmsg: "LinkedIn authorUrn is required for comment API.",
-          fallbackToBrowser: cfg.fallbackToBrowser !== false,
+          fallbackToBrowser: shouldFallbackToBrowserForProvider(provider, cfg.fallbackToBrowser),
         };
       }
       const call = await fetchJsonWith401Retry(cfg, { tokenUrl: params.tokenUrl, fetchFn }, (token) =>
@@ -3110,7 +3114,7 @@ export async function executeOfficialApiComment(
           provider,
           code: "LINKEDIN_COMMENT_FAILED",
           errmsg: call.ok ? "LinkedIn comment missing id" : call.error.message,
-          fallbackToBrowser: cfg.fallbackToBrowser !== false,
+          fallbackToBrowser: shouldFallbackToBrowserForProvider(provider, cfg.fallbackToBrowser),
         };
       }
       return { ok: true, provider, commentId };
@@ -3225,7 +3229,7 @@ export async function executeOfficialApiComment(
       provider,
       code: "OFFICIAL_API_COMMENT_NETWORK_ERROR",
       errmsg: err instanceof Error ? err.message : String(err),
-      fallbackToBrowser: cfg.fallbackToBrowser !== false,
+      fallbackToBrowser: shouldFallbackToBrowserForProvider(provider, cfg.fallbackToBrowser),
     };
   }
 }
@@ -3253,12 +3257,12 @@ export async function executeLocalOfficialApiPublish(
       provider,
       code: "OFFICIAL_API_NOT_CONFIGURED",
       errmsg: `${provider} official API connector is not configured.`,
-      fallbackToBrowser: true,
+      fallbackToBrowser: shouldFallbackToBrowserForProvider(provider, undefined),
     };
   }
 
   const fetchFn = params.fetchFn ?? fetch;
-  const fallback = cfg.fallbackToBrowser !== false;
+  const fallback = shouldFallbackToBrowserForProvider(provider, cfg.fallbackToBrowser);
   const apiBase = (params.apiBaseUrl || cfg.apiBaseUrl || DEFAULT_API_BASES[provider]).replace(/\/+$/, "");
   const uploadBase = (params.uploadBaseUrl || cfg.uploadBaseUrl || apiBase).replace(/\/+$/, "");
   const settings = params.settings ?? {};
@@ -3605,7 +3609,7 @@ export async function executeLocalOfficialApiPublish(
       };
     }
 
-    // 3) X API v2 (with poll, replySettings, quoteTweetId, madeWithAi metadata)
+    // 3) X API v2 (with poll, replySettings, quoteTweetId, madeWithAi metadata + $0.20 URL link-tax guard)
     if (provider === "x") {
       if (params.videoPath || (Array.isArray(params.imagePaths) && params.imagePaths.length > 0)) {
         return {
@@ -3614,6 +3618,16 @@ export async function executeLocalOfficialApiPublish(
           code: "X_MEDIA_FALLBACK_BROWSER",
           errmsg: "Media post routed to signed-in browser session to avoid paid X media API tier restrictions.",
           fallbackToBrowser: fallback,
+        };
+      }
+      const detectedUrls = detectExternalUrls(params.title, params.content);
+      if (detectedUrls.length > 0) {
+        return {
+          ok: false,
+          provider: "x",
+          code: "X_URL_LINK_TAX_FALLBACK_BROWSER",
+          errmsg: `External URL detected (${detectedUrls[0]}): routed to local browser extension to avoid X's $0.200/post URL API fee.`,
+          fallbackToBrowser: true,
         };
       }
       const xTags = params.tags?.length ? ` ${params.tags.map((t) => `#${t.replace(/^#+/, "")}`).join(" ")}` : "";

@@ -169,12 +169,12 @@ export function fallbackCommercialCatalog(brand: ActiveConsoleBrand, locale: "zh
         highlights: isEn
           ? [
               "Unlimited local AI assistant publishing runs",
-              "100+ browser channels with quiet background scheduling",
+              "18 core CN & global channels with safe hybrid scheduling",
               "Lossless dual-ratio cover canvas & bring-your-own keys",
             ]
           : [
               "本地智能体不限次调用，免费管理多平台草稿",
-              "100+ 国内外浏览器登录态渠道，独立后台静默排期不抢焦点",
+              "18 个核心国内外渠道，官方直连与本地静默排期双轨协同",
               "双比例无损封面画布与本地格式整理，自带模型密钥零云端成本",
             ],
       },
@@ -214,8 +214,8 @@ export function fallbackCommercialCatalog(brand: ActiveConsoleBrand, locale: "zh
         badge: isEn ? `${brandName} Suite` : `${brandName} 企业套件`,
         name: isEn ? "Cloud Managed Team" : "企业矩阵托管版",
         summary: isEn
-          ? "Official cloud social connections + 100+ browser channels, company knowledge base, content autopilot, and team approvals."
-          : "官方云端矩阵 + 100+ 浏览器渠道双轨合一，直连企业知识库、内容运营官与团队审批流。",
+          ? "Official cloud social connections + 18 core CN & global channels, company knowledge base, content autopilot, and team approvals."
+          : "官方云端矩阵 + 18 个核心国内外渠道双轨合一，直连企业知识库、内容运营官与团队审批流。",
         priceLabel: isGlobal ? (isEn ? "$79 / mo" : "$79 / 月") : isEn ? "CNY 399 / mo" : "¥399 / 月",
         yearlyLabel: null,
         monthlyCny: 399,

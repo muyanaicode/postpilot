@@ -1006,7 +1006,7 @@ export default function WorkspaceAgents({
         drafted: true,
         text: isZh
           ? "已从企业知识库拉取素材并加入待审阅队列，点击下方按钮即可预览并多渠道分发。"
-          : "Pulled facts from your Knowledge Vault into the Review Queue ready for 100+ channels.",
+          : "Pulled facts from your Knowledge Vault into the Review Queue ready for 18 core channels.",
       });
     } catch (err) {
       setCloudNotice({
@@ -2780,8 +2780,8 @@ export default function WorkspaceAgents({
           <div className="pp-connected-empty" data-companion-onboarding style={{ marginBottom: 12 }}>
             <p>
               {isZh
-                ? "浏览器直连模式已就绪：创作、AI 改写与 100+ 平台一键填充无需安装任何组件。"
-                : "Browser Direct Mode is ready: writing drafts, AI channel adaptation, cloud AI assistant staging, and 1-click filling across 100+ platforms work immediately with zero local install."}
+                ? "浏览器直连模式已就绪：创作、AI 改写与 18 个核心平台一键填充无需安装任何组件。"
+                : "Browser Direct Mode is ready: writing drafts, AI channel adaptation, cloud AI assistant staging, and 1-click filling across 18 core platforms work immediately with zero local install."}
             </p>
             <details data-companion-cli-disclosure style={{ marginTop: 8 }}>
               <summary style={{ cursor: "pointer", fontWeight: 500 }}>

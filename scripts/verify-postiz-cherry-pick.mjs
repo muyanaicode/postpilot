@@ -231,7 +231,7 @@ try {
     settings: { who_can_reply_post: "everyone", signature: "#PostPilot" },
     comments: [
       { content: "Thread 2/4: Zero server cost", delayMinutes: 2 },
-      { content: "Thread 3/4: 100+ CN + Global channels", delayMinutes: 5 },
+      { content: "Thread 3/4: 18 CN + Global core channels", delayMinutes: 5 },
       { content: "Thread 4/4: GitHub link in bio", delayMinutes: 3 },
     ],
   });
@@ -260,7 +260,7 @@ try {
   assert.equal(sentComments.length, 3);
   assert.deepEqual(
     sentComments.map((c) => c.comment),
-    ["Thread 2/4: Zero server cost", "Thread 3/4: 100+ CN + Global channels", "Thread 4/4: GitHub link in bio"],
+    ["Thread 2/4: Zero server cost", "Thread 3/4: 18 CN + Global core channels", "Thread 4/4: GitHub link in bio"],
   );
 
   // ---- Scenario 4: Customer / Brand Account Groups ----

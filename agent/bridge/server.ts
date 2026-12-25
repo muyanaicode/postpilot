@@ -77,6 +77,12 @@ import {
   triggerPlatformIntegrationTool,
 } from "../core/platform-settings.js";
 import { listPlatformRateLimits } from "../core/rate-limits.js";
+import {
+  TOP18_ENGINE_CAPABILITY,
+  isLongTailEnabled,
+  listCoreChannelIds,
+} from "../core/top18-channels.js";
+import { isLinkedInDomInjectionBlocked } from "../engines/hybrid-router.js";
 import { type BiliupPublishInput, executeBiliupPublish } from "../engines/biliup.js";
 import { type CdpStepAction, executeCdpActions } from "../engines/cdp.js";
 import {
@@ -290,6 +296,14 @@ async function dispatchScheduledJobToExtension(input: {
   accountId?: string;
   profileId?: string;
 }): Promise<SchedulerDispatchOutcome> {
+  if (isLinkedInDomInjectionBlocked(input.platform)) {
+    return {
+      ok: false,
+      reason: "linkedin_dom_blocked_ban_protection",
+      error:
+        "LinkedIn browser DOM injection is blocked by default to prevent account fingerprint bans. Connect LinkedIn Official OAuth API (or set POSTPILOT_ALLOW_UNSAFE_LINKEDIN_DOM=1 at your own risk).",
+    };
+  }
   const targetSession = await ensureProfileSessionOnline(input.profileId, input.platform);
   if (!targetSession) {
     return {
@@ -1095,14 +1109,18 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         lastContact: s.lastContact,
       })),
       engines: [
-        "dom-adapter-100+",
+        TOP18_ENGINE_CAPABILITY,
         "dom-recipe",
         "biliup",
         "cdp",
         "wechat-mp-api",
         "official-apis",
+        "hybrid-router",
         "autonomous-drip-scheduler",
       ],
+      coreChannelCount: listCoreChannelIds().length,
+      coreChannels: listCoreChannelIds(),
+      longTailEnabled: isLongTailEnabled(),
       queueSummary: autonomousScheduler.getSummary(),
       recipeSummary: recipeInfo,
       entrypoints: {

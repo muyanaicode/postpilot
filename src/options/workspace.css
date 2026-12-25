@@ -2756,3 +2756,671 @@ dialog::backdrop {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ---------- v1.1.0 High-Craft Studio Bar, Elevation & Visual Hierarchy ---------- */
+:root {
+  --pp-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --pp-elev-1: 0 1px 2px color-mix(in oklch, var(--ink) 5%, transparent), 0 4px 12px -2px
+    color-mix(in oklch, var(--ink) 4%, transparent);
+  --pp-elev-2: 0 2px 6px color-mix(in oklch, var(--ink) 8%, transparent), 0 12px 26px -6px
+    color-mix(in oklch, var(--ink) 8%, transparent);
+}
+
+:root.dark {
+  --pp-elev-1: 0 1px 2px color-mix(in oklch, oklch(5% 0.01 250) 34%, transparent), inset 0 1px 0
+    color-mix(in oklch, var(--ink) 5%, transparent);
+  --pp-elev-2: 0 4px 14px color-mix(in oklch, oklch(5% 0.01 250) 46%, transparent), inset 0 1px 0
+    color-mix(in oklch, var(--ink) 8%, transparent);
+}
+
+/* Refined workspace grid & typographic scale */
+.pp-workbench {
+  grid-template-columns: 204px minmax(0, 1fr);
+}
+.pp-workbench h1 {
+  letter-spacing: -0.02em;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.pp-workbench h2 {
+  font-size: 15px;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+.pp-topbar {
+  min-height: 64px;
+  padding: 10px 28px;
+  background: color-mix(in oklch, var(--paper) 94%, transparent);
+}
+.pp-content {
+  padding: 20px 28px 34px;
+}
+
+/* Crisp elevated cards & surfaces */
+.pp-panel,
+.pp-native-card,
+.pp-draft-row,
+.pp-publication-task {
+  box-shadow: var(--pp-elev-1);
+}
+.pp-panel-head button[aria-selected="true"] {
+  color: var(--accent-ink);
+  font-weight: 680;
+  border-bottom: 2.5px solid var(--accent);
+}
+.pp-subtabs {
+  background: color-mix(in oklch, var(--canvas) 75%, var(--line));
+}
+.pp-subtabs button[aria-selected="true"] {
+  background: var(--paper);
+  color: var(--accent-ink);
+  font-weight: 660;
+  border: 1px solid color-mix(in oklch, var(--accent) 24%, var(--line));
+  box-shadow: var(--pp-elev-1);
+}
+.pp-modes {
+  background: color-mix(in oklch, var(--canvas) 72%, var(--line));
+}
+.pp-modes button[aria-pressed="true"] {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--pp-elev-1);
+}
+
+/* Promoted Left Rail polish & live tabular counts */
+.pp-rail {
+  padding: 22px 14px;
+  gap: 18px;
+  background: color-mix(in oklch, var(--canvas) 78%, var(--line));
+}
+.dark .pp-rail {
+  background: var(--paper);
+}
+.pp-rail nav {
+  gap: 4px;
+}
+.pp-rail nav button {
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  font-size: 13.5px;
+  font-weight: 520;
+  color: var(--muted);
+  min-block-size: 38px;
+}
+.pp-rail nav button .pp-nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pp-rail nav button[aria-current="page"] {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border-color: color-mix(in oklch, var(--accent) 26%, transparent);
+  font-weight: 660;
+  box-shadow: var(--pp-elev-1);
+}
+.pp-nav-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in oklch, var(--ink) 8%, var(--paper));
+  color: var(--muted);
+  flex: none;
+}
+.pp-rail nav button[aria-current="page"] .pp-nav-count {
+  background: color-mix(in oklch, var(--accent) 16%, var(--paper));
+  color: var(--accent-ink);
+}
+
+/* Persistent Top Studio Utility Bar (Cmd+K Search Pill + Quick Studio Switcher + Connected Status) */
+.pp-studio-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  padding: 9px 12px;
+  margin-bottom: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  box-shadow: var(--pp-elev-1);
+  min-width: 0;
+}
+.pp-workbench .pp-studio-search-pill {
+  flex: 1 1 220px;
+  max-width: 380px;
+  min-width: 0;
+  min-block-size: 38px;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px 7px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--canvas);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.pp-studio-search-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+.pp-studio-search-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pp-studio-search-copy svg {
+  flex: none;
+  color: var(--accent-ink);
+}
+.pp-workbench .pp-studio-search-pill kbd {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 0 var(--line-strong);
+}
+
+.pp-studio-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--canvas) 82%, var(--line));
+  max-width: 100%;
+  min-width: 0;
+}
+.pp-workbench .pp-studio-switcher-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 32px;
+  padding: 5px 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 560;
+  white-space: nowrap;
+}
+.pp-workbench .pp-studio-switcher-btn[aria-current="page"] {
+  background: var(--paper);
+  color: var(--accent-ink);
+  border-color: color-mix(in oklch, var(--accent) 26%, var(--line));
+  font-weight: 660;
+  box-shadow: var(--pp-elev-1);
+}
+.pp-studio-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.pp-workbench .pp-studio-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-block-size: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 580;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+/* Starter Gallery & Error Summary Banner (token-pure, zero TSX hex) */
+.pp-starter-panel {
+  padding: 20px 22px;
+  margin-bottom: 18px;
+}
+.pp-starter-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.pp-starter-head-copy {
+  min-width: 0;
+  flex: 1 1 280px;
+}
+.pp-starter-title {
+  margin: 0 !important;
+  font-size: 16px !important;
+  font-weight: 680;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.pp-starter-spark-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border: 1px solid color-mix(in oklch, var(--accent) 22%, transparent);
+  flex: none;
+}
+.pp-starter-lead {
+  margin: 6px 0 0 !important;
+  font-size: 13px;
+}
+.pp-workbench .pp-starter-cta {
+  padding: 10px 16px;
+  border-radius: var(--radius-sm);
+  font-weight: 620;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.pp-starter-body {
+  margin-top: 14px;
+}
+.pp-starter-section-label {
+  margin: 0 0 11px !important;
+  font-size: 12px;
+  font-weight: 620;
+}
+.pp-starter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.pp-starter-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--canvas);
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  box-shadow: var(--pp-elev-1);
+}
+.pp-starter-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pp-starter-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 660;
+  font-size: 14px;
+  color: var(--ink);
+  min-width: 0;
+}
+.pp-starter-card-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  color: var(--accent-ink);
+  flex: none;
+}
+.pp-starter-type-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 620;
+  flex: none;
+}
+.pp-starter-summary {
+  margin: 0 !important;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.pp-starter-preview {
+  margin: 0 !important;
+  font-size: 12.5px;
+  font-weight: 520;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 7px 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pp-starter-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
+  flex-wrap: wrap;
+}
+.pp-starter-tags {
+  font-size: 11.5px;
+  margin: 0 !important;
+}
+.pp-workbench .pp-starter-use-btn {
+  gap: 5px;
+  font-size: 12px;
+  padding: 6px 11px;
+  border-radius: 7px;
+  border-color: var(--line-strong);
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 620;
+}
+
+.pp-error-summary {
+  border: 1px solid var(--amber);
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklch, var(--amber) 8%, var(--paper));
+  padding: 11px 14px;
+  margin-bottom: 14px;
+}
+.pp-error-summary.is-error {
+  border-color: var(--danger);
+  background: color-mix(in oklch, var(--danger) 7%, var(--paper));
+}
+.pp-error-summary-head {
+  cursor: pointer;
+  font-weight: 650;
+  font-size: 13px;
+  color: var(--amber);
+  display: list-item;
+}
+.pp-error-summary.is-error .pp-error-summary-head {
+  color: var(--danger);
+}
+.pp-error-summary-groups {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
+.pp-error-summary-group {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 11px;
+}
+.pp-error-summary-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+.pp-error-summary-group-head strong {
+  font-size: 12px;
+  color: var(--ink);
+}
+.pp-error-summary-group-head span {
+  font-size: 11px;
+  margin: 0 !important;
+}
+.pp-error-summary-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.pp-workbench .pp-error-summary-jump {
+  width: 100%;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 12px;
+}
+.pp-error-summary-item-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+}
+.pp-error-summary-icon {
+  margin-top: 2px;
+  flex: none;
+  color: var(--amber);
+}
+.pp-error-summary-icon.is-error {
+  color: var(--danger);
+}
+.pp-error-summary-item-text {
+  min-width: 0;
+}
+.pp-error-summary-msg {
+  display: block;
+  font-weight: 500;
+}
+.pp-error-summary-msg.is-error {
+  font-weight: 620;
+}
+.pp-error-summary-hint {
+  display: block;
+  font-size: 11px;
+  margin: 2px 0 0 !important;
+}
+.pp-error-summary-action {
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 620;
+  white-space: nowrap;
+  flex: none;
+  margin-top: 1px;
+}
+
+/* Visual Publishing Calendar card & slot polish */
+.pp-calendar [data-calendar-job] {
+  box-shadow: var(--pp-elev-1);
+}
+.pp-calendar [data-calendar-day],
+.pp-calendar [data-week-slot] {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hover, press & reduced-motion physical feedback (modern-web-guidance: natural-interactions) */
+@media (prefers-reduced-motion: no-preference) {
+  .pp-workbench .pp-studio-search-pill,
+  .pp-workbench .pp-studio-status-pill,
+  .pp-starter-card,
+  .pp-workbench .pp-starter-use-btn,
+  .pp-calendar [data-calendar-job] {
+    transition: border-color 150ms var(--pp-ease-out), background-color 150ms var(--pp-ease-out), box-shadow 150ms
+      var(--pp-ease-out), scale 140ms var(--pp-ease-out);
+  }
+  .pp-workbench .pp-studio-search-pill:active,
+  .pp-workbench .pp-studio-status-pill:active,
+  .pp-workbench .pp-starter-use-btn:active,
+  .pp-workbench .pp-starter-cta:active {
+    scale: 0.98;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pp-workbench .pp-studio-search-pill:hover {
+    background: var(--paper);
+    border-color: color-mix(in oklch, var(--accent) 45%, var(--line-strong));
+    color: var(--ink);
+    box-shadow: var(--pp-elev-1);
+  }
+  .pp-workbench .pp-studio-switcher-btn:hover {
+    color: var(--ink);
+    background: color-mix(in oklch, var(--paper) 65%, transparent);
+    border-color: transparent;
+  }
+  .pp-workbench .pp-studio-switcher-btn[aria-current="page"]:hover {
+    background: var(--paper);
+    color: var(--accent-ink);
+    border-color: color-mix(in oklch, var(--accent) 32%, var(--line));
+  }
+  .pp-workbench .pp-studio-status-pill:hover {
+    background: var(--accent-soft);
+    border-color: color-mix(in oklch, var(--accent) 32%, var(--line));
+  }
+  .pp-starter-card:hover {
+    border-color: color-mix(in oklch, var(--accent) 38%, var(--line-strong));
+    box-shadow: var(--pp-elev-2);
+  }
+  .pp-calendar [data-calendar-job]:hover {
+    border-color: color-mix(in oklch, var(--accent) 42%, var(--line-strong));
+    box-shadow: var(--pp-elev-2);
+  }
+  .pp-calendar [data-calendar-day]:hover,
+  .pp-calendar [data-week-slot]:hover {
+    background: color-mix(in oklch, var(--accent-soft) 35%, var(--paper)) !important;
+  }
+}
+
+/* Responsive safeguards across 1280 / 768 / 390 / 375 */
+@media (max-width: 1270px) {
+  .pp-workbench {
+    grid-template-columns: 178px minmax(0, 1fr);
+  }
+  .pp-content {
+    padding: 18px 20px 30px;
+  }
+}
+
+@media (max-width: 820px) {
+  .pp-workbench {
+    display: block;
+  }
+  .pp-rail {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .pp-rail nav {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+    max-width: 100%;
+    min-width: 0;
+    margin-left: auto;
+    gap: 4px;
+  }
+  .pp-rail nav::-webkit-scrollbar {
+    display: none;
+  }
+  .pp-rail nav button {
+    flex: 0 0 auto;
+    scroll-snap-align: start;
+    padding: 8px;
+    min-inline-size: 38px;
+    min-block-size: 38px;
+    justify-content: center;
+  }
+  .pp-rail nav button .pp-nav-label,
+  .pp-rail nav button .pp-nav-count {
+    display: none;
+  }
+  .pp-topbar {
+    padding: 10px 14px;
+  }
+  .pp-content {
+    padding: 16px 14px 28px;
+  }
+  .pp-studio-bar {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+  .pp-workbench .pp-studio-search-pill {
+    flex: 1 1 100%;
+    max-width: 100%;
+  }
+  .pp-studio-switcher {
+    flex: 1 1 auto;
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+  }
+  .pp-studio-switcher::-webkit-scrollbar {
+    display: none;
+  }
+  .pp-workbench .pp-studio-switcher-btn {
+    flex: 0 0 auto;
+    scroll-snap-align: start;
+  }
+  .pp-starter-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 480px) {
+  .pp-workbench .pp-studio-search-pill,
+  .pp-workbench .pp-studio-switcher-btn,
+  .pp-workbench .pp-studio-status-pill,
+  .pp-workbench .pp-starter-cta,
+  .pp-workbench .pp-starter-use-btn {
+    min-block-size: 44px;
+  }
+  .pp-workbench .pp-studio-status-pill {
+    width: 100%;
+    justify-content: center;
+  }
+  .pp-studio-switcher {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-workbench .pp-studio-search-pill,
+  .pp-workbench .pp-studio-status-pill,
+  .pp-starter-card,
+  .pp-workbench .pp-starter-use-btn,
+  .pp-calendar [data-calendar-job] {
+    transition: none !important;
+  }
+}

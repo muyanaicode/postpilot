@@ -83,7 +83,17 @@ import {
   bridgeWeChatMpSaveConfig,
   bridgeWorkspaceUi,
 } from "./bridge/client.js";
+import {
+  CloudPullClient,
+  type RunnerExecutionResult,
+  type RunnerJobLease,
+  getCloudRunnerConfigSummary,
+  readCloudRunnerConfig,
+  resolveCloudControlOrigin,
+  saveCloudRunnerConfig,
+} from "./bridge/cloud-pull-client.js";
 import { type ContentMedia, lint } from "./core/adapt.js";
+import { type CoreChannelId, isCoreChannel } from "./core/top18-channels.js";
 import {
   type CoverResolutionTier,
   type MediaConstraintMeta,
@@ -127,6 +137,7 @@ import {
   triggerPlatformIntegrationTool,
 } from "./core/platform-settings.js";
 import { getProfile, listPlatforms } from "./core/profiles.js";
+import { isLongTailEnabled, isPlatformAllowed, listCoreChannelIds } from "./core/top18-channels.js";
 import { checkOfficialApiHealth } from "./engines/official-apis.js";
 
 function formatYamlScalar(value: unknown): string {
@@ -408,6 +419,11 @@ async function main() {
       privacy: { type: "string" },
       "raw-prompt": { type: "string" },
       "hook-count": { type: "string" },
+      "api-key": { type: "string" },
+      origin: { type: "string" },
+      "runner-id": { type: "string" },
+      channels: { type: "string" },
+      "lease-seconds": { type: "string" },
       delete: { type: "boolean" },
       help: { type: "boolean" },
     },
@@ -421,6 +437,10 @@ async function main() {
         "daemon-status",
         "login",
         "whoami",
+        "cloud pair",
+        "cloud status",
+        "cloud pull-once",
+        "cloud pull-start",
         "platforms",
         "accounts",
         "account-connect",
@@ -639,14 +659,169 @@ async function main() {
     }
     return { loggedIn: true, profile: await meRes.json() };
   }
+  if (command === "cloud") {
+    const sub = (positionals[1] || "").trim().toLowerCase();
+    const parseChannelsFlag = (raw?: string): CoreChannelId[] | undefined => {
+      if (!raw?.trim()) return undefined;
+      return raw
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter((s): s is CoreChannelId => isCoreChannel(s) && s !== "linkedin");
+    };
+    const executeCloudJobViaLocalBridge = async (
+      job: RunnerJobLease,
+      ctx: { signal?: AbortSignal },
+    ): Promise<RunnerExecutionResult> => {
+      const scheduledMs = job.scheduledAt ? Date.parse(job.scheduledAt) : Number.NaN;
+      const syncData: Record<string, unknown> = {
+        platforms: [{ name: job.legacyPlatformKey }],
+        isAutoPublish: true,
+        data: {
+          title: job.title,
+          content: job.content,
+          tags: job.tags,
+          ...(job.firstComment ? { firstComment: job.firstComment } : {}),
+          ...(Number.isFinite(scheduledMs) && job.preferNativeSchedule ? { scheduledPublishTime: scheduledMs } : {}),
+          ...(job.mediaUrls.length > 0 ? { imagePaths: job.mediaUrls } : {}),
+        },
+      };
+      try {
+        const res = await bridgePublish(syncData);
+        const taskId = res?.taskId;
+        if (!taskId) {
+          return {
+            outcome: "failed",
+            errorCode: "LOCAL_BRIDGE_NO_TASK_ID",
+            errorMessage: `Local bridge did not return a taskId (failedPlatforms: ${res?.failedPlatforms?.join(",") || "none"}).`,
+            retryable: true,
+          };
+        }
+        const deadline = Date.now() + 630_000;
+        while (Date.now() < deadline && !ctx.signal?.aborted) {
+          const task = (await bridgeTask(taskId)) as {
+            targets?: Array<{
+              platform?: string;
+              state?: string;
+              url?: string;
+              reason?: string;
+              message?: string;
+              evidence?: { url?: string };
+            }>;
+          };
+          const target = task.targets?.find((t) => t.platform === job.legacyPlatformKey) ?? task.targets?.[0];
+          if (target && target.state !== "queued" && target.state !== "running") {
+            const remoteUrl = target.evidence?.url || target.url;
+            if (target.state === "confirmed_published") {
+              return {
+                outcome: job.preferNativeSchedule && job.scheduledAt ? "native_scheduled" : "succeeded",
+                remoteId: taskId,
+                ...(remoteUrl ? { remoteUrl } : {}),
+                ...(job.preferNativeSchedule && job.scheduledAt ? { nativeScheduledFor: job.scheduledAt } : {}),
+              };
+            }
+            return {
+              outcome: "failed",
+              errorCode: target.reason || target.state || "LOCAL_BRIDGE_FAILED",
+              errorMessage: target.message || "Local bridge publish did not confirm success.",
+              retryable: target.state !== "needs_review",
+            };
+          }
+          await new Promise((r) => setTimeout(r, 3000));
+        }
+        return {
+          outcome: "failed",
+          errorCode: ctx.signal?.aborted ? "RUNNER_ABORTED" : "LOCAL_BRIDGE_TIMEOUT",
+          errorMessage: "Timed out waiting for local bridge publication task.",
+          retryable: true,
+        };
+      } catch (err) {
+        return {
+          outcome: "failed",
+          errorCode: "LOCAL_BRIDGE_ERROR",
+          errorMessage: err instanceof Error ? err.message : String(err),
+          retryable: true,
+        };
+      }
+    };
+
+    if (sub === "pair") {
+      const rawKey =
+        (typeof values["api-key"] === "string" && values["api-key"].trim()) ||
+        (process.env.CASTWREN_API_KEY || "").trim();
+      if (!rawKey) {
+        throw new Error("CLOUD_RUNNER_API_KEY_REQUIRED: pass --api-key <key> or set CASTWREN_API_KEY.");
+      }
+      const summary = await saveCloudRunnerConfig({
+        apiKey: rawKey,
+        origin: values.origin ? resolveCloudControlOrigin(values.origin) : undefined,
+        runnerId: typeof values["runner-id"] === "string" ? values["runner-id"] : undefined,
+        channels: parseChannelsFlag(typeof values.channels === "string" ? values.channels : undefined),
+      });
+      return summary;
+    }
+
+    if (sub === "status") {
+      return await getCloudRunnerConfigSummary();
+    }
+
+    if (sub === "pull-once" || sub === "pull-start") {
+      const cfg = await readCloudRunnerConfig();
+      if (!cfg) {
+        throw new Error(
+          "CLOUD_RUNNER_NOT_PAIRED: run `cloud pair --api-key <key> [--origin https://cast.pulseagent.io]` first.",
+        );
+      }
+      const leaseSec =
+        typeof values["lease-seconds"] === "string" && Number.isFinite(Number(values["lease-seconds"]))
+          ? Number(values["lease-seconds"])
+          : 180;
+      const client = new CloudPullClient({
+        baseUrl: values.origin ? resolveCloudControlOrigin(values.origin) : cfg.origin,
+        bearerToken: cfg.apiKey,
+        runnerId: typeof values["runner-id"] === "string" && values["runner-id"].trim() ? values["runner-id"].trim() : cfg.runnerId,
+        channels: parseChannelsFlag(typeof values.channels === "string" ? values.channels : undefined) ?? cfg.channels,
+        leaseSeconds: leaseSec,
+        executeJob: executeCloudJobViaLocalBridge,
+      });
+
+      if (sub === "pull-once") {
+        const res = await client.runOnce();
+        return {
+          origin: values.origin ? resolveCloudControlOrigin(values.origin) : cfg.origin,
+          runnerId: typeof values["runner-id"] === "string" && values["runner-id"].trim() ? values["runner-id"].trim() : cfg.runnerId,
+          ...res,
+        };
+      }
+
+      const onSignal = () => client.stop();
+      process.once("SIGINT", onSignal);
+      process.once("SIGTERM", onSignal);
+      try {
+        await client.start();
+      } finally {
+        process.off("SIGINT", onSignal);
+        process.off("SIGTERM", onSignal);
+      }
+      return { stopped: true, origin: cfg.origin, runnerId: cfg.runnerId };
+    }
+
+    throw new Error("INVALID_CLOUD_SUBCOMMAND: use `cloud pair | status | pull-once | pull-start`.");
+  }
   if (command === "platforms") {
-    const profiles = listPlatforms().map((key) => ({ key, ...getProfile(key), publishingVerified: false }));
+    const longTailEnabled = isLongTailEnabled();
+    const coreChannels = listCoreChannelIds();
+    const profiles = listPlatforms()
+      .filter((key) => isPlatformAllowed(key))
+      .map((key) => ({ key, ...getProfile(key), publishingVerified: false }));
     try {
       const platforms = await bridgePlatforms();
-      return { source: "extension", platforms, profiles };
+      return { source: "extension", coreChannelCount: coreChannels.length, coreChannels, longTailEnabled, platforms, profiles };
     } catch (error) {
       return {
         source: "local-profiles",
+        coreChannelCount: coreChannels.length,
+        coreChannels,
+        longTailEnabled,
         platforms: profiles,
         bridgeError: error instanceof Error ? error.message : String(error),
       };

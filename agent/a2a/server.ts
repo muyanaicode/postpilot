@@ -121,6 +121,7 @@ import {
   triggerPlatformIntegrationTool,
 } from "../core/platform-settings.js";
 import { getProfile, listPlatforms } from "../core/profiles.js";
+import { isLongTailEnabled, isPlatformAllowed, listCoreChannelIds } from "../core/top18-channels.js";
 import { checkOfficialApiHealth } from "../engines/official-apis.js";
 
 const A2A_PORT = Number(process.env.POSTPILOT_A2A_PORT || 8796);
@@ -312,12 +313,23 @@ async function handleTask(task: any): Promise<any> {
       }
 
     case "list-platforms": {
-      const profiles = listPlatforms().map((key) => ({ key, ...getProfile(key) }));
+      const longTailEnabled = isLongTailEnabled();
+      const coreChannels = listCoreChannelIds();
+      const profiles = listPlatforms()
+        .filter((key) => isPlatformAllowed(key))
+        .map((key) => ({ key, ...getProfile(key) }));
       try {
         const platforms = await bridgePlatforms();
-        return { source: "extension", platforms, profiles };
+        return { source: "extension", coreChannelCount: coreChannels.length, coreChannels, longTailEnabled, platforms, profiles };
       } catch (error) {
-        return { source: "local-profiles", platforms: profiles, bridgeError: bridgeError(error) };
+        return {
+          source: "local-profiles",
+          coreChannelCount: coreChannels.length,
+          coreChannels,
+          longTailEnabled,
+          platforms: profiles,
+          bridgeError: bridgeError(error),
+        };
       }
     }
 

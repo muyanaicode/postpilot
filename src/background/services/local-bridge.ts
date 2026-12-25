@@ -1178,7 +1178,7 @@ async function loop(): Promise<void> {
           userAgent: typeof globalThis.navigator !== "undefined" ? globalThis.navigator.userAgent : "",
           version,
           engineCapabilities: [
-            "dom-adapter-100+",
+            "dom-adapter-top18",
             "dom-recipe-ed25519",
             "biliup",
             "cdp",

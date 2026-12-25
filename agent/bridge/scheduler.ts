@@ -29,6 +29,15 @@ import {
   updateYouTubeVideoMetadata,
 } from "../engines/official-apis.js";
 import {
+  type ExecutionTier,
+  UNSAFE_LINKEDIN_DOM_ENV_FLAG,
+} from "../core/top18-channels.js";
+import {
+  type XUrlLinkMode,
+  isLinkedInDomInjectionBlocked,
+  routePublishExecution,
+} from "../engines/hybrid-router.js";
+import {
   type WeChatMpPublishParams,
   type WeChatMpPublishReceipt,
   executeLocalWeChatMpPublish,
@@ -116,6 +125,11 @@ export interface AutonomousQueueJob {
   comments?: AutonomousCommentItem[];
   officialApiProvider?: string;
   officialApiRemoteId?: string;
+  executionTier?: ExecutionTier;
+  linkHandlingMode?: "keep" | "route_local_extension" | "first_comment_cta";
+  estimatedTaxSavedUsd?: number;
+  preferNativeSchedule?: boolean;
+  routeReason?: string;
   platformWorkId?: string;
   linkStatus?: "pending" | "ready" | "failed";
   linkMeta?: Record<string, unknown>;
@@ -219,6 +233,7 @@ export interface EnqueueItemInput {
   /** Optional map of platformName -> list of target account descriptors for simultaneous multi-account publishing */
   platformAccounts?: Record<string, Array<string | { accountId: string; accountName?: string; profileId?: string }>>;
   scheduledPublishTime?: string | number;
+  xUrlMode?: XUrlLinkMode;
   firstComment?: string;
   comments?: Array<string | { content: string; mediaPaths?: string[]; delayMinutes?: number }>;
   commentDelayMinutes?: number;
@@ -259,6 +274,7 @@ export interface UpdateQueueJobPatch {
   materialId?: string;
   voicePresetId?: string;
   scheduledPublishTime?: string | number;
+  xUrlMode?: XUrlLinkMode;
   firstComment?: string;
   comments?: Array<string | { content: string; mediaPaths?: string[]; delayMinutes?: number }>;
   settings?: Record<string, unknown>;
@@ -1435,12 +1451,46 @@ export class AutonomousDripScheduler {
 
           const officialReady =
             platform !== "ARTICLE_WEIXIN" && (await this.isOfficialApiReady(platform, targetAcct.accountId));
+          const xUrlMode =
+            variant?.xUrlMode === "route_browser" ||
+            variant?.xUrlMode === "strip_to_first_comment" ||
+            variant?.xUrlMode === "auto"
+              ? variant.xUrlMode
+              : item.xUrlMode ?? request.xUrlMode ?? "auto";
+          const routeDecision = routePublishExecution({
+            platform,
+            title: jobTitle,
+            content: finalJobContent,
+            description: jobDescription,
+            firstComment: jobFirstComment,
+            hasMedia: Boolean(platMedia?.videoPath || platMedia?.imagePaths?.length),
+            scheduledAtMs: platScheduledMs,
+            nowMs: now,
+            officialApiConfigured: officialReady,
+            wechatMpConfigured: wechatReady,
+            xUrlMode,
+          });
+          if (!routeDecision.allowed) {
+            throw new Error(routeDecision.message || `UNSUPPORTED_LONG_TAIL_PLATFORM: ${platform}`);
+          }
+          const routedContent = routeDecision.transformedContent ?? finalJobContent;
+          const routedFirstComment = routeDecision.transformedFirstComment ?? jobFirstComment;
+          if (routeDecision.transformedFirstComment && normalizedComments.length > 0) {
+            normalizedComments[0] = { ...normalizedComments[0], content: routeDecision.transformedFirstComment };
+          } else if (routeDecision.transformedFirstComment && normalizedComments.length === 0) {
+            normalizedComments.push({
+              content: routeDecision.transformedFirstComment,
+              delayMinutes: defaultCommentDelay,
+              status: "pending",
+            });
+          }
           const strategy: AutonomousJobStrategy =
-            platform === "ARTICLE_WEIXIN" && wechatReady
+            routeDecision.strategy === "cloud_wechat_mp_api"
               ? "cloud_wechat_mp_api"
-              : officialReady
+              : routeDecision.strategy === "official_api" ||
+                  routeDecision.strategy === "blocked_requires_official_api"
                 ? "official_api"
-                : NATIVE_SCHEDULE_PLATFORMS.has(platform)
+                : routeDecision.strategy === "native_schedule"
                   ? "native_schedule"
                   : "due_time_direct";
 
@@ -1489,7 +1539,7 @@ export class AutonomousDripScheduler {
             attempts: 0,
             maxAttempts: 3,
             title: jobTitle,
-            content: finalJobContent,
+            content: routedContent,
             ...(jobDescription !== undefined ? { description: jobDescription } : {}),
             ...(item.digest ? { digest: item.digest } : {}),
             ...(item.htmlContent ? { htmlContent: item.htmlContent } : {}),
@@ -1498,8 +1548,15 @@ export class AutonomousDripScheduler {
             ...(jobCategory ? { category: jobCategory } : {}),
             ...(typeof item.original === "boolean" ? { original: item.original } : {}),
             ...(validatedSettings ? { settings: validatedSettings } : {}),
-            ...(jobFirstComment ? { firstComment: jobFirstComment, firstCommentStatus: "pending" as const } : {}),
+            ...(routedFirstComment ? { firstComment: routedFirstComment, firstCommentStatus: "pending" as const } : {}),
             ...(normalizedComments.length > 0 ? { comments: normalizedComments.map((c) => ({ ...c })) } : {}),
+            executionTier: routeDecision.tier,
+            linkHandlingMode: routeDecision.linkHandlingMode,
+            ...(routeDecision.estimatedTaxSavedUsd > 0
+              ? { estimatedTaxSavedUsd: routeDecision.estimatedTaxSavedUsd }
+              : {}),
+            preferNativeSchedule: routeDecision.preferNativeSchedule,
+            routeReason: routeDecision.reason,
             ...(platMedia ? { media: platMedia } : {}),
             ...(platSourceMedia ? { sourceMedia: platSourceMedia } : {}),
             autoPublish: baseAutoPublish,
@@ -3765,7 +3822,7 @@ export class AutonomousDripScheduler {
             return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };
           }
 
-          if (receipt.fallbackToBrowser !== false) {
+          if (receipt.fallbackToBrowser !== false && !isLinkedInDomInjectionBlocked(job.platform)) {
             job.strategy = NATIVE_SCHEDULE_PLATFORMS.has(job.platform) ? "native_schedule" : "due_time_direct";
             job.status = "pending";
             job.attempts = Math.max(0, job.attempts - 1);
@@ -3783,6 +3840,24 @@ export class AutonomousDripScheduler {
             };
           }
 
+          if (isLinkedInDomInjectionBlocked(job.platform)) {
+            job.status = "paused_human_action";
+            job.humanActionReason = "linkedin_official_api_required";
+            job.lastReason = "linkedin_dom_blocked_ban_protection";
+            job.lastError =
+              `LinkedIn browser DOM fallback blocked by default to prevent account bans (${receipt.code}: ${receipt.errmsg}). ` +
+              `Reconnect LinkedIn Official OAuth API or explicitly set ${UNSAFE_LINKEDIN_DOM_ENV_FLAG}=1.`;
+            job.updatedAt = new Date(finishedNow).toISOString();
+            await this.save();
+            return {
+              processed: 1,
+              jobId: job.id,
+              platform: job.platform,
+              status: job.status,
+              reason: "linkedin_dom_blocked_ban_protection",
+            };
+          }
+
           job.status = job.attempts < job.maxAttempts ? "pending" : "failed";
           job.nextAttemptAtMs = finishedNow + 5 * 60_000 * job.attempts;
           job.lastReason = receipt.code;
@@ -3792,7 +3867,26 @@ export class AutonomousDripScheduler {
           return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: receipt.code };
         }
 
-        // 2) Browser-based jobs require extension connected + pacing window
+        // 2) LinkedIn Ban Protection: never dispatch LinkedIn via DOM extension unless unsafe opt-in env is set
+        if (isLinkedInDomInjectionBlocked(job.platform)) {
+          job.status = "paused_human_action";
+          job.humanActionReason = "linkedin_official_api_required";
+          job.lastReason = "linkedin_dom_blocked_ban_protection";
+          job.lastError =
+            "LinkedIn browser DOM injection is blocked by default to prevent account fingerprint bans. " +
+            `Connect LinkedIn Official OAuth API (or set ${UNSAFE_LINKEDIN_DOM_ENV_FLAG}=1 at your own risk).`;
+          job.updatedAt = new Date(now).toISOString();
+          await this.save();
+          return {
+            processed: 1,
+            jobId: job.id,
+            platform: job.platform,
+            status: job.status,
+            reason: "linkedin_dom_blocked_ban_protection",
+          };
+        }
+
+        // 2b) Browser-based jobs require extension connected + pacing window
         if (!this.deps.isExtensionConnected(job.profileId)) {
           continue;
         }

@@ -1242,5 +1242,38 @@
   },
   "wsAutoResumeRecoverable": {
     "message": "检测到已重新登录，可一键恢复暂停任务"
+  },
+  "wsCalendarNav": {
+    "message": "发布日历"
+  },
+  "wsMaterialsNav": {
+    "message": "素材与人设"
+  },
+  "wsQuickJumpPill": {
+    "message": "搜索功能或渠道"
+  },
+  "wsQuickJumpAria": {
+    "message": "打开快速跳转（Command+K）"
+  },
+  "wsStudioBarLabel": {
+    "message": "快捷功能栏"
+  },
+  "wsStudioSwitcherLabel": {
+    "message": "核心功能切换"
+  },
+  "wsStudioWorkbenchShort": {
+    "message": "工作台"
+  },
+  "wsStudioCalendarShort": {
+    "message": "可视化日历"
+  },
+  "wsStudioMaterialsShort": {
+    "message": "素材与人设"
+  },
+  "wsStudioConnectedPill": {
+    "message": "已连 $1 个平台"
+  },
+  "wsStudioConnectNow": {
+    "message": "连接发布渠道"
   }
 }

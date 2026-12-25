@@ -1176,20 +1176,29 @@ try {
         firstComment: "Bili CTA: https://github.com/postpilot/postpilot",
       },
       {
-        title: "LI Non-Fatal Comment Error",
+        title: "Threads Non-Fatal Comment Error",
         content: "Main post must survive comment error",
+        contentType: "dynamic",
+        platforms: ["DYNAMIC_THREADS"],
+        scheduledPublishTime: clockMs,
+        firstComment: "Threads CTA: https://github.com/postpilot/postpilot",
+      },
+      {
+        title: "LI Ban Protection Block",
+        content: "Must never inject LinkedIn DOM without official API",
         contentType: "dynamic",
         platforms: ["DYNAMIC_LINKEDIN"],
         scheduledPublishTime: clockMs,
-        firstComment: "LI CTA: https://github.com/postpilot/postpilot",
       },
     ],
   });
 
   // Tick 1: X (in-tab posted -> must NOT double-call dispatchFirstComment)
   // Tick 2: Bilibili (future scheduled with direct URL -> scheduled_followup)
-  // Tick 3: LinkedIn (dispatchFirstComment throws -> main job STILL completed, firstCommentStatus === "failed")
+  // Tick 3: Threads (dispatchFirstComment throws -> main job STILL completed, firstCommentStatus === "failed")
+  // Tick 4: LinkedIn (without Official API -> blocked from browser DOM injection, paused_human_action)
   commentMode = "throw";
+  await sched16.tick();
   await sched16.tick();
   await sched16.tick();
   await sched16.tick();
@@ -1197,6 +1206,7 @@ try {
   const jobs16 = await sched16.listJobs();
   const xJob16 = jobs16.find((j) => j.platform === "DYNAMIC_X");
   const biliJob16 = jobs16.find((j) => j.platform === "VIDEO_BILIBILI");
+  const threadsJob16 = jobs16.find((j) => j.platform === "DYNAMIC_THREADS");
   const liJob16 = jobs16.find((j) => j.platform === "DYNAMIC_LINKEDIN");
 
   assert.equal(xJob16?.status, "completed");
@@ -1211,9 +1221,12 @@ try {
   assert.equal(biliJob16?.firstCommentStatus, "scheduled_followup");
   assert.equal(biliJob16?.firstCommentDueAtMs, biliJob16.scheduledAtMs + 2 * 60_000);
 
-  assert.equal(liJob16?.status, "completed", "Comment failure must NEVER fail an already-published main post");
-  assert.equal(liJob16?.firstCommentStatus, "failed");
-  assert.match(liJob16?.firstCommentError || "", /comment_box_timeout/);
+  assert.equal(threadsJob16?.status, "completed", "Comment failure must NEVER fail an already-published main post");
+  assert.equal(threadsJob16?.firstCommentStatus, "failed");
+  assert.match(threadsJob16?.firstCommentError || "", /comment_box_timeout/);
+
+  assert.equal(liJob16?.status, "paused_human_action", "LinkedIn without Official API must be blocked from browser DOM injection");
+  assert.equal(liJob16?.lastReason, "linkedin_dom_blocked_ban_protection");
 
   // Advance clock past Bilibili scheduled publish time + 2 min -> sweep must fire follow-up comment!
   commentMode = "ok";
