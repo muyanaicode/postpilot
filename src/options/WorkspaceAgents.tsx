@@ -1,5 +1,6 @@
 import {
   Bot,
+  Calendar,
   Check,
   Cloud,
   Copy,
@@ -7,6 +8,7 @@ import {
   FileCheck2,
   Globe,
   Link2,
+  List,
   LogOut,
   MessageSquarePlus,
   Pencil,
@@ -56,6 +58,7 @@ import { getLocale } from "~postpilot/i18n";
 import { getImageConfig } from "~postpilot/image";
 import { getPlatformRateLimitPolicy } from "../../agent/core/rate-limits";
 import PlatformLogo from "./PlatformLogo";
+import WorkspaceCalendar, { type CalendarJob } from "./WorkspaceCalendar";
 
 const DEFAULT_STUDIO_ENDPOINT = "https://studio.pulseagent.io";
 
@@ -181,6 +184,10 @@ interface AutonomousJobItem {
   accountId?: string;
   accountName?: string;
   profileId?: string;
+  groupId?: string;
+  contentType?: "dynamic" | "article" | "video" | "podcast";
+  resultUrl?: string;
+  settings?: Record<string, unknown>;
   humanActionReason?: string;
   lastReason?: string;
   lastError?: string;
@@ -189,9 +196,19 @@ interface AutonomousJobItem {
   firstCommentError?: string;
 }
 
+type OfficialApiProviderId =
+  | "youtube"
+  | "linkedin"
+  | "x"
+  | "tiktok"
+  | "instagram"
+  | "threads"
+  | "pinterest"
+  | "facebook";
+
 interface OfficialApiConnectorSummaryItem {
   id: string;
-  provider: "youtube" | "linkedin" | "x";
+  provider: OfficialApiProviderId;
   label: string;
   enabled: boolean;
   fallbackToBrowser: boolean;
@@ -203,9 +220,24 @@ interface OfficialApiConnectorSummaryItem {
   channelTitle?: string;
   username?: string;
   privacyStatus?: "public" | "unlisted" | "private";
+  pageId?: string;
+  igUserId?: string;
+  threadsUserId?: string;
+  boardId?: string;
+  defaultBoardId?: string;
+  openId?: string;
   verifiedAt: string | null;
   lastError: string | null;
   updatedAt: string;
+}
+
+interface OfficialApiHealthItem {
+  id?: string;
+  provider: string;
+  status?: "healthy" | "expiring_soon" | "needs_reauth" | "unconfigured" | string;
+  healthy?: boolean;
+  needsReauth?: boolean;
+  message?: string;
 }
 
 interface OfficialApiConfigResponse {
@@ -213,6 +245,40 @@ interface OfficialApiConfigResponse {
   configured?: boolean;
   connectors?: OfficialApiConnectorSummaryItem[];
   error?: string;
+}
+
+const UNCERTAIN_PUBLISH_RE =
+  /publish_outcome_uncertain|wsAutoPublishUnconfirmed|wsPublicationInterrupted|upload_timeout/i;
+
+function isUncertainPublishJob(job: AutonomousJobItem): boolean {
+  const signal = `${job.humanActionReason || ""} ${job.lastReason || ""} ${job.lastError || ""}`;
+  return UNCERTAIN_PUBLISH_RE.test(signal);
+}
+
+function parseRecoverablePausedPayload(raw: unknown): { count: number; platforms: string[] } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as {
+    recoverableTotal?: unknown;
+    totalRecoverable?: unknown;
+    platforms?: Array<{ platform?: string; count?: number } | string>;
+    byPlatform?: Array<{ platform?: string; count?: number }>;
+  };
+  const count =
+    typeof rec.recoverableTotal === "number"
+      ? rec.recoverableTotal
+      : typeof rec.totalRecoverable === "number"
+        ? rec.totalRecoverable
+        : null;
+  if (count === null) return null;
+  const platformSource = Array.isArray(rec.platforms)
+    ? rec.platforms
+    : Array.isArray(rec.byPlatform)
+      ? rec.byPlatform
+      : [];
+  const platforms = platformSource
+    .map((item) => (typeof item === "string" ? item : typeof item?.platform === "string" ? item.platform : ""))
+    .filter(Boolean);
+  return { count, platforms };
 }
 
 function toLocalDatetimeInput(value?: string | number): string {
@@ -332,9 +398,11 @@ function sendRuntimeMessage<T>(payload: Record<string, unknown>): Promise<T | nu
 export default function WorkspaceAgents({
   onOpenWorkbench,
   onOpenDraft,
+  onCreateForDate,
 }: {
   onOpenWorkbench?: () => void;
   onOpenDraft?: (draft: Draft) => void;
+  onCreateForDate?: (dateIso: string) => void;
 }) {
   const locale = getLocale();
   const isZh = locale.toLowerCase().startsWith("zh");
@@ -376,6 +444,10 @@ export default function WorkspaceAgents({
   const [autonomousEnabled, setAutonomousEnabled] = useState<boolean>(true);
   const [autonomousSummary, setAutonomousSummary] = useState<AutonomousQueueSummary | null>(null);
   const [autonomousJobs, setAutonomousJobs] = useState<AutonomousJobItem[]>([]);
+  const [queueViewMode, setQueueViewMode] = useState<"list" | "calendar">("list");
+  const [recoverableSummaryLoaded, setRecoverableSummaryLoaded] = useState<boolean>(false);
+  const [recoverablePausedCount, setRecoverablePausedCount] = useState<number>(0);
+  const [recoverablePlatforms, setRecoverablePlatforms] = useState<string[]>([]);
   const [autonomousNotice, setAutonomousNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [healingQueue, setHealingQueue] = useState(false);
   const [resumingQueue, setResumingQueue] = useState(false);
@@ -410,7 +482,9 @@ export default function WorkspaceAgents({
   const [wechatNotice, setWechatNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [officialApiConfig, setOfficialApiConfig] = useState<OfficialApiConfigResponse | null>(null);
-  const [officialProvider, setOfficialProvider] = useState<"youtube" | "linkedin" | "x">("youtube");
+  const [officialHealthMap, setOfficialHealthMap] = useState<Record<string, OfficialApiHealthItem>>({});
+  const [checkingOfficialHealth, setCheckingOfficialHealth] = useState(false);
+  const [officialProvider, setOfficialProvider] = useState<OfficialApiProviderId>("youtube");
   const [officialLabel, setOfficialLabel] = useState("");
   const [officialAccessToken, setOfficialAccessToken] = useState("");
   const [officialRefreshToken, setOfficialRefreshToken] = useState("");
@@ -418,6 +492,7 @@ export default function WorkspaceAgents({
   const [officialClientSecret, setOfficialClientSecret] = useState("");
   const [officialAuthorUrn, setOfficialAuthorUrn] = useState("");
   const [officialPrivacy, setOfficialPrivacy] = useState<"public" | "unlisted" | "private">("public");
+  const [officialExtraId, setOfficialExtraId] = useState("");
   const [officialFallback, setOfficialFallback] = useState(true);
   const [officialErrors, setOfficialErrors] = useState<{
     token?: string;
@@ -501,7 +576,7 @@ export default function WorkspaceAgents({
       const base = imgCfg.url?.trim() ? imgCfg.url.trim().replace(/\/+$/, "") : DEFAULT_STUDIO_ENDPOINT;
       setStudioUrl(base);
 
-      const [extRes, relayInfo, nextCatalog, autoStatus, wxCfg, officialCfg, acctRes] = await Promise.all([
+      const [extRes, relayInfo, nextCatalog, autoStatus, wxCfg, officialCfg, acctRes, recRes] = await Promise.all([
         sendRuntimeMessage<ExtensionAgentStatus>({ action: "POSTPILOT_AGENT_STATUS" }),
         sendRuntimeMessage<CloudRelayResponse>({ action: "POSTPILOT_CLOUD_AGENT_INFO" }),
         fetchCommercialCatalog(activeBrand, lang),
@@ -513,6 +588,11 @@ export default function WorkspaceAgents({
         sendRuntimeMessage<OfficialApiConfigResponse>({ action: "POSTPILOT_OFFICIAL_API_GET_CONFIG" }),
         sendRuntimeMessage<{ ok?: boolean; snapshot?: ConnectedAccountsSnapshot }>({
           action: "POSTPILOT_GET_CONNECTED_ACCOUNTS",
+        }),
+        sendRuntimeMessage<{ ok?: boolean; offline?: boolean; result?: unknown }>({
+          action: "POSTPILOT_BRIDGE_REQUEST",
+          method: "GET",
+          path: "/v1/queue/recoverable-paused",
         }),
       ]);
 
@@ -534,6 +614,14 @@ export default function WorkspaceAgents({
       }
       if (acctRes?.ok && acctRes.snapshot) {
         setAccountsSnapshot(acctRes.snapshot);
+      }
+      const parsedRecoverable = recRes?.ok ? parseRecoverablePausedPayload(recRes.result) : null;
+      if (parsedRecoverable) {
+        setRecoverableSummaryLoaded(true);
+        setRecoverablePausedCount(parsedRecoverable.count);
+        setRecoverablePlatforms(parsedRecoverable.platforms);
+      } else {
+        setRecoverableSummaryLoaded(false);
       }
       setCatalog(nextCatalog);
       await loadDraftQueue();
@@ -636,7 +724,7 @@ export default function WorkspaceAgents({
     setChecking(true);
     const targetOrigin = cloudSession?.origin || activeOrigin;
     try {
-      const [relayRes, extRes, refreshedProfile] = await Promise.all([
+      const [relayRes, extRes, refreshedProfile, bridgeToolsRes] = await Promise.all([
         sendRuntimeMessage<CloudRelayResponse>({
           action: "POSTPILOT_CLOUD_AGENT_CHECK",
           preferredOrigin: targetOrigin,
@@ -645,32 +733,69 @@ export default function WorkspaceAgents({
         cloudSession?.accessToken
           ? fetchConsoleCloudProfile(cloudSession.origin, cloudSession.accessToken, lang)
           : Promise.resolve(null),
+        sendRuntimeMessage<{ ok?: boolean; offline?: boolean; result?: Record<string, unknown> }>({
+          action: "POSTPILOT_BRIDGE_REQUEST",
+          method: "GET",
+          path: "/v1/queue/recoverable-paused",
+        }),
       ]);
       if (relayRes?.pairKey) setCloudRelayKey(relayRes.pairKey);
       if (relayRes?.relayState) setCloudRelay(relayRes.relayState);
       if (extRes) setExtStatus(extRes);
       if (refreshedProfile) setCloudProfile(refreshedProfile);
+      if (bridgeToolsRes?.ok) {
+        const parsedRecoverable = parseRecoverablePausedPayload(bridgeToolsRes.result);
+        if (parsedRecoverable) {
+          setRecoverableSummaryLoaded(true);
+          setRecoverablePausedCount(parsedRecoverable.count);
+          setRecoverablePlatforms(parsedRecoverable.platforms);
+        }
+      }
       await loadDraftQueue();
 
       const relayConnected = Boolean(relayRes?.ok && relayRes.relayState?.connected);
       const workspaceAgentCount = refreshedProfile?.connectedAgents?.count ?? 0;
+      const localToolsReady = Boolean(extRes?.paired && bridgeToolsRes?.ok);
+      const localPairedButDegraded = Boolean(extRes?.paired && !bridgeToolsRes?.ok);
       const agentName =
         relayRes?.relayState?.agentClientName ||
         refreshedProfile?.connectedAgents?.latestClientName ||
-        (isZh ? "你的 AI 助手" : "your AI assistant");
+        (localToolsReady
+          ? isZh
+            ? "本机智能体伴侣"
+            : "Local Assistant Hub"
+          : isZh
+            ? "你的 AI 助手"
+            : "your AI assistant");
 
-      if (relayConnected || workspaceAgentCount > 0) {
+      if (relayConnected || workspaceAgentCount > 0 || localToolsReady) {
         const syncedExtra =
           relayRes?.deliveredCount && relayRes.deliveredCount > 0
             ? isZh
               ? `，并已同步 ${relayRes.deliveredCount} 篇新草稿到下方待确认队列`
               : ` and synced ${relayRes.deliveredCount} new draft(s) into your Review Queue`
             : "";
+        const toolsDetail = localToolsReady
+          ? isZh
+            ? "；排期队列与发布工具检测正常"
+            : "; scheduling & publishing tools verified ready"
+          : localPairedButDegraded
+            ? isZh
+              ? "；本机排期工具暂未响应，建议刷新后再试"
+              : "; local scheduling tools did not respond yet — retry in a moment"
+            : "";
         setStatusNotice({
           ok: true,
           text: isZh
-            ? `连接成功：已连通 ${agentName}${syncedExtra}。现在可以直接在对话里让它生成并推送多平台草稿。`
-            : `Connected to ${agentName}${syncedExtra}. You can now ask your assistant to stage multi-channel drafts.`,
+            ? `连接成功：已连通 ${agentName}${syncedExtra}${toolsDetail}。现在可以直接在对话里让它生成并推送多平台草稿。`
+            : `Connected to ${agentName}${syncedExtra}${toolsDetail}. You can now ask your assistant to stage multi-channel drafts.`,
+        });
+      } else if (localPairedButDegraded) {
+        setStatusNotice({
+          ok: false,
+          text: isZh
+            ? "已检测到本机配对，但排期与发布工具暂未就绪，请稍候片刻再点「检测连接」。"
+            : 'Local pairing detected, but scheduling tools are not responding yet. Please click "Check Connection" again shortly.',
         });
       } else if (relayRes && !relayRes.ok) {
         setStatusNotice({
@@ -1333,6 +1458,7 @@ export default function WorkspaceAgents({
       const resp = await sendRuntimeMessage<{
         ok?: boolean;
         snapshot?: ConnectedAccountsSnapshot;
+        indeterminateKeys?: string[];
         error?: string;
       }>({ action: "POSTPILOT_PROBE_CONNECTED_ACCOUNTS" });
       if (resp?.ok && resp.snapshot) {
@@ -1341,11 +1467,12 @@ export default function WorkspaceAgents({
         const platCount = resp.snapshot.connectedPlatforms.filter((g) =>
           g.accounts.some((a) => a.state !== "needs_reauth"),
         ).length;
+        const slowCount = Array.isArray(resp.indeterminateKeys) ? resp.indeterminateKeys.length : 0;
         setAccountsNotice({
           ok: true,
           text: isZh
-            ? `连接态核验完成：当前已连接 ${platCount} 个平台、共 ${liveCount} 个可用账号。`
-            : `Account check finished: ${liveCount} active account(s) across ${platCount} platform(s).`,
+            ? `连接态核验完成：当前已连接 ${platCount} 个平台、共 ${liveCount} 个可用账号${slowCount > 0 ? `（另有 ${slowCount} 个平台响应较慢，已保留原状态）` : ""}。`
+            : `Account check finished: ${liveCount} active account(s) across ${platCount} platform(s)${slowCount > 0 ? ` (${slowCount} slow platform(s) kept previous state)` : ""}.`,
         });
         return { ok: true, snapshot: resp.snapshot };
       }
@@ -1804,8 +1931,89 @@ export default function WorkspaceAgents({
     }
   }
 
+  async function handleCheckOfficialApiHealth() {
+    setCheckingOfficialHealth(true);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        offline?: boolean;
+        result?: { items?: OfficialApiHealthItem[]; connectors?: OfficialApiHealthItem[] } | OfficialApiHealthItem[];
+      }>({
+        action: "POSTPILOT_BRIDGE_REQUEST",
+        method: "GET",
+        path: "/v1/official-apis/health",
+      });
+      if (resp?.ok && resp.result) {
+        const list = Array.isArray(resp.result)
+          ? resp.result
+          : Array.isArray(resp.result.items)
+            ? resp.result.items
+            : Array.isArray(resp.result.connectors)
+              ? resp.result.connectors
+              : [];
+        const nextMap: Record<string, OfficialApiHealthItem> = {};
+        for (const item of list) {
+          if (item.id) nextMap[item.id] = item;
+          if (item.provider) nextMap[item.provider] = item;
+        }
+        setOfficialHealthMap(nextMap);
+        setOfficialNotice({
+          ok: true,
+          text: isZh
+            ? `已完成授权健康检测（${list.length} 个连接器）。`
+            : `Checked authorization health (${list.length} connector(s)).`,
+        });
+      } else {
+        setOfficialNotice({
+          ok: false,
+          text: isZh
+            ? "未连接到本机发布服务，当前默认走本地浏览器直连发布。"
+            : "Local service offline — browser direct publishing remains active.",
+        });
+      }
+    } finally {
+      setCheckingOfficialHealth(false);
+    }
+  }
+
+  async function handleCalendarReschedule(jobId: string, newScheduledAtIso: string, keepTime: boolean) {
+    const res = await sendRuntimeMessage<{ ok?: boolean; error?: string; status?: number }>({
+      action: "POSTPILOT_BRIDGE_REQUEST",
+      method: "POST",
+      path: "/v1/queue/reschedule",
+      body: { jobId, scheduledAt: newScheduledAtIso, preserveTimeOfDay: keepTime },
+    });
+    if (res?.ok) {
+      await refreshAll();
+      return;
+    }
+    const fallback = await sendRuntimeMessage<{ ok?: boolean; error?: string }>({
+      action: "POSTPILOT_AUTONOMOUS_QUEUE_ACTION",
+      queueAction: "update",
+      jobId,
+      patch: { scheduledAt: newScheduledAtIso },
+    });
+    if (!fallback?.ok) {
+      throw new Error(fallback?.error || res?.error || (isZh ? "调整排期失败" : "Failed to reschedule"));
+    }
+    await refreshAll();
+  }
+
+  async function handleCalendarToggleMode(jobId: string, mode: "draft" | "schedule") {
+    const res = await sendRuntimeMessage<{ ok?: boolean; error?: string }>({
+      action: "POSTPILOT_BRIDGE_REQUEST",
+      method: "POST",
+      path: "/v1/queue/status-mode",
+      body: { jobId, mode },
+    });
+    if (!res?.ok) {
+      throw new Error(res?.error || (isZh ? "切换状态失败" : "Failed to update mode"));
+    }
+    await refreshAll();
+  }
+
   function validateOfficialApiFields(
-    provider: "youtube" | "linkedin" | "x",
+    provider: OfficialApiProviderId,
     accessToken: string,
     refreshToken: string,
     clientId: string,
@@ -1872,6 +2080,11 @@ export default function WorkspaceAgents({
         clientSecret: officialClientSecret.trim() || undefined,
         authorUrn: officialProvider === "linkedin" ? officialAuthorUrn.trim() || undefined : undefined,
         privacyStatus: officialProvider === "youtube" ? officialPrivacy : undefined,
+        pageId: officialProvider === "facebook" ? officialExtraId.trim() || undefined : undefined,
+        igUserId: officialProvider === "instagram" ? officialExtraId.trim() || undefined : undefined,
+        threadsUserId: officialProvider === "threads" ? officialExtraId.trim() || undefined : undefined,
+        boardId: officialProvider === "pinterest" ? officialExtraId.trim() || undefined : undefined,
+        openId: officialProvider === "tiktok" ? officialExtraId.trim() || undefined : undefined,
         verify: true,
       });
       if (resp?.ok || resp?.saved) {
@@ -1886,6 +2099,7 @@ export default function WorkspaceAgents({
         setOfficialAccessToken("");
         setOfficialRefreshToken("");
         setOfficialClientSecret("");
+        setOfficialExtraId("");
         setOfficialTouched({});
         const verifyErrText = typeof resp.verifyError === "string" ? resp.verifyError : resp.verifyError?.errmsg || "";
         setOfficialNotice({
@@ -2736,6 +2950,128 @@ export default function WorkspaceAgents({
           </output>
         )}
 
+        {/* Pause-to-Fix Auto-Resume Banner (strictly excludes publish_outcome_uncertain jobs per At-Most-Once) */}
+        {(() => {
+          let totalReady = 0;
+          let platformNames: string[] = [];
+          if (recoverableSummaryLoaded) {
+            totalReady = recoverablePausedCount;
+            platformNames = recoverablePlatforms.map((plat) => getPlainPlatformName(plat, isZh));
+          } else {
+            const safeRecoverableJobs = autonomousJobs.filter((job) => {
+              if (job.status !== "paused_human_action" || isUncertainPublishJob(job)) return false;
+              const acctKey = resolveAccountKeyForPlatformName(job.platform);
+              const accts = accountsByKey.get(acctKey) ?? [];
+              return accts.some((a) => a.state === "connected");
+            });
+            totalReady = safeRecoverableJobs.length;
+            platformNames = [...new Set(safeRecoverableJobs.map((job) => getPlainPlatformName(job.platform, isZh)))];
+          }
+          if (totalReady <= 0) return null;
+          const names = platformNames.join(isZh ? "、" : ", ");
+          return (
+            <div className="pp-recoverable-banner" data-recoverable-paused-banner>
+              <span>
+                {isZh
+                  ? `检测到${names ? ` ${names} ` : "渠道"}已恢复登录，有 ${totalReady} 条暂停内容可立即续传。`
+                  : `${names ? `${names} ` : "Channel "}session is back online — ${totalReady} paused post(s) can resume now.`}
+              </span>
+              <button
+                type="button"
+                className="pp-primary"
+                data-action="auto-resume-recovered-paused"
+                disabled={healingQueue || resumingQueue || busyPlatformAction !== null}
+                onClick={() => void handleHealAndPublishAutonomousQueue()}>
+                {healingQueue
+                  ? isZh
+                    ? "正在恢复续传…"
+                    : "Resuming…"
+                  : isZh
+                    ? `一键恢复这 ${totalReady} 条`
+                    : `Resume ${totalReady} Post(s)`}
+              </button>
+            </div>
+          );
+        })()}
+
+        {/* Queue View Toggle: List vs Visual Publishing Calendar */}
+        {(extStatus?.paired || autonomousJobs.length > 0) && (
+          <div className="pp-subtabs" role="tablist" aria-label={isZh ? "排期展示方式" : "Schedule display mode"}>
+            <button
+              type="button"
+              role="tab"
+              data-action="queue-view-list"
+              aria-selected={queueViewMode === "list"}
+              onClick={() => setQueueViewMode("list")}>
+              <List size={13} aria-hidden="true" style={{ display: "inline", marginRight: 5 }} />
+              {isZh ? "列表与状态总览" : "Queue List"}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-action="queue-view-calendar"
+              aria-selected={queueViewMode === "calendar"}
+              onClick={() => setQueueViewMode("calendar")}>
+              <Calendar size={13} aria-hidden="true" style={{ display: "inline", marginRight: 5 }} />
+              {isZh ? "可视化发布日历" : "Visual Calendar"}
+            </button>
+          </div>
+        )}
+
+        {queueViewMode === "calendar" && (
+          <div style={{ marginBottom: 14 }}>
+            <WorkspaceCalendar
+              jobs={autonomousJobs.map(
+                (job): CalendarJob => ({
+                  id: job.id,
+                  platform: job.platform,
+                  title: job.title,
+                  content: job.content,
+                  accountName: job.accountName,
+                  groupId: job.groupId,
+                  status: job.status,
+                  scheduledAt: job.scheduledAt,
+                  contentType: job.contentType,
+                  resultUrl: job.resultUrl,
+                  humanActionReason: job.humanActionReason,
+                  lastError: job.lastError,
+                }),
+              )}
+              groups={(
+                (
+                  accountsSnapshot as
+                    | (ConnectedAccountsSnapshot & {
+                        groups?: Array<{ id: string; name: string; accountCount?: number; platforms?: string[] }>;
+                      })
+                    | null
+                )?.groups ?? []
+              ).map((g) => ({
+                id: g.id,
+                name: g.name,
+                accountCount: g.accountCount,
+                platforms: g.platforms,
+              }))}
+              isEn={!isZh}
+              loading={healingQueue || resumingQueue}
+              onReschedule={handleCalendarReschedule}
+              onToggleMode={handleCalendarToggleMode}
+              onEditJob={(calJob) => {
+                const match = autonomousJobs.find((j) => j.id === calJob.id);
+                if (match) openEditJobModal(match);
+              }}
+              onCancelJob={handleCancelAutonomousJob}
+              onRefresh={refreshAll}
+              onCreateForDate={(dateIso) => {
+                if (onCreateForDate) {
+                  onCreateForDate(dateIso);
+                } else {
+                  onOpenWorkbench?.();
+                }
+              }}
+            />
+          </div>
+        )}
+
         {autonomousSummary?.byPlatform?.some(
           (row) => row.pending + row.running + row.waitingQuota + row.pausedHuman + row.completed + row.failed > 0,
         ) && (
@@ -2980,6 +3316,26 @@ export default function WorkspaceAgents({
                             {job.firstComment?.trim() && (
                               <span className="pp-pill-badge pp-pill-ok" data-first-comment-badge>
                                 {isZh ? "首评 CTA" : "1st Comment"}
+                              </span>
+                            )}
+                            {job.groupId && (
+                              <span className="pp-pill-badge pp-pill-ok" data-group-badge>
+                                {(
+                                  (
+                                    accountsSnapshot as
+                                      | (ConnectedAccountsSnapshot & {
+                                          groups?: Array<{ id: string; name: string }>;
+                                        })
+                                      | null
+                                  )?.groups ?? []
+                                ).find((g) => g.id === job.groupId)?.name ?? (isZh ? "品牌分组" : "Brand Group")}
+                              </span>
+                            )}
+                            {Boolean(
+                              job.settings && (job.settings.evergreen || job.settings.evergreenCooldownDays),
+                            ) && (
+                              <span className="pp-pill-badge pp-pill-warn" data-evergreen-badge>
+                                {isZh ? "常青防重" : "Evergreen"}
                               </span>
                             )}
                             <span style={{ fontWeight: 500 }}>{job.title || (isZh ? "未命名内容" : "Untitled")}</span>
@@ -3545,8 +3901,8 @@ export default function WorkspaceAgents({
         )}
       </div>
 
-      {/* Developer Advanced Mode: Official Direct Connectors folded away from 9–90 default view */}
-      <details className="pp-panel pp-settings-panel" data-panel="developer-advanced-mode">
+      {/* Developer Advanced Mode: Official Direct Connectors */}
+      <details className="pp-panel pp-settings-panel" data-panel="developer-advanced-mode" open>
         <summary style={{ cursor: "pointer", fontWeight: 600 }}>
           {isZh
             ? "开发者高级模式：公众号 / 海外平台官方直连接口（普通用户无需设置）"
@@ -3708,53 +4064,85 @@ export default function WorkspaceAgents({
           </form>
         </div>
 
-        {/* Panel 3c: Global Official API Hybrid Connectors (YouTube / LinkedIn / X with Seamless Browser Fallback) */}
+        {/* Panel 3c: Global Official API Hybrid Connectors (8 Platforms with Seamless Browser Fallback) */}
         <div className="pp-panel pp-settings-panel" data-panel="global-official-apis">
           <div className="pp-agent-hero-head">
             <h2>
               <Globe size={16} aria-hidden="true" />
               <span>
-                {isZh
-                  ? "海外官方 API 混合直连（YouTube / LinkedIn / X）"
-                  : "Global Official API Hybrid Connectors (YouTube / LinkedIn / X)"}
+                {isZh ? "海外官方 API 混合直连（8 大平台）" : "Global Official API Hybrid Connectors (8 Platforms)"}
               </span>
             </h2>
-            <span className={`pp-pill-badge ${officialApiConfig?.configured ? "pp-pill-ok" : "pp-pill-warn"}`}>
-              {officialApiConfig?.configured
-                ? isZh
-                  ? `已配置 ${officialApiConfig.connectors?.length ?? 0} 个`
-                  : `${officialApiConfig.connectors?.length ?? 0} Configured`
-                : isZh
-                  ? "未配置（默认走本地浏览器）"
-                  : "Browser Mode (Default)"}
-            </span>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span className={`pp-pill-badge ${officialApiConfig?.configured ? "pp-pill-ok" : "pp-pill-warn"}`}>
+                {officialApiConfig?.configured
+                  ? isZh
+                    ? `已配置 ${officialApiConfig.connectors?.length ?? 0} 个`
+                    : `${officialApiConfig.connectors?.length ?? 0} Configured`
+                  : isZh
+                    ? "未配置（默认走本地浏览器）"
+                    : "Browser Mode (Default)"}
+              </span>
+              <button
+                type="button"
+                data-action="check-official-api-health"
+                disabled={checkingOfficialHealth}
+                onClick={() => void handleCheckOfficialApiHealth()}>
+                <RefreshCw size={12} aria-hidden="true" />
+                {checkingOfficialHealth ? (isZh ? "检测中…" : "Checking…") : isZh ? "检测授权健康" : "Check Health"}
+              </button>
+            </div>
           </div>
           <p className="pp-muted">
             {isZh
-              ? "可选接入官方平台授权凭据实现后台静默发布与自动首评；若遇到日配额耗尽、权限受限或媒体类型限制，调度器将自动无损回退至本地已登录 Chrome 完成投递。所有凭据仅存于本机且保存后永不回显。"
-              : "Optionally connect official platform authorization credentials for background direct publishing and first-comment CTAs. Whenever daily quotas, permissions, or media tiers block delivery, PostPilot seamlessly falls back to your signed-in local Chrome with zero retry loss. Credentials stay local and are never echoed back."}
+              ? "支持 YouTube、LinkedIn、X、TikTok、Instagram、Threads、Pinterest 与 Facebook Pages 官方直连；若遇到配额耗尽、权限受限或媒体限制，调度器将自动无损回退至本地已登录 Chrome 完成投递。所有凭据仅存于本机且保存后永不回显。"
+              : "Connect official authorization credentials for YouTube, LinkedIn, X, TikTok, Instagram, Threads, Pinterest, or Facebook Pages. Whenever quotas, permissions, or media tiers block delivery, PostPilot seamlessly falls back to your signed-in local Chrome with zero retry loss. Credentials stay local and are never echoed back."}
           </p>
           {Array.isArray(officialApiConfig?.connectors) && officialApiConfig.connectors.length > 0 && (
             <ul className="pp-auto-matrix" style={{ marginBottom: 12 }} data-official-api-list>
-              {officialApiConfig.connectors.map((conn) => (
-                <li key={conn.id}>
-                  <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                    <span className={`pp-dot ${conn.lastError ? "pp-dot-warn" : "pp-dot-ok"}`} aria-hidden="true" />
-                    <strong>{conn.label}</strong>
-                    <span className="pp-account-meta">{conn.provider.toUpperCase()}</span>
-                    {conn.tokenMasked && <span className="pp-account-meta">{conn.tokenMasked}</span>}
-                    {conn.fallbackToBrowser && (
-                      <span className="pp-pill-badge pp-pill-ok">{isZh ? "自动回退浏览器" : "Browser Fallback"}</span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={savingOfficialApi}
-                    onClick={() => void handleDeleteOfficialApiConfig(conn.id)}>
-                    {isZh ? "解绑" : "Disconnect"}
-                  </button>
-                </li>
-              ))}
+              {officialApiConfig.connectors.map((conn) => {
+                const health = officialHealthMap[conn.id] ?? officialHealthMap[conn.provider];
+                const needsReauth = Boolean(health?.needsReauth || health?.status === "needs_reauth" || conn.lastError);
+                const expiringSoon = health?.status === "expiring_soon";
+                return (
+                  <li key={conn.id}>
+                    <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                      <span
+                        className={`pp-dot ${needsReauth ? "pp-dot-error" : expiringSoon ? "pp-dot-warn" : "pp-dot-ok"}`}
+                        aria-hidden="true"
+                      />
+                      <strong>{conn.label}</strong>
+                      <span className="pp-account-meta">{conn.provider.toUpperCase()}</span>
+                      {conn.tokenMasked && <span className="pp-account-meta">{conn.tokenMasked}</span>}
+                      {health && (
+                        <span
+                          className={`pp-pill-badge ${needsReauth ? "pp-pill-error" : expiringSoon ? "pp-pill-warn" : "pp-pill-ok"}`}>
+                          {needsReauth
+                            ? isZh
+                              ? "需重新授权"
+                              : "Needs Re-auth"
+                            : expiringSoon
+                              ? isZh
+                                ? "即将过期"
+                                : "Expiring Soon"
+                              : isZh
+                                ? "授权健康"
+                                : "Healthy"}
+                        </span>
+                      )}
+                      {conn.fallbackToBrowser && (
+                        <span className="pp-pill-badge pp-pill-ok">{isZh ? "自动回退浏览器" : "Browser Fallback"}</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingOfficialApi}
+                      onClick={() => void handleDeleteOfficialApiConfig(conn.id)}>
+                      {isZh ? "解绑" : "Disconnect"}
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
           <details data-official-api-form-disclosure>
@@ -3775,13 +4163,19 @@ export default function WorkspaceAgents({
                   style={{ fontSize: 16 }}
                   value={officialProvider}
                   onChange={(e) => {
-                    const nextProv = e.target.value as "youtube" | "linkedin" | "x";
+                    const nextProv = e.target.value as OfficialApiProviderId;
                     setOfficialProvider(nextProv);
+                    setOfficialExtraId("");
                     setOfficialErrors({});
                   }}>
                   <option value="youtube">YouTube Data API v3</option>
                   <option value="linkedin">LinkedIn Posts API v2</option>
                   <option value="x">X API v2</option>
+                  <option value="tiktok">TikTok Content Posting API v2</option>
+                  <option value="instagram">Instagram Graph API</option>
+                  <option value="threads">Threads Official API</option>
+                  <option value="pinterest">Pinterest API v5</option>
+                  <option value="facebook">Facebook Pages Graph API</option>
                 </select>
               </div>
               <div className="pp-field">
@@ -3808,7 +4202,8 @@ export default function WorkspaceAgents({
                   id="pp-official-api-access-token"
                   name="accessToken"
                   type="password"
-                  autoComplete="off"
+                  className="pp-secret-input"
+                  autoComplete="new-password"
                   autoCorrect="off"
                   autoCapitalize="none"
                   spellCheck={false}
@@ -3850,7 +4245,8 @@ export default function WorkspaceAgents({
                 <input
                   id="pp-official-api-refresh-token"
                   name="refreshToken"
-                  type="password"
+                  type="text"
+                  className="pp-secret-input"
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="none"
@@ -3918,7 +4314,8 @@ export default function WorkspaceAgents({
                 <input
                   id="pp-official-api-client-secret"
                   name="clientSecret"
-                  type="password"
+                  type="text"
+                  className="pp-secret-input"
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="none"
@@ -3991,6 +4388,58 @@ export default function WorkspaceAgents({
                     <option value="unlisted">{isZh ? "不公开列出（Unlisted）" : "Unlisted"}</option>
                     <option value="private">{isZh ? "私享（Private）" : "Private"}</option>
                   </select>
+                </div>
+              )}
+              {(officialProvider === "facebook" ||
+                officialProvider === "instagram" ||
+                officialProvider === "threads" ||
+                officialProvider === "pinterest" ||
+                officialProvider === "tiktok") && (
+                <div className="pp-field">
+                  <label htmlFor="pp-official-api-extra-id">
+                    {officialProvider === "facebook"
+                      ? isZh
+                        ? "Facebook 公共主页 ID（Page ID）"
+                        : "Facebook Page ID"
+                      : officialProvider === "instagram"
+                        ? isZh
+                          ? "Instagram 专业账号 ID（可选）"
+                          : "Instagram Business Account ID (Optional)"
+                        : officialProvider === "threads"
+                          ? isZh
+                            ? "Threads 用户 ID（可选）"
+                            : "Threads User ID (Optional)"
+                          : officialProvider === "pinterest"
+                            ? isZh
+                              ? "默认画板 ID（Board ID，可选）"
+                              : "Default Board ID (Optional)"
+                            : isZh
+                              ? "TikTok Open ID（可选）"
+                              : "TikTok Open ID (Optional)"}
+                  </label>
+                  <input
+                    id="pp-official-api-extra-id"
+                    name="extraPlatformId"
+                    type="text"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    data-field="official-api-extra-id"
+                    style={{ fontSize: 16 }}
+                    value={officialExtraId}
+                    onChange={(e) => setOfficialExtraId(e.target.value)}
+                    placeholder={
+                      officialProvider === "facebook"
+                        ? "1029384756..."
+                        : officialProvider === "pinterest"
+                          ? isZh
+                            ? "留空则自动拉取默认画板"
+                            : "Auto-selects default board if blank"
+                          : isZh
+                            ? "留空自动识别"
+                            : "Auto-detected if blank"
+                    }
+                  />
                 </div>
               )}
               <label className="pp-auto" htmlFor="pp-official-api-fallback">

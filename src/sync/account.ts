@@ -42,7 +42,7 @@ export const ACCOUNT_INFO_STORAGE_KEY = "multipost_account_info";
 const storage = new Storage({
   area: "local",
 });
-const ACCOUNT_CHECK_TIMEOUT_MS = 16_000;
+const ACCOUNT_CHECK_TIMEOUT_MS = 30_000;
 
 export const refreshAccountInfoMap: Record<
   string,
@@ -327,12 +327,14 @@ export interface RefreshResult {
   accounts: Record<string, AccountInfo>;
   errors: Record<string, string>;
   unconfirmed: string[];
+  indeterminate: string[];
 }
 
 async function refreshAccountKeyList(keys: readonly string[]): Promise<RefreshResult> {
   const results: Record<string, AccountInfo> = {};
   const errors: Record<string, string> = {};
   const unconfirmed: string[] = [];
+  const indeterminate: string[] = [];
 
   await Promise.allSettled(
     keys.map(async (accountKey) => {
@@ -347,6 +349,7 @@ async function refreshAccountKeyList(keys: readonly string[]): Promise<RefreshRe
         }
       } catch (error) {
         console.error("PostPilot account check unavailable", accountKey, error instanceof Error ? error.name : "Error");
+        indeterminate.push(accountKey);
         errors[accountKey] = chrome.i18n.getMessage("wsAccountCheckUnavailable");
       }
     }),
@@ -356,6 +359,7 @@ async function refreshAccountKeyList(keys: readonly string[]): Promise<RefreshRe
     accounts: results,
     errors,
     unconfirmed,
+    indeterminate,
   };
 }
 

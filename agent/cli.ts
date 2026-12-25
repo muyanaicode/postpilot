@@ -9,7 +9,13 @@ import {
   bridgeAccounts,
   bridgeAnalyticsPlatform,
   bridgeAnalyticsPost,
+  bridgeAnalyticsRefresh,
+  bridgeAnalyticsSnapshots,
   bridgeAssignAccountGroup,
+  bridgeBrandVoiceDeletePreset,
+  bridgeBrandVoiceGet,
+  bridgeBrandVoiceSavePreset,
+  bridgeCalendarView,
   bridgeCapabilities,
   bridgeDraft,
   bridgeDraftDelete,
@@ -21,6 +27,16 @@ import {
   bridgeEvergreenHistory,
   bridgeEvergreenRecord,
   bridgeHealth,
+  bridgeLlmGetConfig,
+  bridgeLlmSaveConfig,
+  bridgeMaterialArchive,
+  bridgeMaterialDelete,
+  bridgeMaterialPickOptimal,
+  bridgeMaterialSave,
+  bridgeMaterialsList,
+  bridgeMediaLibraryAdd,
+  bridgeMediaLibraryDelete,
+  bridgeMediaLibraryList,
   bridgeOfficialApiDeleteConfig,
   bridgeOfficialApiGetConfig,
   bridgeOfficialApiPublish,
@@ -40,17 +56,24 @@ import {
   bridgeQueuePatchSettings,
   bridgeQueuePurge,
   bridgeQueueRebalance,
+  bridgeQueueRecoverablePaused,
   bridgeQueueReplaceAttachments,
+  bridgeQueueReschedule,
   bridgeQueueResume,
   bridgeQueueSetMode,
   bridgeQueueStatus,
   bridgeQueueTick,
   bridgeQueueUpdate,
+  bridgeQueueUpdatePublished,
   bridgeRateLimits,
   bridgeRecipes,
   bridgeReloadExtension,
   bridgeRemoveConnectedAccount,
   bridgeStageDurableUpload,
+  bridgeStyleMemoryAdd,
+  bridgeStyleMemoryDelete,
+  bridgeStyleMemoryDistill,
+  bridgeStyleMemoryUpdate,
   bridgeSyncRecipes,
   bridgeTask,
   bridgeUpdateConnectedAccount,
@@ -60,15 +83,101 @@ import {
   bridgeWeChatMpSaveConfig,
   bridgeWorkspaceUi,
 } from "./bridge/client.js";
-import { type ContentMedia, lint, ruleAdapt } from "./core/adapt.js";
+import { type ContentMedia, lint } from "./core/adapt.js";
+import {
+  type CoverResolutionTier,
+  type MediaConstraintMeta,
+  type RepurposeMode,
+  calcEffectiveLimitsDetailed,
+  generateSrtSubtitles,
+  repurposeWithAI,
+} from "./core/ai-repurpose.js";
+import {
+  type StyleMemoryCategory,
+  createStyleMemoryRule,
+  deleteStyleMemoryRule,
+  deleteVoicePreset,
+  distillStyleMemory,
+  listStyleMemoryRules,
+  listVoicePresets,
+  toggleStyleMemoryRule,
+  upsertVoicePreset,
+} from "./core/brand-voice.js";
+import { getAccountMetricsSummary, getWorkMetricsSummary } from "./core/calendar-analytics.js";
+import {
+  type MaterialContentType,
+  type MediaAssetKind,
+  addMediaAsset,
+  createMaterialPack,
+  deleteMaterialPack,
+  deleteMediaAssetsByFilter,
+  listMaterialPacks,
+  listMediaAssets,
+  pickOptimalMaterial,
+  updateMaterialPack,
+} from "./core/material-library.js";
 import {
   checkEvergreenEligibility,
+  createDynamicOptionValue,
+  getDynamicOptionValues,
   getPlatformIntegrationSettings,
+  listDynamicOptionSources,
   listPlatformIntegrationSettings,
   recordEvergreenDispatch,
   triggerPlatformIntegrationTool,
 } from "./core/platform-settings.js";
 import { getProfile, listPlatforms } from "./core/profiles.js";
+import { checkOfficialApiHealth } from "./engines/official-apis.js";
+
+function formatYamlScalar(value: unknown): string {
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "boolean" || typeof value === "number") return String(value);
+  const str = String(value);
+  if (
+    str === "" ||
+    /^[\s#&*!|>'"%@`?,-]|[\s:]$|[:\n\r\t]|^(?:true|false|null|yes|no|on|off|~|\d+(?:\.\d+)?)$/i.test(str)
+  ) {
+    return JSON.stringify(str);
+  }
+  return str;
+}
+
+function toCompactYaml(value: unknown, indent = 0): string {
+  const pad = "  ".repeat(indent);
+  if (value === null || value === undefined || typeof value !== "object") {
+    return formatYamlScalar(value);
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "[]";
+    return value
+      .map((item) => {
+        if (item === null || item === undefined || typeof item !== "object") {
+          return `${pad}- ${formatYamlScalar(item)}`;
+        }
+        const nested = toCompactYaml(item, indent + 1);
+        const lines = nested.split("\n");
+        const first = lines[0]?.trimStart() ?? "";
+        const rest = lines.slice(1).join("\n");
+        return rest ? `${pad}- ${first}\n${rest}` : `${pad}- ${first}`;
+      })
+      .join("\n");
+  }
+  const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined);
+  if (entries.length === 0) return "{}";
+  return entries
+    .map(([k, v]) => {
+      const safeKey = /^[A-Za-z0-9_.-]+$/.test(k) ? k : JSON.stringify(k);
+      if (v === null || v === undefined || typeof v !== "object") {
+        return `${pad}${safeKey}: ${formatYamlScalar(v)}`;
+      }
+      if (Array.isArray(v) && v.length === 0) return `${pad}${safeKey}: []`;
+      if (!Array.isArray(v) && Object.keys(v as Record<string, unknown>).length === 0) return `${pad}${safeKey}: {}`;
+      return `${pad}${safeKey}:\n${toCompactYaml(v, indent + 1)}`;
+    })
+    .join("\n");
+}
+
+let cliOutputFormat: "json" | "yaml" = "json";
 
 function fail(code: string): never {
   throw new Error(code);
@@ -275,10 +384,35 @@ async function main() {
       provider: { type: "string" },
       url: { type: "string" },
       comment: { type: "string" },
+      format: { type: "string" },
+      mode: { type: "string" },
+      "target-lang": { type: "string" },
+      "voice-preset": { type: "string" },
+      "disable-memory": { type: "boolean" },
+      "aspect-ratio": { type: "string" },
+      tier: { type: "string" },
+      file: { type: "string" },
+      output: { type: "string" },
+      category: { type: "string" },
+      rule: { type: "string" },
+      enabled: { type: "string" },
+      favorite: { type: "boolean" },
+      "max-use-count": { type: "string" },
+      "preserve-time": { type: "boolean" },
+      view: { type: "string" },
+      force: { type: "boolean" },
+      source: { type: "string" },
+      query: { type: "string" },
+      region: { type: "string" },
+      "work-id": { type: "string" },
+      privacy: { type: "string" },
+      "raw-prompt": { type: "string" },
+      "hook-count": { type: "string" },
       delete: { type: "boolean" },
       help: { type: "boolean" },
     },
   });
+  if (values.format === "yaml") cliOutputFormat = "yaml";
   const [command] = positionals;
   if (values.help || !command)
     return {
@@ -310,18 +444,44 @@ async function main() {
         "queue-purge",
         "queue-rebalance",
         "queue-tick",
+        "queue:reschedule",
+        "queue:recoverable-paused",
         "workspace-ui",
         "extension-reload",
         "wechat-mp-config",
         "wechat-mp-publish",
         "official-api-config",
         "official-api-publish",
+        "official-api:health",
         "post-comment",
         "recipes",
         "recipes-sync",
         "engine-publish",
         "adapt",
+        "repurpose",
+        "hooks",
+        "translate",
+        "subtitles",
+        "limits",
         "lint",
+        "calendar",
+        "materials:list",
+        "materials:save",
+        "materials:delete",
+        "materials:archive",
+        "materials:pick",
+        "media:list",
+        "media:add",
+        "media:delete",
+        "voice:list",
+        "voice:save",
+        "voice:delete",
+        "memory:list",
+        "memory:add",
+        "memory:toggle",
+        "memory:delete",
+        "memory:distill",
+        "llm:config",
         "auth:status",
         "integrations:list",
         "integrations:groups",
@@ -329,27 +489,33 @@ async function main() {
         "integrations:settings",
         "integrations:trigger",
         "integrations:find-slot",
+        "platform-options:sources",
+        "platform-options:values",
+        "platform-options:create",
         "upload",
         "posts:create",
         "posts:list",
         "posts:status",
         "posts:settings",
         "posts:attachments",
+        "posts:update",
         "posts:delete",
         "posts:missing",
         "posts:connect",
         "analytics:platform",
         "analytics:post",
+        "analytics:snapshots",
+        "analytics:refresh",
         "evergreen:check",
         "evergreen:record",
       ],
-      input: "JSON via stdin or --input <file>",
+      input: "JSON via stdin or --input <file>; supports --format json|yaml",
       capabilities: {
         rules: true,
-        ai: "cloud-console",
+        ai: "local-byok-or-rule-fallback",
         iam: "rfc8628-device-flow",
         recipes: "ed25519-cloud",
-        engines: ["dom-recipe", "biliup", "cdp", "wechat-mp-api", "official-apis"],
+        engines: ["dom-recipe", "biliup", "cdp", "wechat-mp-api", "official-apis-8"],
         drafts: "bridge",
         publish: "bridge",
         accounts: "bridge",
@@ -729,6 +895,506 @@ async function main() {
     return await bridgeEvergreenHistory({
       platform: values.platform?.trim() || undefined,
       contentKey: values["content-key"]?.trim() || undefined,
+    });
+  }
+
+  // ---- Wave 2 Clean-Room Creator Studio CLI Commands ----
+  if (command === "materials:list") {
+    const status: "active" | "archived" | undefined =
+      values.status === "active" || values.status === "archived" ? values.status : undefined;
+    const filter = {
+      groupId: values.group?.trim() || undefined,
+      status,
+      platform: values.platform?.trim() || undefined,
+    };
+    try {
+      return await bridgeMaterialsList(filter);
+    } catch {
+      const items = listMaterialPacks(filter);
+      return { items, packs: items };
+    }
+  }
+  if (command === "materials:save") {
+    const data = await readOptionalInput(values);
+    const payload: Record<string, unknown> = {
+      ...data,
+      ...(values.id ? { id: values.id } : {}),
+      ...(values.group ? { groupId: values.group } : {}),
+      ...(values.title ? { title: values.title } : {}),
+      ...(Array.isArray(values.content) && values.content.length > 0 ? { content: values.content[0] } : {}),
+      ...(values.tags
+        ? {
+            tags: values.tags
+              .split(/[,，\n]+/)
+              .map((t) => t.trim())
+              .filter(Boolean),
+          }
+        : {}),
+      ...(values.integrations
+        ? {
+            targetPlatforms: values.integrations
+              .split(",")
+              .map((p) => p.trim())
+              .filter(Boolean),
+          }
+        : {}),
+      ...(values["max-use-count"] ? { maxUseCount: Number(values["max-use-count"]) } : {}),
+      ...(values["first-comment"] ? { firstComment: values["first-comment"] } : {}),
+    };
+    try {
+      return await bridgeMaterialSave(payload);
+    } catch {
+      return createMaterialPack({
+        groupId: typeof payload.groupId === "string" ? payload.groupId : undefined,
+        title: typeof payload.title === "string" ? payload.title : "",
+        content: typeof payload.content === "string" ? payload.content : "",
+        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : undefined,
+        contentType:
+          payload.contentType === "dynamic" ||
+          payload.contentType === "article" ||
+          payload.contentType === "video" ||
+          payload.contentType === "podcast"
+            ? (payload.contentType as MaterialContentType)
+            : undefined,
+        targetPlatforms: Array.isArray(payload.targetPlatforms) ? payload.targetPlatforms.map(String) : undefined,
+        firstComment: typeof payload.firstComment === "string" ? payload.firstComment : undefined,
+        maxUseCount: typeof payload.maxUseCount === "number" ? payload.maxUseCount : undefined,
+      });
+    }
+  }
+  if (command === "materials:delete") {
+    const id = (positionals[1] || values.id || "").trim();
+    if (!id) fail("INVALID_INPUT");
+    try {
+      return await bridgeMaterialDelete(id);
+    } catch {
+      return deleteMaterialPack(id);
+    }
+  }
+  if (command === "materials:archive") {
+    const id = (positionals[1] || values.id || "").trim();
+    if (!id) fail("INVALID_INPUT");
+    const status = values.status === "active" ? "active" : "archived";
+    try {
+      return await bridgeMaterialArchive(id, status);
+    } catch {
+      return updateMaterialPack(id, { status });
+    }
+  }
+  if (command === "materials:pick") {
+    const platform = (positionals[1] || values.platform || "DYNAMIC_X").trim();
+    const contentType =
+      values.type === "dynamic" || values.type === "article" || values.type === "video" || values.type === "podcast"
+        ? (values.type as MaterialContentType)
+        : undefined;
+    const payload = {
+      groupId: values.group?.trim() || undefined,
+      platform,
+      ...(contentType ? { contentType } : {}),
+    };
+    try {
+      return await bridgeMaterialPickOptimal(payload);
+    } catch {
+      return pickOptimalMaterial(payload);
+    }
+  }
+  if (command === "media:list") {
+    const kind =
+      values.type === "image" || values.type === "video" || values.type === "audio"
+        ? (values.type as MediaAssetKind)
+        : undefined;
+    const filter = {
+      groupId: values.group?.trim() || undefined,
+      kind,
+      ...(values.favorite ? { favorite: true } : {}),
+    };
+    try {
+      return await bridgeMediaLibraryList(filter);
+    } catch {
+      const items = listMediaAssets(filter);
+      return { items, assets: items };
+    }
+  }
+  if (command === "media:add") {
+    const data = await readOptionalInput(values);
+    const filePath = (positionals[1] || values.file || String(data.filePath || "")).trim();
+    if (!filePath) fail("INVALID_INPUT");
+    const payload: Record<string, unknown> = {
+      ...data,
+      filePath: resolve(filePath),
+      ...(values.group ? { groupId: values.group } : {}),
+      ...(values.title ? { title: values.title } : {}),
+      ...(values.tags
+        ? {
+            tags: values.tags
+              .split(/[,，\n]+/)
+              .map((t) => t.trim())
+              .filter(Boolean),
+          }
+        : {}),
+      ...(values.favorite ? { favorite: true } : {}),
+    };
+    try {
+      return await bridgeMediaLibraryAdd(payload);
+    } catch {
+      return await addMediaAsset({
+        filePath: String(payload.filePath),
+        groupId: typeof payload.groupId === "string" ? payload.groupId : undefined,
+        title: typeof payload.title === "string" ? payload.title : undefined,
+        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : undefined,
+        favorite: payload.favorite === true,
+      });
+    }
+  }
+  if (command === "media:delete") {
+    const id = (positionals[1] || values.id || "").trim();
+    if (!id) fail("INVALID_INPUT");
+    try {
+      return await bridgeMediaLibraryDelete(id);
+    } catch {
+      return deleteMediaAssetsByFilter({ ids: [id] });
+    }
+  }
+  if (command === "voice:list") {
+    const groupId = values.group?.trim() || undefined;
+    try {
+      return await bridgeBrandVoiceGet(groupId);
+    } catch {
+      const presets = listVoicePresets(groupId ? { groupId } : undefined);
+      const rules = listStyleMemoryRules({ groupId, includeGlobal: true });
+      return { presets, styleMemory: rules, rules };
+    }
+  }
+  if (command === "voice:save") {
+    const data = await readOptionalInput(values);
+    const payload: Record<string, unknown> = {
+      ...data,
+      ...(values.id ? { id: values.id } : {}),
+      ...(values.label ? { name: values.label } : {}),
+      ...(values.group ? { groupId: values.group } : {}),
+    };
+    try {
+      return await bridgeBrandVoiceSavePreset(payload);
+    } catch {
+      return upsertVoicePreset({
+        id: typeof payload.id === "string" ? payload.id : undefined,
+        name: typeof payload.name === "string" ? payload.name : "",
+        groupId: typeof payload.groupId === "string" ? payload.groupId : undefined,
+        persona: typeof payload.persona === "string" ? payload.persona : undefined,
+        tone: typeof payload.tone === "string" ? payload.tone : undefined,
+        audience: typeof payload.audience === "string" ? payload.audience : undefined,
+        forbiddenWords: Array.isArray(payload.forbiddenWords) ? payload.forbiddenWords.map(String) : undefined,
+        defaultCta: typeof payload.defaultCta === "string" ? payload.defaultCta : undefined,
+        defaultSignature: typeof payload.defaultSignature === "string" ? payload.defaultSignature : undefined,
+        defaultFirstComment: typeof payload.defaultFirstComment === "string" ? payload.defaultFirstComment : undefined,
+      });
+    }
+  }
+  if (command === "voice:delete") {
+    const id = (positionals[1] || values.id || "").trim();
+    if (!id) fail("INVALID_INPUT");
+    try {
+      return await bridgeBrandVoiceDeletePreset(id);
+    } catch {
+      return deleteVoicePreset(id);
+    }
+  }
+  if (command === "memory:list") {
+    const groupId = values.group?.trim() || undefined;
+    try {
+      const data = await bridgeBrandVoiceGet(groupId);
+      return { rules: data.rules ?? data.styleMemory ?? [] };
+    } catch {
+      return { rules: listStyleMemoryRules({ groupId, includeGlobal: true }) };
+    }
+  }
+  if (command === "memory:add") {
+    const data = await readOptionalInput(values);
+    const rule = (values.rule || positionals[1] || String(data.rule || "")).trim();
+    const rawCat = values.category || String(data.category || "tone");
+    const category: StyleMemoryCategory =
+      rawCat === "tone" || rawCat === "structure" || rawCat === "visual" || rawCat === "cta" || rawCat === "formatting"
+        ? rawCat
+        : "tone";
+    if (!rule) fail("INVALID_INPUT");
+    const payload = { groupId: values.group?.trim() || undefined, category, rule };
+    try {
+      return await bridgeStyleMemoryAdd(payload);
+    } catch {
+      return createStyleMemoryRule(payload);
+    }
+  }
+  if (command === "memory:toggle") {
+    const id = (positionals[1] || values.id || "").trim();
+    if (!id) fail("INVALID_INPUT");
+    const enabled = values.enabled === "false" ? false : values.enabled === "true" ? true : undefined;
+    try {
+      return await bridgeStyleMemoryUpdate(id, { enabled: enabled ?? true });
+    } catch {
+      return toggleStyleMemoryRule(id, enabled);
+    }
+  }
+  if (command === "memory:delete") {
+    const id = (positionals[1] || values.id || "").trim();
+    if (!id) fail("INVALID_INPUT");
+    try {
+      return await bridgeStyleMemoryDelete(id);
+    } catch {
+      return deleteStyleMemoryRule(id);
+    }
+  }
+  if (command === "memory:distill") {
+    const data = await readOptionalInput(values);
+    const payload: Record<string, unknown> = {
+      ...data,
+      ...(values.group ? { groupId: values.group } : {}),
+    };
+    try {
+      return await bridgeStyleMemoryDistill(payload);
+    } catch {
+      const samples = Array.isArray(payload.samples) ? (payload.samples as Array<string | { content: string }>) : [];
+      return await distillStyleMemory(samples, { groupId: values.group?.trim() || undefined });
+    }
+  }
+  if (command === "repurpose" || command === "hooks" || command === "translate") {
+    const data = await readOptionalInput(values);
+    const defaultMode: RepurposeMode =
+      command === "hooks" ? "hooks" : command === "translate" ? "translate" : "repurpose";
+    const mode: RepurposeMode =
+      values.mode === "adapt" ||
+      values.mode === "repurpose" ||
+      values.mode === "hooks" ||
+      values.mode === "translate" ||
+      values.mode === "plan_draft"
+        ? values.mode
+        : typeof data.mode === "string" &&
+            ["adapt", "repurpose", "hooks", "translate", "plan_draft"].includes(data.mode)
+          ? (data.mode as RepurposeMode)
+          : defaultMode;
+    const platforms = values.integrations
+      ? values.integrations
+          .split(",")
+          .map((p) => p.trim())
+          .filter(Boolean)
+      : values.platform
+        ? [values.platform.trim()]
+        : Array.isArray(data.platforms)
+          ? data.platforms.map(String)
+          : ["DYNAMIC_REDNOTE", "DYNAMIC_X"];
+    const content =
+      (Array.isArray(values.content) && values.content.length > 0 ? values.content[0] : "") ||
+      String(data.content || "");
+    const title = values.title || (typeof data.title === "string" ? data.title : undefined);
+    if (!content && !title) fail("INVALID_INPUT");
+    const targetLang: "zh" | "en" | undefined =
+      values["target-lang"] === "en" || values["target-lang"] === "zh"
+        ? values["target-lang"]
+        : data.targetLang === "en" || data.targetLang === "zh"
+          ? data.targetLang
+          : undefined;
+    const payload = {
+      mode,
+      title,
+      content,
+      tags: values.tags
+        ? values.tags
+            .split(/[,，\n]+/)
+            .map((t) => t.trim())
+            .filter(Boolean)
+        : Array.isArray(data.tags)
+          ? data.tags.map(String)
+          : undefined,
+      platforms,
+      targetLang,
+      groupId: values.group?.trim() || (typeof data.groupId === "string" ? data.groupId : undefined),
+      voicePresetId:
+        values["voice-preset"]?.trim() || (typeof data.voicePresetId === "string" ? data.voicePresetId : undefined),
+      disableMemory: values["disable-memory"] === true || data.disableMemory === true,
+      rawPrompt: values["raw-prompt"] || (typeof data.rawPrompt === "string" ? data.rawPrompt : undefined),
+      coverAspectRatio:
+        values["aspect-ratio"] || (typeof data.coverAspectRatio === "string" ? data.coverAspectRatio : undefined),
+      coverTier:
+        values.tier === "1K" || values.tier === "2K" || values.tier === "4K"
+          ? (values.tier as CoverResolutionTier)
+          : undefined,
+      hookCount: values["hook-count"] ? Number(values["hook-count"]) : undefined,
+    };
+    return await repurposeWithAI(payload);
+  }
+  if (command === "subtitles") {
+    const data = await readOptionalInput(values);
+    const mediaPath = (positionals[1] || values.file || String(data.mediaPath || "")).trim();
+    if (!mediaPath) fail("INVALID_INPUT");
+    const payload = {
+      mediaPath: resolve(mediaPath),
+      language: values["target-lang"] || (typeof data.language === "string" ? data.language : undefined),
+      outputSrtPath: values.output ? resolve(values.output) : undefined,
+    };
+    return await generateSrtSubtitles(payload.mediaPath, {
+      language: payload.language,
+      outputSrtPath: payload.outputSrtPath,
+    });
+  }
+  if (command === "limits") {
+    const data = await readOptionalInput(values);
+    const platforms = values.integrations
+      ? values.integrations
+          .split(",")
+          .map((p) => p.trim())
+          .filter(Boolean)
+      : positionals.slice(1).length > 0
+        ? positionals.slice(1)
+        : Array.isArray(data.platforms)
+          ? data.platforms.map(String)
+          : [];
+    if (platforms.length === 0) fail("INVALID_INPUT");
+    const mediaMeta =
+      data.mediaMeta && typeof data.mediaMeta === "object" && !Array.isArray(data.mediaMeta)
+        ? (data.mediaMeta as MediaConstraintMeta)
+        : undefined;
+    return calcEffectiveLimitsDetailed(platforms, mediaMeta);
+  }
+  if (command === "llm:config") {
+    const data = await readOptionalInput(values);
+    if (Object.keys(data).length === 0 && !values.delete) {
+      return await bridgeLlmGetConfig();
+    }
+    return await bridgeLlmSaveConfig({ ...data, ...(values.delete ? { delete: true } : {}) });
+  }
+  if (command === "calendar") {
+    return await bridgeCalendarView({
+      startDate: values.startDate?.trim() || undefined,
+      endDate: values.endDate?.trim() || undefined,
+      view: values.view === "week" ? "week" : "month",
+      groupId: values.group?.trim() || undefined,
+      platform: values.platform?.trim() || undefined,
+    });
+  }
+  if (command === "queue:reschedule") {
+    const jobId = (positionals[1] || values["job-id"] || values.id || "").trim();
+    const scheduledAt = (values.schedule || values.date || positionals[2] || "").trim();
+    if (!jobId || !scheduledAt) fail("INVALID_INPUT");
+    return await bridgeQueueReschedule({
+      jobId,
+      scheduledAt,
+      preserveTimeOfDay: values["preserve-time"] === true,
+    });
+  }
+  if (command === "queue:recoverable-paused") {
+    return await bridgeQueueRecoverablePaused();
+  }
+  if (command === "posts:update") {
+    const data = await readOptionalInput(values);
+    const jobId = (positionals[1] || values["job-id"] || values.id || String(data.jobId || "")).trim();
+    if (!jobId) fail("INVALID_INPUT");
+    return await bridgeQueueUpdatePublished({
+      jobId,
+      ...(values.title ? { title: values.title } : typeof data.title === "string" ? { title: data.title } : {}),
+      ...(Array.isArray(values.content) && values.content.length > 0
+        ? { content: values.content[0] }
+        : typeof data.content === "string"
+          ? { content: data.content }
+          : {}),
+      ...(values.tags
+        ? {
+            tags: values.tags
+              .split(/[,，\n]+/)
+              .map((t) => t.trim())
+              .filter(Boolean),
+          }
+        : Array.isArray(data.tags)
+          ? { tags: data.tags.map(String) }
+          : {}),
+      ...(values.privacy === "public" || values.privacy === "unlisted" || values.privacy === "private"
+        ? { privacyStatus: values.privacy }
+        : {}),
+      ...(values.url ? { link: values.url } : {}),
+    });
+  }
+  if (command === "analytics:snapshots") {
+    const params = {
+      platform: values.platform?.trim() || undefined,
+      accountId: values["account-id"]?.trim() || undefined,
+      workId: values["work-id"]?.trim() || undefined,
+      jobId: values["job-id"]?.trim() || undefined,
+      groupId: values.group?.trim() || undefined,
+      days: values.days ? Number(values.days) : 30,
+    };
+    try {
+      return await bridgeAnalyticsSnapshots(params);
+    } catch {
+      return {
+        accounts: getAccountMetricsSummary({
+          accountKey: params.accountId,
+          platform: params.platform,
+          groupId: params.groupId,
+          days: params.days,
+        }),
+        works: getWorkMetricsSummary({
+          workId: params.workId,
+          jobId: params.jobId,
+          accountKey: params.accountId,
+          platform: params.platform,
+          groupId: params.groupId,
+          days: params.days,
+        }),
+      };
+    }
+  }
+  if (command === "analytics:refresh") {
+    const platform = (positionals[1] || values.platform || "").trim();
+    if (!platform) fail("INVALID_INPUT");
+    return await bridgeAnalyticsRefresh({
+      platform,
+      accountId: values["account-id"]?.trim() || undefined,
+      workId: values["work-id"]?.trim() || undefined,
+      jobId: values["job-id"]?.trim() || undefined,
+      groupId: values.group?.trim() || undefined,
+      force: values.force === true,
+    });
+  }
+  if (command === "official-api:health") {
+    const params = {
+      provider: values.provider?.trim() || undefined,
+      accountId: values["account-id"]?.trim() || undefined,
+      probeRemote: values.force === true,
+    };
+    return await checkOfficialApiHealth(params);
+  }
+  if (command === "platform-options:sources") {
+    const platform = (positionals[1] || values.platform || "").trim();
+    if (!platform) fail("INVALID_INPUT");
+    return { platform, sources: listDynamicOptionSources(platform) };
+  }
+  if (command === "platform-options:values") {
+    const platform = (positionals[1] || values.platform || "").trim();
+    const source = (positionals[2] || values.source || "").trim();
+    if (!platform || !source) fail("INVALID_INPUT");
+    const params = {
+      platform,
+      source,
+      query: values.query?.trim() || undefined,
+      regionCode: values.region?.trim() || undefined,
+      accountId: values["account-id"]?.trim() || undefined,
+      live: values.force === true,
+    };
+    return await getDynamicOptionValues(platform, source, params);
+  }
+  if (command === "platform-options:create") {
+    const data = await readOptionalInput(values);
+    const platform = (positionals[1] || values.platform || String(data.platform || "")).trim();
+    const source = (positionals[2] || values.source || String(data.source || "")).trim();
+    if (!platform || !source) fail("INVALID_INPUT");
+    const payload =
+      data.payload && typeof data.payload === "object" && !Array.isArray(data.payload)
+        ? (data.payload as Record<string, unknown>)
+        : {
+            ...data,
+            ...(values.label ? { name: values.label } : {}),
+            ...(values.privacy ? { privacy: values.privacy } : {}),
+          };
+    return await createDynamicOptionValue(platform, source, payload, {
+      accountId: values["account-id"]?.trim() || undefined,
     });
   }
   if (command === "accounts") return await bridgeAccounts(values.group?.trim() || values.customer?.trim() || undefined);
@@ -1163,9 +1829,19 @@ async function main() {
       ? data.platforms.filter((key): key is string => typeof key === "string")
       : [];
     if (!platformKeys.length || !platformKeys.every((key) => getProfile(key))) fail("UNKNOWN_PLATFORM");
+    const adapted = await repurposeWithAI({
+      mode: "adapt",
+      title: master.title,
+      content: master.content,
+      tags: master.tags,
+      platforms: platformKeys,
+      groupId: typeof data.groupId === "string" ? data.groupId : undefined,
+      voicePresetId: typeof data.voicePresetId === "string" ? data.voicePresetId : undefined,
+      disableMemory: data.disableMemory === true,
+    });
     return {
-      variants: Object.fromEntries(platformKeys.map((key) => [key, ruleAdapt(master, getProfile(key)!)])),
-      mode: "rules",
+      ...adapted,
+      mode: adapted.executionMode === "ai" ? "ai" : "rules",
     };
   }
   const profile = typeof data.platform === "string" ? getProfile(data.platform) : undefined;
@@ -1185,7 +1861,10 @@ async function main() {
 }
 
 main()
-  .then((result) => console.log(JSON.stringify({ ok: true, result })))
+  .then((result) => {
+    const envelope = { ok: true, result };
+    console.log(cliOutputFormat === "yaml" ? toCompactYaml(envelope) : JSON.stringify(envelope));
+  })
   .catch((error: unknown) => {
     const messages: Record<string, string> = {
       INVALID_INPUT: "Provide valid JSON and supported options.",
@@ -1201,8 +1880,7 @@ main()
     };
     const raw = error instanceof Error ? error.message : String(error);
     const code = raw in messages ? raw : "BRIDGE_ERROR";
-    console.log(
-      JSON.stringify({ ok: false, error: { code, message: code === "BRIDGE_ERROR" ? raw : messages[code] } }),
-    );
+    const errEnvelope = { ok: false, error: { code, message: code === "BRIDGE_ERROR" ? raw : messages[code] } };
+    console.log(cliOutputFormat === "yaml" ? toCompactYaml(errEnvelope) : JSON.stringify(errEnvelope));
     process.exitCode = 1;
   });

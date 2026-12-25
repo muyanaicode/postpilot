@@ -13,10 +13,38 @@ import {
 import { CONSOLE_BRAND_STORAGE_KEY, resolveConsoleBrand, resolveConsoleOrigin } from "~postpilot/gtm";
 import { AUTO_PUBLISH_CAPABILITIES } from "~postpilot/publish-capabilities";
 import { getPublication, publicationId } from "~publications/storage";
-import { getAllAccountInfo, refreshCoreAccountInfos } from "~sync/account";
+import { type RefreshResult, getAllAccountInfo, refreshCoreAccountInfos } from "~sync/account";
 import { type SyncData, getPlatformInfos } from "~sync/common";
 import { postFirstCommentInTab } from "~sync/first-comment";
 import { TRUSTED_RECIPE_PUBLIC_KEYS } from "../../../agent/recipes/public-keys";
+
+const BRIDGE_UI_PROXY_PATTERNS: readonly RegExp[] = [
+  /^\/v1\/health(?:\?.*)?$/,
+  /^\/v1\/materials(?:\/pick-optimal|\/[A-Za-z0-9._-]+(?:\/archive)?)?(?:\?.*)?$/,
+  /^\/v1\/media-library(?:\/[A-Za-z0-9._-]+)?(?:\?.*)?$/,
+  /^\/v1\/brand-voice(?:\/presets(?:\/[A-Za-z0-9._-]+)?)?(?:\?.*)?$/,
+  /^\/v1\/style-memory(?:\/distill|\/[A-Za-z0-9._-]+)?(?:\?.*)?$/,
+  /^\/v1\/ai\/repurpose(?:\?.*)?$/,
+  /^\/v1\/limits\/intersect(?:\?.*)?$/,
+  /^\/v1\/calendar(?:\?.*)?$/,
+  /^\/v1\/queue\/(?:reschedule|update-published|recoverable-paused|status-mode)(?:\?.*)?$/,
+  /^\/v1\/analytics\/(?:snapshots|refresh)(?:\?.*)?$/,
+  /^\/v1\/official-apis\/health(?:\?.*)?$/,
+  /^\/v1\/platform-options\/(?:sources|values|create)(?:\?.*)?$/,
+];
+
+const BRIDGE_UI_PROXY_METHODS = new Set(["GET", "POST", "PATCH", "DELETE"]);
+
+function isAllowedBridgeProxyPath(path: string): boolean {
+  if (!path || path.includes("..") || path.includes("\\")) return false;
+  return BRIDGE_UI_PROXY_PATTERNS.some((pattern) => pattern.test(path));
+}
+
+function appendBridgeKeyQuery(baseUrl: string, path: string, secret: string): string {
+  const full = new URL(path, baseUrl);
+  full.searchParams.set("key", secret);
+  return full.toString();
+}
 
 // Local-only bridge: the Node process binds 127.0.0.1 and the extension polls
 // it. No cloud, no inbound port in the browser, and the bridge key never leaves
@@ -274,7 +302,20 @@ export function getBridgeAssignedProfileId(): string | null {
 let wakeSleep: (() => void) | null = null;
 let lastCloudRelaySyncAt = 0;
 let lastCoreAccountProbeAt = 0;
+let activeCoreProbePromise: Promise<RefreshResult> | null = null;
 let relayKeyPromise: Promise<string> | null = null;
+
+async function runCoreAccountProbeSingleFlight(): Promise<RefreshResult> {
+  if (!activeCoreProbePromise) {
+    activeCoreProbePromise = refreshCoreAccountInfos()
+      .catch(() => ({ accounts: {}, errors: {}, unconfirmed: [], indeterminate: [] }))
+      .finally(() => {
+        lastCoreAccountProbeAt = Date.now();
+        activeCoreProbePromise = null;
+      });
+  }
+  return activeCoreProbePromise;
+}
 
 function isTrustedExtensionSender(sender: chrome.runtime.MessageSender): boolean {
   return sender.id === chrome.runtime.id && Boolean(sender.url?.startsWith(chrome.runtime.getURL("")));
@@ -738,13 +779,14 @@ export async function getLocalProfileMeta(): Promise<LocalProfileMeta> {
 
 export async function syncLocalAccountsToBridge(options?: {
   probeCore?: boolean;
-}): Promise<ConnectedAccountsSnapshot> {
+}): Promise<{ snapshot: ConnectedAccountsSnapshot; indeterminateKeys: string[] }> {
   const meta = await getLocalProfileMeta();
   let unconfirmedKeys: string[] = [];
+  let indeterminateKeys: string[] = [];
   if (options?.probeCore) {
-    const res = await refreshCoreAccountInfos().catch(() => ({ accounts: {}, errors: {}, unconfirmed: [] }));
-    lastCoreAccountProbeAt = Date.now();
+    const res = await runCoreAccountProbeSingleFlight();
     unconfirmedKeys = res.unconfirmed;
+    indeterminateKeys = res.indeterminate;
   }
   const allLocal = await getAllAccountInfo().catch(() => ({}));
   const stripped = Object.fromEntries(
@@ -774,13 +816,14 @@ export async function syncLocalAccountsToBridge(options?: {
           profileLabel: meta.profileLabel,
           probedAccounts: stripped,
           unconfirmedKeys,
+          indeterminateKeys,
         }),
         signal: AbortSignal.timeout(10_000),
       });
       const data = (await resp.json().catch(() => null)) as { ok?: boolean; result?: ConnectedAccountsSnapshot } | null;
       if (resp.ok && data?.ok && data.result) {
         await writeStoredConnectedAccountsSnapshot(data.result);
-        return data.result;
+        return { snapshot: data.result, indeterminateKeys };
       }
     } catch {
       // Fall back to local snapshot below
@@ -791,9 +834,9 @@ export async function syncLocalAccountsToBridge(options?: {
   const localSnap = buildFallbackSnapshotFromLegacyMap(stripped, meta.profileId, meta.profileLabel);
   if (localSnap.records.length > 0 || !cached?.records?.length) {
     await writeStoredConnectedAccountsSnapshot(localSnap);
-    return localSnap;
+    return { snapshot: localSnap, indeterminateKeys };
   }
-  return cached;
+  return { snapshot: cached, indeterminateKeys };
 }
 
 export async function dispatchRemoteProfilePublish(
@@ -933,8 +976,7 @@ async function execute(command: BridgeCommand): Promise<unknown> {
       return AUTO_PUBLISH_CAPABILITIES;
     case "accounts": {
       if (!IS_HEADLESS_BROWSER && Date.now() - lastCoreAccountProbeAt > 45_000) {
-        await refreshCoreAccountInfos().catch(() => undefined);
-        lastCoreAccountProbeAt = Date.now();
+        await runCoreAccountProbeSingleFlight();
       }
       const accounts = await getAllAccountInfo();
       return Object.fromEntries(
@@ -1453,7 +1495,7 @@ export function startLocalBridge(next: BridgeHandlers): void {
           return true;
         }
         void syncLocalAccountsToBridge({ probeCore: false })
-          .then((snapshot) => sendResponse({ ok: true, snapshot }))
+          .then(({ snapshot }) => sendResponse({ ok: true, snapshot }))
           .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
         return true;
       }
@@ -1463,9 +1505,9 @@ export function startLocalBridge(next: BridgeHandlers): void {
           return true;
         }
         void syncLocalAccountsToBridge({ probeCore: true })
-          .then((snapshot) => {
+          .then(({ snapshot, indeterminateKeys }) => {
             void syncCloudAgentRelay().catch(() => undefined);
-            sendResponse({ ok: true, snapshot });
+            sendResponse({ ok: true, snapshot, indeterminateKeys });
           })
           .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
         return true;
@@ -1789,6 +1831,13 @@ export function startLocalBridge(next: BridgeHandlers): void {
                     refreshToken: typeof reqObj.refreshToken === "string" ? reqObj.refreshToken : undefined,
                     authorUrn: typeof reqObj.authorUrn === "string" ? reqObj.authorUrn : undefined,
                     privacyStatus: typeof reqObj.privacyStatus === "string" ? reqObj.privacyStatus : undefined,
+                    pageId: typeof reqObj.pageId === "string" ? reqObj.pageId : undefined,
+                    accountId: typeof reqObj.accountId === "string" ? reqObj.accountId : undefined,
+                    boardId: typeof reqObj.boardId === "string" ? reqObj.boardId : undefined,
+                    igUserId: typeof reqObj.igUserId === "string" ? reqObj.igUserId : undefined,
+                    threadsUserId: typeof reqObj.threadsUserId === "string" ? reqObj.threadsUserId : undefined,
+                    openId: typeof reqObj.openId === "string" ? reqObj.openId : undefined,
+                    privacyLevel: typeof reqObj.privacyLevel === "string" ? reqObj.privacyLevel : undefined,
                     verify: reqObj.verify !== false,
                   }),
             }),
@@ -1809,6 +1858,79 @@ export function startLocalBridge(next: BridgeHandlers): void {
         })()
           .then(sendResponse)
           .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return true;
+      }
+      if (action === "POSTPILOT_BRIDGE_REQUEST") {
+        if (!isTrustedExtensionSender(sender)) {
+          sendResponse({ ok: false, error: "UNAUTHORIZED_SENDER" });
+          return true;
+        }
+        const reqObj = request as {
+          method?: unknown;
+          path?: unknown;
+          body?: unknown;
+          timeoutMs?: unknown;
+        };
+        const method = typeof reqObj.method === "string" ? reqObj.method.toUpperCase() : "GET";
+        const path = typeof reqObj.path === "string" ? reqObj.path.trim() : "";
+        if (!BRIDGE_UI_PROXY_METHODS.has(method) || !isAllowedBridgeProxyPath(path)) {
+          sendResponse({ ok: false, error: "INVALID_BRIDGE_ROUTE" });
+          return true;
+        }
+        const requestedTimeout = Number(reqObj.timeoutMs);
+        const defaultTimeout =
+          path.startsWith("/v1/ai/repurpose") || path.startsWith("/v1/style-memory/distill") ? 30_000 : 12_000;
+        const timeoutMs =
+          Number.isFinite(requestedTimeout) && requestedTimeout >= 1000
+            ? Math.min(Math.floor(requestedTimeout), 45_000)
+            : defaultTimeout;
+
+        void (async () => {
+          if (!paired) {
+            return { ok: false, offline: true, error: "LOCAL_BRIDGE_OFFLINE" };
+          }
+          try {
+            const secret = await key();
+            const url = appendBridgeKeyQuery(BRIDGE_URL, path, secret);
+            const init: RequestInit = {
+              method,
+              headers: {
+                authorization: `Bearer ${secret}`,
+                ...(method !== "GET" ? { "content-type": "application/json" } : {}),
+              },
+              signal: AbortSignal.timeout(timeoutMs),
+            };
+            if (method !== "GET" && reqObj.body !== undefined) {
+              init.body = JSON.stringify(reqObj.body);
+            }
+            const res = await fetch(url, init);
+            const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+            if (!res.ok) {
+              const errObj = payload?.error as { message?: string; code?: string } | string | undefined;
+              const message =
+                typeof errObj === "string" ? errObj : errObj?.message || errObj?.code || `HTTP_${res.status}`;
+              return {
+                ok: false,
+                offline: false,
+                status: res.status,
+                error: message,
+                data: payload,
+              };
+            }
+            const result = payload && "result" in payload ? payload.result : payload;
+            return {
+              ok: payload?.ok !== false,
+              offline: false,
+              status: res.status,
+              result,
+              data: payload,
+            };
+          } catch {
+            return { ok: false, offline: true, error: "LOCAL_BRIDGE_OFFLINE" };
+          }
+        })()
+          .then(sendResponse)
+          .catch(() => sendResponse({ ok: false, offline: true, error: "LOCAL_BRIDGE_OFFLINE" }));
         return true;
       }
       if (action === "POSTPILOT_RECIPE_SYNC") {

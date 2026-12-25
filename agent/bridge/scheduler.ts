@@ -22,8 +22,11 @@ import {
   type OfficialApiPublishParams,
   type OfficialApiPublishReceipt,
   executeLocalOfficialApiPublish,
+  extractOfficialTargetId,
   isLocalOfficialApiConfiguredForPlatform,
   resolveOfficialProviderForPlatform,
+  updatePinterestPin,
+  updateYouTubeVideoMetadata,
 } from "../engines/official-apis.js";
 import {
   type WeChatMpPublishParams,
@@ -113,9 +116,47 @@ export interface AutonomousQueueJob {
   comments?: AutonomousCommentItem[];
   officialApiProvider?: string;
   officialApiRemoteId?: string;
+  platformWorkId?: string;
+  linkStatus?: "pending" | "ready" | "failed";
+  linkMeta?: Record<string, unknown>;
+  materialId?: string;
+  voicePresetId?: string;
+  lastUpdatedAt?: string;
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
+}
+
+export interface UpdatePublishedJobPatch {
+  title?: string;
+  description?: string;
+  content?: string;
+  tags?: string[];
+  categoryId?: string;
+  privacyStatus?: "public" | "unlisted" | "private";
+  embeddable?: boolean;
+  containsSyntheticMedia?: boolean;
+  selfDeclaredMadeForKids?: boolean;
+  link?: string;
+  altText?: string;
+  boardId?: string;
+}
+
+export interface RecoverablePausedPlatformGroup {
+  platform: string;
+  accountKey: string;
+  count: number;
+  jobIds: string[];
+  reasons: string[];
+  earliestScheduledAt: string | null;
+}
+
+export interface RecoverablePausedSummary {
+  recoverableTotal: number;
+  excludedUncertainCount: number;
+  stillOfflinePausedCount: number;
+  onlinePlatforms: string[];
+  platforms: RecoverablePausedPlatformGroup[];
 }
 
 export interface AutonomousPlatformSummary {
@@ -171,6 +212,8 @@ export interface EnqueueItemInput {
   accountName?: string;
   profileId?: string;
   groupId?: string;
+  materialId?: string;
+  voicePresetId?: string;
   scheduleMode?: "schedule" | "draft";
   settings?: Record<string, unknown>;
   /** Optional map of platformName -> list of target account descriptors for simultaneous multi-account publishing */
@@ -213,6 +256,8 @@ export interface UpdateQueueJobPatch {
   accountName?: string;
   profileId?: string;
   groupId?: string;
+  materialId?: string;
+  voicePresetId?: string;
   scheduledPublishTime?: string | number;
   firstComment?: string;
   comments?: Array<string | { content: string; mediaPaths?: string[]; delayMinutes?: number }>;
@@ -274,6 +319,31 @@ export interface SchedulerDeps {
   isWeChatMpConfigured?: () => Promise<boolean>;
   executeOfficialApi?: (params: OfficialApiPublishParams) => Promise<OfficialApiPublishReceipt>;
   isOfficialApiConfigured?: (platform: string, accountId?: string) => Promise<boolean>;
+  verifyPublishedWork?: (input: {
+    platform: string;
+    platformWorkId: string;
+    accountId?: string;
+    profileId?: string;
+    linkMeta?: Record<string, unknown>;
+  }) => Promise<{
+    ok: boolean;
+    url?: string;
+    linkStatus?: "pending" | "ready" | "failed";
+    linkMeta?: Record<string, unknown>;
+    error?: string;
+  }>;
+  updateOfficialPublishedWork?: (input: {
+    provider: "youtube" | "pinterest";
+    workId: string;
+    patch: UpdatePublishedJobPatch;
+    accountId?: string;
+  }) => Promise<{
+    ok: boolean;
+    updatedFields?: string[];
+    url?: string;
+    code?: string;
+    errmsg?: string;
+  }>;
   nowMs?: () => number;
   pacingMs?: number;
   perPlatformUploadCooldownMs?: number;
@@ -587,19 +657,40 @@ export class AutonomousDripScheduler {
         const normalizedJobs = parsed.jobs.map((rawJob) => {
           let job: AutonomousQueueJob;
           if (rawJob.status === "running") {
-            const diag = [rawJob.lastReason, rawJob.lastError]
-              .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-              .join(" / ");
-            const suffix = diag ? `${diag}; crash_recovery_while_running` : "crash_recovery_while_running";
-            job = {
-              ...rawJob,
-              status: "paused_human_action" as const,
-              humanActionReason: UNCERTAIN_PUBLISH_HUMAN_REASON,
-              lastReason: UNCERTAIN_PUBLISH_HUMAN_REASON,
-              lastError: `${UNCERTAIN_PUBLISH_PLAIN_ERROR} (${suffix})`,
-              nextAttemptAtMs: UNCERTAIN_PAUSE_NEXT_ATTEMPT_MS,
-              updatedAt: new Date(this.now()).toISOString(),
-            };
+            const nowIso = new Date(this.now()).toISOString();
+            if (typeof rawJob.platformWorkId === "string" && rawJob.platformWorkId.trim()) {
+              // At-Most-Once checkpoint invariant: workId already persisted on platform -> finalize ONLY, never re-upload.
+              const cleanWorkId = rawJob.platformWorkId.trim();
+              job = {
+                ...rawJob,
+                status: "completed" as const,
+                platformWorkId: cleanWorkId,
+                releaseId: rawJob.releaseId || cleanWorkId,
+                officialApiRemoteId: rawJob.officialApiRemoteId || cleanWorkId,
+                linkStatus: rawJob.resultUrl ? "ready" : (rawJob.linkStatus ?? "pending"),
+                lastReason: "crash_recovery_finalized_from_checkpoint",
+                lastError: undefined,
+                humanActionReason: undefined,
+                completedAt: rawJob.completedAt || nowIso,
+                updatedAt: nowIso,
+                lastUpdatedAt: nowIso,
+              };
+            } else {
+              const diag = [rawJob.lastReason, rawJob.lastError]
+                .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+                .join(" / ");
+              const suffix = diag ? `${diag}; crash_recovery_while_running` : "crash_recovery_while_running";
+              job = {
+                ...rawJob,
+                status: "paused_human_action" as const,
+                humanActionReason: UNCERTAIN_PUBLISH_HUMAN_REASON,
+                lastReason: UNCERTAIN_PUBLISH_HUMAN_REASON,
+                lastError: `${UNCERTAIN_PUBLISH_PLAIN_ERROR} (${suffix})`,
+                nextAttemptAtMs: UNCERTAIN_PAUSE_NEXT_ATTEMPT_MS,
+                updatedAt: nowIso,
+                lastUpdatedAt: nowIso,
+              };
+            }
             normalizedLegacy = true;
           } else {
             job = { ...rawJob };
@@ -1237,6 +1328,22 @@ export class AutonomousDripScheduler {
               : typeof request.groupId === "string" && request.groupId.trim()
                 ? request.groupId.trim()
                 : undefined;
+        const jobMaterialId =
+          typeof variant?.materialId === "string" && variant.materialId.trim()
+            ? variant.materialId.trim()
+            : typeof item.materialId === "string" && item.materialId.trim()
+              ? item.materialId.trim()
+              : typeof request.materialId === "string" && request.materialId.trim()
+                ? request.materialId.trim()
+                : undefined;
+        const jobVoicePresetId =
+          typeof variant?.voicePresetId === "string" && variant.voicePresetId.trim()
+            ? variant.voicePresetId.trim()
+            : typeof item.voicePresetId === "string" && item.voicePresetId.trim()
+              ? item.voicePresetId.trim()
+              : typeof request.voicePresetId === "string" && request.voicePresetId.trim()
+                ? request.voicePresetId.trim()
+                : undefined;
         const jobScheduleMode: "schedule" | "draft" =
           variant?.scheduleMode === "draft" || item.scheduleMode === "draft" || request.scheduleMode === "draft"
             ? "draft"
@@ -1313,6 +1420,8 @@ export class AutonomousDripScheduler {
             ...(targetAcct.accountName ? { accountName: targetAcct.accountName } : {}),
             ...(normalizedProfileId ? { profileId: normalizedProfileId } : {}),
             ...(jobGroupId ? { groupId: jobGroupId } : {}),
+            ...(jobMaterialId ? { materialId: jobMaterialId } : {}),
+            ...(jobVoicePresetId ? { voicePresetId: jobVoicePresetId } : {}),
             contentType,
             strategy,
             status: jobScheduleMode === "draft" ? "draft" : "pending",
@@ -1339,6 +1448,7 @@ export class AutonomousDripScheduler {
             sourceClient,
             createdAt: new Date(now).toISOString(),
             updatedAt: new Date(now).toISOString(),
+            lastUpdatedAt: new Date(now).toISOString(),
           };
           this.state.jobs.push(job);
           createdJobs.push(job);
@@ -1914,6 +2024,14 @@ export class AutonomousDripScheduler {
       target.groupId = patch.groupId.trim() || undefined;
       changed = true;
     }
+    if (typeof patch.materialId === "string") {
+      target.materialId = patch.materialId.trim() || undefined;
+      changed = true;
+    }
+    if (typeof patch.voicePresetId === "string") {
+      target.voicePresetId = patch.voicePresetId.trim() || undefined;
+      changed = true;
+    }
     if (patch.settings && typeof patch.settings === "object" && !Array.isArray(patch.settings)) {
       const check = validateAndMergePlatformSettings(target.platform, target.settings, patch.settings, {
         hasVideo: Boolean(target.media?.videoPath),
@@ -2024,11 +2142,541 @@ export class AutonomousDripScheduler {
     }
 
     target.updatedAt = new Date(now).toISOString();
+    target.lastUpdatedAt = target.updatedAt;
     await this.save();
     if (mediaChanged) {
       await this.cleanupUnusedMedia();
     }
     return { updated: true, job: target, summary: this.getSummary() };
+  }
+
+  private async finalizeJobFromCheckpointedWorkId(
+    job: AutonomousQueueJob,
+    reasonTag: string,
+  ): Promise<{ finalized: boolean; job: AutonomousQueueJob }> {
+    const workId = (job.platformWorkId || "").trim();
+    const now = this.now();
+    const nowIso = new Date(now).toISOString();
+    if (!workId) return { finalized: false, job };
+
+    let verifiedUrl = job.resultUrl;
+    let verifiedLinkStatus: "pending" | "ready" | "failed" = verifiedUrl ? "ready" : (job.linkStatus ?? "pending");
+    let mergedLinkMeta = job.linkMeta ? { ...job.linkMeta } : undefined;
+
+    if (this.deps.verifyPublishedWork) {
+      try {
+        const verified = await this.deps.verifyPublishedWork({
+          platform: job.platform,
+          platformWorkId: workId,
+          accountId: job.accountId,
+          profileId: job.profileId,
+          linkMeta: job.linkMeta,
+        });
+        if (verified.url?.trim()) {
+          verifiedUrl = verified.url.trim();
+        }
+        if (verified.linkMeta) {
+          mergedLinkMeta = { ...(mergedLinkMeta ?? {}), ...verified.linkMeta };
+        }
+        if (verified.linkStatus) {
+          verifiedLinkStatus = verified.linkStatus;
+        } else if (verifiedUrl) {
+          verifiedLinkStatus = "ready";
+        }
+      } catch (err) {
+        mergedLinkMeta = {
+          ...(mergedLinkMeta ?? {}),
+          verifyError: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    job.status = "completed";
+    job.platformWorkId = workId;
+    job.releaseId = job.releaseId || workId;
+    job.officialApiRemoteId = job.officialApiRemoteId || workId;
+    if (verifiedUrl) job.resultUrl = verifiedUrl;
+    job.linkStatus = verifiedLinkStatus;
+    if (mergedLinkMeta) job.linkMeta = mergedLinkMeta;
+    job.lastReason = reasonTag;
+    job.lastError = undefined;
+    job.humanActionReason = undefined;
+    job.completedAt = job.completedAt || nowIso;
+    job.updatedAt = nowIso;
+    job.lastUpdatedAt = nowIso;
+
+    // Arm follow-up comment if pending and we now have a direct URL or releaseId
+    if (job.firstComment?.trim() && (!job.firstCommentStatus || job.firstCommentStatus === "pending")) {
+      if (isDirectPublicPostUrlForScheduler(job.resultUrl) || job.releaseId) {
+        const delayMin = Math.max(0, job.comments?.[0]?.delayMinutes ?? 0);
+        job.firstCommentStatus = "scheduled_followup";
+        job.firstCommentDueAtMs = now + delayMin * 60_000;
+        if (Array.isArray(job.comments) && job.comments[0]) {
+          job.comments[0].status = "scheduled_followup";
+          job.comments[0].dueAtMs = job.firstCommentDueAtMs;
+        }
+      }
+    }
+
+    this.recordPlatformDispatch(job.platform, job.accountId, now);
+    return { finalized: true, job };
+  }
+
+  async checkpointWorkId(
+    jobId: string,
+    platformWorkId: string,
+    linkMeta?: Record<string, unknown>,
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    job?: AutonomousQueueJob;
+    summary: AutonomousQueueSummary;
+  }> {
+    await this.load();
+    const now = this.now();
+    const nowIso = new Date(now).toISOString();
+    const target = this.state.jobs.find((j) => j.id === jobId);
+    if (!target) {
+      return { ok: false, error: "JOB_NOT_FOUND", summary: this.getSummary() };
+    }
+    const cleanWorkId = String(platformWorkId || "").trim();
+    if (!cleanWorkId) {
+      return { ok: false, error: "PLATFORM_WORK_ID_REQUIRED", summary: this.getSummary() };
+    }
+
+    target.platformWorkId = cleanWorkId;
+    target.releaseId = target.releaseId || cleanWorkId;
+    target.officialApiRemoteId = target.officialApiRemoteId || cleanWorkId;
+    if (linkMeta && typeof linkMeta === "object" && !Array.isArray(linkMeta)) {
+      target.linkMeta = { ...(target.linkMeta ?? {}), ...linkMeta };
+      if (typeof linkMeta.url === "string" && linkMeta.url.trim()) {
+        target.resultUrl = linkMeta.url.trim();
+      }
+    }
+    target.linkStatus = target.resultUrl ? "ready" : (target.linkStatus ?? "pending");
+    target.updatedAt = nowIso;
+    target.lastUpdatedAt = nowIso;
+    await this.save();
+    return { ok: true, job: target, summary: this.getSummary() };
+  }
+
+  async reapStaleRunningJobs(staleCutoffMs = 30 * 60_000): Promise<{
+    reaped: number;
+    finalizedCount: number;
+    pausedUncertainCount: number;
+    finalizedIds: string[];
+    pausedUncertainIds: string[];
+    summary: AutonomousQueueSummary;
+  }> {
+    await this.load();
+    const now = this.now();
+    const nowIso = new Date(now).toISOString();
+    const cutoff = Math.max(1_000, Math.floor(Number(staleCutoffMs) || 30 * 60_000));
+    const finalizedIds: string[] = [];
+    const pausedUncertainIds: string[] = [];
+
+    for (const job of this.state.jobs) {
+      if (job.status !== "running") continue;
+      const touchIso = job.lastUpdatedAt || job.updatedAt || job.createdAt;
+      const touchMs = Date.parse(touchIso || "");
+      if (Number.isFinite(touchMs) && now - touchMs < cutoff) continue;
+
+      if (job.platformWorkId?.trim()) {
+        // Already uploaded/created on platform -> finalize/verify ONLY, NEVER re-upload or double-publish!
+        await this.finalizeJobFromCheckpointedWorkId(job, "stale_running_finalized_from_checkpoint");
+        finalizedIds.push(job.id);
+      } else {
+        // At-Most-Once Invariant: never reset attempts or blindly requeue an uncertain running job
+        const diag = [job.lastReason, job.lastError]
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+          .join(" / ");
+        const suffix = diag ? `${diag}; stale_running_reaped` : "stale_running_reaped";
+        job.status = "paused_human_action";
+        job.humanActionReason = UNCERTAIN_PUBLISH_HUMAN_REASON;
+        job.lastReason = UNCERTAIN_PUBLISH_HUMAN_REASON;
+        job.lastError = `${UNCERTAIN_PUBLISH_PLAIN_ERROR} (${suffix})`;
+        job.nextAttemptAtMs = UNCERTAIN_PAUSE_NEXT_ATTEMPT_MS;
+        job.updatedAt = nowIso;
+        job.lastUpdatedAt = nowIso;
+        pausedUncertainIds.push(job.id);
+      }
+    }
+
+    const reaped = finalizedIds.length + pausedUncertainIds.length;
+    if (reaped > 0) {
+      await this.save();
+      if (finalizedIds.length > 0) {
+        await this.cleanupUnusedMedia();
+      }
+    }
+    return {
+      reaped,
+      finalizedCount: finalizedIds.length,
+      pausedUncertainCount: pausedUncertainIds.length,
+      finalizedIds,
+      pausedUncertainIds,
+      summary: this.getSummary(),
+    };
+  }
+
+  async rescheduleJob(
+    jobId: string,
+    newScheduledAtIso: string | number,
+    opts?: { preserveTimeOfDay?: boolean },
+  ): Promise<{
+    updated: boolean;
+    error?: string;
+    messageZh?: string;
+    messageEn?: string;
+    minScheduledAt?: string;
+    minLeadMinutes?: number;
+    previousScheduledAt?: string;
+    job?: AutonomousQueueJob;
+    summary: AutonomousQueueSummary;
+  }> {
+    await this.load();
+    const now = this.now();
+    const nowIso = new Date(now).toISOString();
+    const target = this.state.jobs.find((j) => j.id === jobId);
+    if (!target) {
+      return { updated: false, error: "JOB_NOT_FOUND", summary: this.getSummary() };
+    }
+    if (target.status === "completed") {
+      return {
+        updated: false,
+        error: "ALREADY_PUBLISHED_IMMUTABLE",
+        messageZh: "已发布的任务无法调整排期时间。",
+        messageEn: "Completed jobs cannot be rescheduled.",
+        summary: this.getSummary(),
+      };
+    }
+    if (target.status === "running" || target.status === "cancelled") {
+      return {
+        updated: false,
+        error: "JOB_NOT_EDITABLE",
+        messageZh: "执行中或已取消的任务无法调整排期时间。",
+        messageEn: "Running or cancelled jobs cannot be rescheduled.",
+        summary: this.getSummary(),
+      };
+    }
+
+    let candidateMs: number | undefined;
+    const rawStr = typeof newScheduledAtIso === "string" ? newScheduledAtIso.trim() : "";
+    const dateOnlyMatch = rawStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (dateOnlyMatch && opts?.preserveTimeOfDay) {
+      const orig = new Date(target.scheduledAtMs);
+      const merged = new Date(
+        Number(dateOnlyMatch[1]),
+        Number(dateOnlyMatch[2]) - 1,
+        Number(dateOnlyMatch[3]),
+        orig.getHours(),
+        orig.getMinutes(),
+        orig.getSeconds(),
+        orig.getMilliseconds(),
+      );
+      candidateMs = merged.getTime();
+    } else if (dateOnlyMatch) {
+      candidateMs = new Date(
+        Number(dateOnlyMatch[1]),
+        Number(dateOnlyMatch[2]) - 1,
+        Number(dateOnlyMatch[3]),
+        0,
+        0,
+        0,
+        0,
+      ).getTime();
+    } else {
+      const parsedMs = parseTimestampMs(newScheduledAtIso);
+      if (!parsedMs) {
+        return {
+          updated: false,
+          error: "INVALID_SCHEDULE_TIME",
+          messageZh: "无效的排期时间格式。",
+          messageEn: "Invalid schedule timestamp.",
+          summary: this.getSummary(),
+        };
+      }
+      if (opts?.preserveTimeOfDay) {
+        const dropDate = new Date(parsedMs);
+        const orig = new Date(target.scheduledAtMs);
+        const merged = new Date(
+          dropDate.getFullYear(),
+          dropDate.getMonth(),
+          dropDate.getDate(),
+          orig.getHours(),
+          orig.getMinutes(),
+          orig.getSeconds(),
+          orig.getMilliseconds(),
+        );
+        candidateMs = merged.getTime();
+      } else {
+        candidateMs = parsedMs;
+      }
+    }
+
+    if (!Number.isFinite(candidateMs) || candidateMs <= now) {
+      return {
+        updated: false,
+        error: "SCHEDULE_TIME_IN_PAST",
+        messageZh: "不能将发布时间调整到过去的时间。",
+        messageEn: "Cannot reschedule a job to a past timestamp.",
+        summary: this.getSummary(),
+      };
+    }
+
+    const requiresNativeLead = target.strategy === "native_schedule" && NATIVE_SCHEDULE_PLATFORMS.has(target.platform);
+    if (requiresNativeLead && candidateMs < now + MIN_NATIVE_SCHEDULE_LEAD_MS) {
+      const minMs = ceilTo15Min(now + MIN_NATIVE_SCHEDULE_LEAD_MS);
+      const minLeadMinutes = Math.round(MIN_NATIVE_SCHEDULE_LEAD_MS / 60_000);
+      return {
+        updated: false,
+        error: "LEAD_TIME_NOT_MET",
+        minScheduledAt: new Date(minMs).toISOString(),
+        minLeadMinutes,
+        messageZh: `${target.platform} 原生定时至少需要提前 ${minLeadMinutes} 分钟（最早 ${new Date(minMs).toISOString()}）。`,
+        messageEn: `${target.platform} native scheduling requires at least ${minLeadMinutes} minutes lead time (earliest ${new Date(minMs).toISOString()}).`,
+        summary: this.getSummary(),
+      };
+    }
+
+    const previousScheduledAt = target.scheduledAt;
+    target.scheduledAtMs = candidateMs;
+    target.scheduledAt = new Date(candidateMs).toISOString();
+    if (
+      target.strategy === "due_time_direct" ||
+      (target.strategy === "official_api" && target.platform !== "VIDEO_YOUTUBE")
+    ) {
+      target.nextAttemptAtMs = Math.max(now, candidateMs);
+      if (target.status === "pending" || target.status === "waiting_quota_window") {
+        target.status = target.nextAttemptAtMs > now + 60_000 ? "waiting_quota_window" : "pending";
+      }
+    } else if (target.status === "waiting_quota_window" || target.status === "pending") {
+      target.nextAttemptAtMs = Math.min(
+        target.nextAttemptAtMs,
+        Math.max(now, candidateMs - MIN_NATIVE_SCHEDULE_LEAD_MS),
+      );
+      if (target.status === "waiting_quota_window" && target.nextAttemptAtMs <= now + 60_000) {
+        target.status = "pending";
+      }
+    }
+    target.updatedAt = nowIso;
+    target.lastUpdatedAt = nowIso;
+    await this.save();
+    return {
+      updated: true,
+      previousScheduledAt,
+      job: target,
+      summary: this.getSummary(),
+    };
+  }
+
+  async updatePublishedJob(
+    jobId: string,
+    patch: UpdatePublishedJobPatch,
+  ): Promise<{
+    ok: boolean;
+    updated: boolean;
+    provider?: "youtube" | "pinterest";
+    workId?: string;
+    updatedFields?: string[];
+    error?: string;
+    errmsg?: string;
+    messageZh?: string;
+    messageEn?: string;
+    job?: AutonomousQueueJob;
+    summary: AutonomousQueueSummary;
+  }> {
+    await this.load();
+    const now = this.now();
+    const nowIso = new Date(now).toISOString();
+    const target = this.state.jobs.find((j) => j.id === jobId);
+    if (!target) {
+      return { ok: false, updated: false, error: "JOB_NOT_FOUND", summary: this.getSummary() };
+    }
+    if (target.status !== "completed") {
+      return {
+        ok: false,
+        updated: false,
+        error: "JOB_NOT_COMPLETED",
+        messageZh: "仅已发布的任务支持发布后修改元数据；未发布任务请直接编辑。",
+        messageEn: "Only completed jobs support post-publish metadata updates; edit queued jobs directly.",
+        summary: this.getSummary(),
+      };
+    }
+
+    const provider = resolveOfficialProviderForPlatform(target.platform);
+    if (provider !== "youtube" && provider !== "pinterest") {
+      return {
+        ok: false,
+        updated: false,
+        error: "POST_PUBLISH_UPDATE_UNSUPPORTED",
+        messageZh: `${target.platform} 暂不支持发布后通过官方 API 修改元数据（当前仅支持 YouTube 与 Pinterest）。`,
+        messageEn: `Post-publish metadata updates via official API are not supported on ${target.platform} (supported: YouTube, Pinterest).`,
+        summary: this.getSummary(),
+      };
+    }
+
+    const workId =
+      target.platformWorkId?.trim() ||
+      target.officialApiRemoteId?.trim() ||
+      target.releaseId?.trim() ||
+      extractOfficialTargetId(provider, target.resultUrl || "") ||
+      "";
+    if (!workId) {
+      return {
+        ok: false,
+        updated: false,
+        provider,
+        error: "PUBLISHED_WORK_ID_MISSING",
+        messageZh: "缺少已发布作品 ID，请先通过「关联发布链接」绑定作品 ID 后再更新。",
+        messageEn: "Published platform work ID is missing; connect the release ID before updating metadata.",
+        summary: this.getSummary(),
+      };
+    }
+
+    let apiRes: { ok: boolean; updatedFields?: string[]; url?: string; code?: string; errmsg?: string };
+    if (this.deps.updateOfficialPublishedWork) {
+      apiRes = await this.deps.updateOfficialPublishedWork({
+        provider,
+        workId,
+        patch,
+        accountId: target.accountId,
+      });
+    } else if (provider === "youtube") {
+      apiRes = await updateYouTubeVideoMetadata(
+        workId,
+        {
+          title: patch.title,
+          description: patch.description ?? patch.content,
+          tags: patch.tags,
+          categoryId: patch.categoryId,
+          privacyStatus: patch.privacyStatus,
+          embeddable: patch.embeddable,
+          containsSyntheticMedia: patch.containsSyntheticMedia,
+          selfDeclaredMadeForKids: patch.selfDeclaredMadeForKids,
+        },
+        { accountId: target.accountId },
+      );
+    } else {
+      apiRes = await updatePinterestPin(
+        workId,
+        {
+          title: patch.title,
+          description: patch.description ?? patch.content,
+          link: patch.link,
+          altText: patch.altText,
+          boardId: patch.boardId,
+        },
+        { accountId: target.accountId },
+      );
+    }
+
+    if (!apiRes.ok) {
+      return {
+        ok: false,
+        updated: false,
+        provider,
+        workId,
+        error: apiRes.code || "POST_PUBLISH_UPDATE_FAILED",
+        errmsg: apiRes.errmsg,
+        messageZh: `发布后元数据更新失败：${apiRes.errmsg || apiRes.code || "未知错误"}`,
+        messageEn: `Post-publish update failed: ${apiRes.errmsg || apiRes.code || "unknown error"}`,
+        summary: this.getSummary(),
+      };
+    }
+
+    if (typeof patch.title === "string" && patch.title.trim()) target.title = patch.title.trim();
+    if (typeof patch.description === "string") target.description = patch.description;
+    if (typeof patch.content === "string") target.content = patch.content;
+    if (Array.isArray(patch.tags)) target.tags = [...patch.tags];
+    if (typeof patch.categoryId === "string" && patch.categoryId.trim()) target.category = patch.categoryId.trim();
+    if (apiRes.url) target.resultUrl = apiRes.url;
+    target.platformWorkId = workId;
+    target.linkStatus = target.resultUrl ? "ready" : target.linkStatus;
+    target.updatedAt = nowIso;
+    target.lastUpdatedAt = nowIso;
+    await this.save();
+
+    return {
+      ok: true,
+      updated: true,
+      provider,
+      workId,
+      updatedFields: apiRes.updatedFields ?? [],
+      job: target,
+      summary: this.getSummary(),
+    };
+  }
+
+  async getRecoverablePausedSummary(onlinePlatforms: string[]): Promise<RecoverablePausedSummary> {
+    await this.load();
+    const normalizedOnline = [
+      ...new Set(
+        (Array.isArray(onlinePlatforms) ? onlinePlatforms : []).map((p) => normalizeAccountKey(p)).filter(Boolean),
+      ),
+    ];
+    const onlineSet = new Set(normalizedOnline);
+
+    const grouped = new Map<
+      string,
+      {
+        platform: string;
+        accountKey: string;
+        jobIds: string[];
+        reasons: Set<string>;
+        earliestMs: number;
+      }
+    >();
+    let excludedUncertainCount = 0;
+    let stillOfflinePausedCount = 0;
+
+    for (const job of this.state.jobs) {
+      if (job.status !== "paused_human_action") continue;
+      // D-043 At-Most-Once Invariant: uncertain publish outcomes must NEVER appear as 1-click auto-recoverable
+      if (isJobUncertainPublish(job)) {
+        excludedUncertainCount += 1;
+        continue;
+      }
+      const accountKey = normalizeAccountKey(job.platform);
+      if (!onlineSet.has(accountKey)) {
+        stillOfflinePausedCount += 1;
+        continue;
+      }
+      const bucket = grouped.get(job.platform) ?? {
+        platform: job.platform,
+        accountKey,
+        jobIds: [],
+        reasons: new Set<string>(),
+        earliestMs: Number.POSITIVE_INFINITY,
+      };
+      bucket.jobIds.push(job.id);
+      if (job.humanActionReason) bucket.reasons.add(job.humanActionReason);
+      else if (job.lastReason) bucket.reasons.add(job.lastReason);
+      if (Number.isFinite(job.scheduledAtMs) && job.scheduledAtMs < bucket.earliestMs) {
+        bucket.earliestMs = job.scheduledAtMs;
+      }
+      grouped.set(job.platform, bucket);
+    }
+
+    const platforms: RecoverablePausedPlatformGroup[] = [...grouped.values()]
+      .map((g) => ({
+        platform: g.platform,
+        accountKey: g.accountKey,
+        count: g.jobIds.length,
+        jobIds: g.jobIds,
+        reasons: [...g.reasons],
+        earliestScheduledAt: Number.isFinite(g.earliestMs) ? new Date(g.earliestMs).toISOString() : null,
+      }))
+      .sort((a, b) => b.count - a.count || a.platform.localeCompare(b.platform));
+
+    const recoverableTotal = platforms.reduce((acc, g) => acc + g.count, 0);
+    return {
+      recoverableTotal,
+      excludedUncertainCount,
+      stillOfflinePausedCount,
+      onlinePlatforms: normalizedOnline,
+      platforms,
+    };
   }
 
   async setJobScheduleMode(
@@ -2865,11 +3513,27 @@ export class AutonomousDripScheduler {
       }
 
       for (const job of candidates) {
+        // At-Most-Once checkpoint guard: if this job already has a checkpointed platformWorkId,
+        // perform finalize/verify ONLY and NEVER re-upload or double-publish!
+        if (job.platformWorkId?.trim()) {
+          await this.finalizeJobFromCheckpointedWorkId(job, "checkpoint_work_id_finalized");
+          await this.save();
+          await this.cleanupUnusedMedia();
+          return {
+            processed: 1,
+            jobId: job.id,
+            platform: job.platform,
+            status: job.status,
+            reason: "checkpoint_work_id_finalized",
+          };
+        }
+
         // 1) Official WeChat MP API jobs never need Chrome extension or browser pacing
         if (job.strategy === "cloud_wechat_mp_api") {
           job.status = "running";
           job.attempts += 1;
           job.updatedAt = new Date(now).toISOString();
+          job.lastUpdatedAt = job.updatedAt;
           await this.save();
 
           const runWeChat = this.deps.executeWeChatMp ?? executeLocalWeChatMpPublish;
@@ -2887,10 +3551,15 @@ export class AutonomousDripScheduler {
             job.status = "completed";
             job.wechatDraftMediaId = receipt.draftMediaId;
             job.wechatPublishId = receipt.publishId;
+            if (receipt.publishId || receipt.draftMediaId) {
+              job.platformWorkId = receipt.publishId || receipt.draftMediaId;
+            }
+            job.linkStatus = receipt.publishId ? "ready" : "pending";
             job.lastReason = receipt.mode === "freepublish" ? "wechat_freepublish_submitted" : "wechat_draft_saved";
             job.lastError = undefined;
             job.completedAt = new Date(finishedNow).toISOString();
             job.updatedAt = job.completedAt;
+            job.lastUpdatedAt = job.completedAt;
             this.recordPlatformDispatch(job.platform, job.accountId, finishedNow);
             await this.save();
             await this.cleanupUnusedMedia();
@@ -2954,6 +3623,7 @@ export class AutonomousDripScheduler {
           job.status = "running";
           job.attempts += 1;
           job.updatedAt = new Date(now).toISOString();
+          job.lastUpdatedAt = job.updatedAt;
           await this.save();
 
           const runOfficial = this.deps.executeOfficialApi ?? executeLocalOfficialApiPublish;
@@ -2968,6 +3638,7 @@ export class AutonomousDripScheduler {
             coverPath: job.media?.coverPath,
             horizontalCoverPath: job.media?.horizontalCoverPath,
             imagePaths: job.media?.imagePaths,
+            ...(job.settings ? { settings: job.settings } : {}),
             scheduledAtMs:
               job.platform === "VIDEO_YOUTUBE" && job.scheduledAtMs > now + 5 * 60_000 ? job.scheduledAtMs : undefined,
             firstComment: job.firstComment,
@@ -2986,11 +3657,14 @@ export class AutonomousDripScheduler {
             job.releaseId = receipt.remoteId;
             job.officialApiProvider = receipt.provider;
             job.officialApiRemoteId = receipt.remoteId;
+            job.platformWorkId = receipt.remoteId;
+            job.linkStatus = receipt.url ? "ready" : "pending";
             job.lastReason = receipt.scheduled ? "official_api_scheduled" : "official_api_published";
             job.lastError = undefined;
             job.humanActionReason = undefined;
             job.completedAt = new Date(finishedNow).toISOString();
             job.updatedAt = job.completedAt;
+            job.lastUpdatedAt = job.completedAt;
             if (job.firstComment?.trim()) {
               if (receipt.firstCommentId) {
                 job.firstCommentStatus = "posted";
@@ -3171,6 +3845,7 @@ export class AutonomousDripScheduler {
         job.status = "running";
         job.attempts += 1;
         job.updatedAt = new Date(now).toISOString();
+        job.lastUpdatedAt = job.updatedAt;
         await this.save();
 
         const syncData = this.buildBrowserSyncData(job, now);
@@ -3202,8 +3877,15 @@ export class AutonomousDripScheduler {
           job.humanActionReason = undefined;
           job.transportRetries = 0;
           job.resultUrl = outcome.url;
+          const prov = resolveOfficialProviderForPlatform(job.platform);
+          const extractedWorkId = prov && outcome.url ? extractOfficialTargetId(prov, outcome.url) : null;
+          if (extractedWorkId && !job.platformWorkId) {
+            job.platformWorkId = extractedWorkId;
+          }
+          job.linkStatus = isDirectPublicPostUrlForScheduler(outcome.url) ? "ready" : "pending";
           job.completedAt = new Date(finishedNow).toISOString();
           job.updatedAt = job.completedAt;
+          job.lastUpdatedAt = job.completedAt;
           if (job.firstComment?.trim()) {
             const firstDelayMin = Math.max(0, job.comments?.[0]?.delayMinutes ?? 0);
             if (outcome.firstCommentStatus === "posted") {

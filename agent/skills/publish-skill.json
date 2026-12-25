@@ -1,25 +1,113 @@
 {
   "name": "postpilot-publish",
-  "version": "1.0.0",
-  "description": "PostPilot v1.0 能力定义（全链路接通）：支持母稿规则适配、Ed25519 云端签名 DOM Recipes 热更新、WXT 无焦点后台工作窗排期投递、以及 CDP/biliup 双引擎直传。",
+  "version": "1.1.0",
+  "description": "PostPilot 四入口（CLI / MCP / A2A / Skill）全链路能力定义：母稿规则与 AI 改写、素材与去重媒体库、品牌人设与 90 天风格记忆、可视化发布日历、8 大海外官方 API + 微信公众号直连、时序效果分析、Ed25519 签名 DOM 配方热更新及 24/7 自主排期投递。",
   "capabilities": [
     {
       "name": "adapt",
-      "description": "将母稿适配为各平台的原生版本（标题/正文/标签/封面规格）",
+      "description": "按平台画像、品牌人设与 90 天风格记忆执行多平台适配（已配置 LLM 走 AI 改写，未配置走确定性规则适配）",
       "inputSchema": {
         "type": "object",
         "properties": {
           "title": { "type": "string" },
           "content": { "type": "string" },
           "tags": { "type": "array", "items": { "type": "string" } },
-          "platforms": { "type": "array", "items": { "type": "string" } }
+          "platforms": { "type": "array", "items": { "type": "string" } },
+          "groupId": { "type": "string" },
+          "voicePresetId": { "type": "string" }
         },
         "required": ["title", "content", "platforms"]
       }
     },
     {
+      "name": "aiRepurposeAndSubtitles",
+      "description": "执行一稿多发改写、钩子生成、多语翻译、内容企划（adapt/repurpose/hooks/translate/plan_draft），严格解耦封面视觉与文案提示词，并支持本地 ffmpeg+LLM SRT 字幕提取",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": { "type": "string", "enum": ["adapt", "repurpose", "hooks", "translate", "plan_draft"] },
+          "title": { "type": "string" },
+          "content": { "type": "string" },
+          "platforms": { "type": "array", "items": { "type": "string" } },
+          "targetLang": { "type": "string", "enum": ["zh", "en"] },
+          "mediaPath": { "type": "string" }
+        }
+      }
+    },
+    {
+      "name": "effectiveLimits",
+      "description": "计算多平台联合发布的最严交集限制（titleMax/bodyMax/tagMax/imageMax/videoMaxSec/limitedBy）及不兼容渠道双语修复提示",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "platforms": { "type": "array", "items": { "type": "string" } },
+          "mediaMeta": { "type": "object" }
+        },
+        "required": ["platforms"]
+      }
+    },
+    {
+      "name": "materialAndMediaLibrary",
+      "description": "管理两级本地素材库：SHA-256 去重与 APFS CoW 媒体资产库（含视频 2 秒自动抽帧封面）+ 可复用发布草稿包（最少使用优先智能选包、达上限自动归档）",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list_materials",
+              "save_material",
+              "delete_material",
+              "archive_material",
+              "pick_optimal",
+              "record_use",
+              "list_media",
+              "add_media",
+              "update_media",
+              "delete_media",
+              "transfer_media"
+            ]
+          },
+          "groupId": { "type": "string" },
+          "platform": { "type": "string" },
+          "filePath": { "type": "string" }
+        }
+      }
+    },
+    {
+      "name": "brandVoiceAndStyleMemory",
+      "description": "按品牌分组管理品牌人设模板与可编辑 90 天风格记忆（最多 20 条、单条 <=120 字，提炼时自动剥离一次性促销价与日期）",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["get", "save_preset", "delete_preset", "add_rule", "toggle_rule", "delete_rule", "distill"]
+          },
+          "groupId": { "type": "string" },
+          "rule": { "type": "string" },
+          "category": { "type": "string", "enum": ["tone", "structure", "visual", "cta", "formatting"] }
+        }
+      }
+    },
+    {
+      "name": "visualCalendarAndReschedule",
+      "description": "生成月视图与 2 小时槽周视图发布日历（内置天文二十四节气与 2025–2027 国内外创作者节点），支持安全改期与发后元数据更新",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string", "enum": ["calendar", "reschedule", "update_published", "recoverable_paused"] },
+          "startDate": { "type": "string" },
+          "endDate": { "type": "string" },
+          "view": { "type": "string", "enum": ["month", "week"] },
+          "jobId": { "type": "string" },
+          "scheduledAt": { "type": "string" }
+        }
+      }
+    },
+    {
       "name": "publish",
-      "description": "通过本机 bridge 与 WXT v1.0 无焦点后台工作窗执行多平台静默定时/草稿投递",
+      "description": "通过本机 bridge 与无焦点后台工作窗执行多平台静默定时/草稿投递",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -34,7 +122,7 @@
     },
     {
       "name": "syncRecipes",
-      "description": "从云端拉取最新 Ed25519 签名 JSON DOM Recipes，验签防回滚后热推至扩展",
+      "description": "从云端拉取最新签名 JSON DOM Recipes，验签防回滚后热推至扩展",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -45,7 +133,7 @@
     },
     {
       "name": "dualEnginePublish",
-      "description": "调用 biliup 协议引擎或无焦点 CDP 授信引擎执行高稳定发布",
+      "description": "调用协议直传引擎或无焦点 CDP 授信引擎执行高稳定发布",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -110,23 +198,28 @@
     },
     {
       "name": "officialApiConfig",
-      "description": "配置 YouTube / LinkedIn / X 官方 API 凭据，并默认开启受限时自动回退本地浏览器",
+      "description": "配置与巡检 8 大海外官方 API（YouTube / LinkedIn / X / TikTok / Instagram / Threads / Pinterest / Facebook）本地凭据，并默认开启受限时自动回退本地浏览器",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "action": { "type": "string", "enum": ["get", "save", "delete"] },
-          "provider": { "type": "string", "enum": ["youtube", "linkedin", "x"] },
+          "action": { "type": "string", "enum": ["get", "save", "delete", "health"] },
+          "provider": {
+            "type": "string",
+            "enum": ["youtube", "linkedin", "x", "tiktok", "instagram", "threads", "pinterest", "facebook"]
+          },
           "fallbackToBrowser": { "type": "boolean", "default": true }
         }
       }
     },
     {
-      "name": "platformSettingsDiscovery",
-      "description": "发现平台动态 settings Schema、反坑规则与工具，支持局部 settings 校验合并、draft↔schedule 切换与下一空槽计算",
+      "name": "platformSettingsAndDynamicOptions",
+      "description": "发现平台动态 settings Schema、反坑规则、动态选项源（B 站分区树/YouTube 分类/Pinterest 画板/Threads 地点），支持局部 settings 校验合并、draft↔schedule 切换与下一空槽计算",
       "inputSchema": {
         "type": "object",
         "properties": {
           "id": { "type": "string" },
+          "platform": { "type": "string" },
+          "source": { "type": "string" },
           "method": { "type": "string" },
           "jobId": { "type": "string" },
           "status": { "type": "string", "enum": ["draft", "schedule"] },
@@ -135,14 +228,16 @@
       }
     },
     {
-      "name": "reconcileAndAnalytics",
-      "description": "查询平台与单帖交付统计（缺 releaseId 时返回 missing:true）、补挂 releaseId/直链并重武装延迟评论链",
+      "name": "reconcileAndPerformanceAnalytics",
+      "description": "查询交付统计、账号/作品时序效果快照与增量趋势（3h 缓存 + 1h 冷却 + 并发去重刷新）、补挂 releaseId/直链并重武装延迟评论链",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "action": { "type": "string", "enum": ["platform", "post", "missing", "connect"] },
+          "action": { "type": "string", "enum": ["platform", "post", "missing", "connect", "snapshots", "refresh"] },
           "id": { "type": "string" },
+          "platform": { "type": "string" },
           "jobId": { "type": "string" },
+          "workId": { "type": "string" },
           "releaseId": { "type": "string" },
           "url": { "type": "string" },
           "days": { "type": "number" }
@@ -172,21 +267,34 @@
   "triggers": [
     "publish",
     "adapt",
+    "repurpose",
+    "hooks",
+    "subtitles",
+    "materials",
+    "media",
+    "brand-voice",
+    "style-memory",
+    "calendar",
+    "reschedule",
     "post",
     "sync",
     "recipes",
-    "biliup",
-    "cdp",
     "settings",
     "analytics",
     "evergreen",
     "groups",
+    "options",
     "发布",
     "适配",
+    "改写",
+    "字幕",
+    "素材",
+    "媒体库",
+    "人设",
+    "风格记忆",
+    "日历",
+    "改期",
     "同步",
-    "配方",
-    "双引擎",
-    "draft",
     "草稿",
     "分组",
     "常青"

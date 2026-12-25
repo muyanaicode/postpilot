@@ -5,9 +5,17 @@ import { createServer } from "node:http";
 import {
   bridgeAccountGroups,
   bridgeAccounts,
+  bridgeAiRepurpose,
+  bridgeAiSubtitles,
   bridgeAnalyticsPlatform,
   bridgeAnalyticsPost,
+  bridgeAnalyticsRefresh,
+  bridgeAnalyticsSnapshots,
   bridgeAssignAccountGroup,
+  bridgeBrandVoiceDeletePreset,
+  bridgeBrandVoiceGet,
+  bridgeBrandVoiceSavePreset,
+  bridgeCalendarView,
   bridgeDraft,
   bridgeDraftDelete,
   bridgeDraftRestore,
@@ -17,9 +25,25 @@ import {
   bridgeEvergreenCheck,
   bridgeEvergreenHistory,
   bridgeEvergreenRecord,
+  bridgeLimitsIntersect,
+  bridgeMaterialArchive,
+  bridgeMaterialDelete,
+  bridgeMaterialPickOptimal,
+  bridgeMaterialRecordUse,
+  bridgeMaterialSave,
+  bridgeMaterialsList,
+  bridgeMediaLibraryAdd,
+  bridgeMediaLibraryDelete,
+  bridgeMediaLibraryList,
+  bridgeMediaLibraryTransfer,
+  bridgeMediaLibraryUpdate,
   bridgeOfficialApiDeleteConfig,
   bridgeOfficialApiGetConfig,
+  bridgeOfficialApiHealth,
   bridgeOfficialApiSaveConfig,
+  bridgePlatformOptionCreate,
+  bridgePlatformOptionSources,
+  bridgePlatformOptionValues,
   bridgePlatformSettings,
   bridgePlatformTrigger,
   bridgePlatforms,
@@ -34,22 +58,68 @@ import {
   bridgeQueuePatchSettings,
   bridgeQueuePurge,
   bridgeQueueRebalance,
+  bridgeQueueRecoverablePaused,
   bridgeQueueReplaceAttachments,
+  bridgeQueueReschedule,
   bridgeQueueSetMode,
   bridgeQueueStatus,
   bridgeQueueUpdate,
+  bridgeQueueUpdatePublished,
   bridgeRateLimits,
   bridgeRecipes,
+  bridgeStyleMemoryAdd,
+  bridgeStyleMemoryDelete,
+  bridgeStyleMemoryDistill,
+  bridgeStyleMemoryUpdate,
   bridgeSyncRecipes,
   bridgeTask,
 } from "../bridge/client.js";
-import { lint, ruleAdapt } from "../core/adapt.js";
+import { lint } from "../core/adapt.js";
 import {
+  type CoverResolutionTier,
+  type MediaConstraintMeta,
+  type RepurposeMode,
+  calcEffectiveLimitsDetailed,
+  generateSrtSubtitles,
+  repurposeWithAI,
+} from "../core/ai-repurpose.js";
+import {
+  type StyleMemoryCategory,
+  createStyleMemoryRule,
+  deleteStyleMemoryRule,
+  deleteVoicePreset,
+  distillStyleMemory,
+  listStyleMemoryRules,
+  listVoicePresets,
+  toggleStyleMemoryRule,
+  upsertVoicePreset,
+} from "../core/brand-voice.js";
+import { getAccountMetricsSummary, getWorkMetricsSummary } from "../core/calendar-analytics.js";
+import {
+  type MaterialContentType,
+  type MediaAssetKind,
+  addMediaAsset,
+  createMaterialPack,
+  deleteMaterialPack,
+  deleteMediaAssetsByFilter,
+  listMaterialPacks,
+  listMediaAssets,
+  pickOptimalMaterial,
+  recordMaterialUse,
+  transferMediaAssets,
+  updateMaterialPack,
+  updateMediaAsset,
+} from "../core/material-library.js";
+import {
+  createDynamicOptionValue,
+  getDynamicOptionValues,
   getPlatformIntegrationSettings,
+  listDynamicOptionSources,
   listPlatformIntegrationSettings,
   triggerPlatformIntegrationTool,
 } from "../core/platform-settings.js";
 import { getProfile, listPlatforms } from "../core/profiles.js";
+import { checkOfficialApiHealth } from "../engines/official-apis.js";
 
 const A2A_PORT = Number(process.env.POSTPILOT_A2A_PORT || 8796);
 
@@ -78,7 +148,8 @@ const AGENT_CARD = {
     {
       id: "official-api-management",
       name: "海外官方 API 混合配置",
-      description: "读取/保存/删除 YouTube/LinkedIn/X 官方 API 凭据（受限时自动回退本地浏览器）",
+      description:
+        "读取/保存/删除 8 大海外官方 API（YouTube/LinkedIn/X/TikTok/Instagram/Threads/Pinterest/Facebook）凭据（受限时自动回退本地浏览器）",
     },
     {
       id: "post-first-comment",
@@ -100,6 +171,36 @@ const AGENT_CARD = {
       name: "客户分组与常青防重发",
       description: "管理多品牌账号分组（Customer Groups）并维护 30 天 Evergreen 防刷屏冷却台账",
     },
+    {
+      id: "material-and-media-library",
+      name: "素材草稿包与本地媒体库",
+      description: "管理可复用发布素材包与 SHA-256 去重媒体库，支持最少使用优先智能选包与达上限自动归档",
+    },
+    {
+      id: "brand-voice-and-style-memory",
+      name: "品牌人设与 90 天风格记忆",
+      description: "按品牌分组管理口吻人设模板与可编辑 90 天风格规则，自动提炼历史风格并剥离促销价与日期",
+    },
+    {
+      id: "ai-repurpose-and-subtitles",
+      name: "AI 一稿多发改写与字幕提取",
+      description: "执行多平台改写、钩子生成、多语翻译、最严交集限流测算与本地 ffmpeg+LLM SRT 字幕提取",
+    },
+    {
+      id: "visual-calendar-and-reschedule",
+      name: "可视化发布日历与安全改期",
+      description: "构建月/2 小时槽周发布日历（含二十四节气与国内外营销节点），支持安全拖拽改期与发后元数据更新",
+    },
+    {
+      id: "performance-analytics-and-official-health",
+      name: "时序效果分析与官方令牌巡检",
+      description: "查询账号与作品时序快照趋势（3h 缓存），执行防并发去重与 1h 冷却保护的指标刷新及 OAuth 令牌巡检",
+    },
+    {
+      id: "dynamic-platform-options",
+      name: "动态平台选项源与创建",
+      description: "查询 B 站分区树、YouTube 分类、Pinterest 画板、Threads 地点并支持即时新建画板",
+    },
   ],
 };
 
@@ -107,10 +208,6 @@ const send = (res: any, code: number, body: any) => {
   res.writeHead(code, { "content-type": "application/json" });
   res.end(JSON.stringify(body));
 };
-
-const unavailable = (operation: string) => ({
-  error: { code: "CAPABILITY_NOT_CONNECTED", message: `${operation}尚未接通，本次未执行。` },
-});
 
 const bridgeError = (error: unknown) => ({
   error: {
@@ -128,15 +225,18 @@ async function handleTask(task: any): Promise<any> {
 
   switch (skill) {
     case "adapt-content": {
-      const { title, content, tags, platforms, useAI } = data;
-      if (useAI) return unavailable("AI 适配");
-      const master = { title, content, tags };
-      const variants: Record<string, any> = {};
-      for (const key of platforms || []) {
-        const profile = getProfile(key);
-        if (profile) variants[key] = ruleAdapt(master, profile);
-      }
-      return { variants };
+      const { title, content, tags, platforms, useAI, groupId, voicePresetId, disableMemory } = data;
+      return await repurposeWithAI({
+        mode: "adapt",
+        title: typeof title === "string" ? title : "",
+        content: typeof content === "string" ? content : "",
+        tags: Array.isArray(tags) ? tags.map(String) : undefined,
+        platforms: Array.isArray(platforms) ? platforms.map(String) : [],
+        groupId: typeof groupId === "string" ? groupId : undefined,
+        voicePresetId: typeof voicePresetId === "string" ? voicePresetId : undefined,
+        disableMemory: disableMemory === true,
+        ...(useAI === false ? { llmConfigOverride: null } : {}),
+      });
     }
 
     case "publish-content": {
@@ -478,6 +578,452 @@ async function handleTask(task: any): Promise<any> {
       }
     }
 
+    case "material-and-media-library": {
+      try {
+        const op = typeof data.action === "string" ? data.action : "list_materials";
+        if (op === "save_material") {
+          const { action: _act, ...payload } = data;
+          try {
+            return await bridgeMaterialSave(payload);
+          } catch {
+            return createMaterialPack({
+              groupId: typeof data.groupId === "string" ? data.groupId : undefined,
+              title: typeof data.title === "string" ? data.title : "",
+              content: typeof data.content === "string" ? data.content : "",
+              tags: Array.isArray(data.tags) ? data.tags.map(String) : undefined,
+              contentType:
+                data.contentType === "dynamic" ||
+                data.contentType === "article" ||
+                data.contentType === "video" ||
+                data.contentType === "podcast"
+                  ? (data.contentType as MaterialContentType)
+                  : undefined,
+              targetPlatforms: Array.isArray(data.targetPlatforms) ? data.targetPlatforms.map(String) : undefined,
+              maxUseCount: typeof data.maxUseCount === "number" ? data.maxUseCount : undefined,
+            });
+          }
+        }
+        if (op === "delete_material" && typeof data.id === "string") {
+          try {
+            return await bridgeMaterialDelete(data.id);
+          } catch {
+            return deleteMaterialPack(data.id);
+          }
+        }
+        if (op === "archive_material" && typeof data.id === "string") {
+          const nextStatus = data.status === "active" ? "active" : "archived";
+          try {
+            return await bridgeMaterialArchive(data.id, nextStatus);
+          } catch {
+            return updateMaterialPack(data.id, { status: nextStatus });
+          }
+        }
+        if (op === "record_use" && typeof data.id === "string") {
+          try {
+            return await bridgeMaterialRecordUse(data.id);
+          } catch {
+            return recordMaterialUse(data.id);
+          }
+        }
+        if (op === "pick_optimal") {
+          const payload = {
+            groupId: typeof data.groupId === "string" ? data.groupId : undefined,
+            platform: typeof data.platform === "string" && data.platform.trim() ? data.platform.trim() : "DYNAMIC_X",
+            contentType:
+              data.contentType === "dynamic" ||
+              data.contentType === "article" ||
+              data.contentType === "video" ||
+              data.contentType === "podcast"
+                ? (data.contentType as MaterialContentType)
+                : undefined,
+            excludeMaterialIds: Array.isArray(data.excludeMaterialIds)
+              ? data.excludeMaterialIds.map(String)
+              : undefined,
+          };
+          try {
+            return await bridgeMaterialPickOptimal(payload);
+          } catch {
+            return pickOptimalMaterial(payload);
+          }
+        }
+        if (op === "list_media") {
+          const kind =
+            data.kind === "image" || data.kind === "video" || data.kind === "audio"
+              ? (data.kind as MediaAssetKind)
+              : undefined;
+          const filter = {
+            groupId: typeof data.groupId === "string" ? data.groupId : undefined,
+            kind,
+            favorite: typeof data.favorite === "boolean" ? data.favorite : undefined,
+          };
+          try {
+            return await bridgeMediaLibraryList(filter);
+          } catch {
+            return { items: listMediaAssets(filter) };
+          }
+        }
+        if (op === "add_media" && typeof data.filePath === "string") {
+          try {
+            return await bridgeMediaLibraryAdd(data);
+          } catch {
+            return await addMediaAsset({
+              filePath: data.filePath,
+              groupId: typeof data.groupId === "string" ? data.groupId : undefined,
+              title: typeof data.title === "string" ? data.title : undefined,
+              tags: Array.isArray(data.tags) ? data.tags.map(String) : undefined,
+              favorite: typeof data.favorite === "boolean" ? data.favorite : undefined,
+            });
+          }
+        }
+        if (op === "update_media" && typeof data.id === "string") {
+          const patch = {
+            ...(typeof data.title === "string" ? { title: data.title } : {}),
+            ...(typeof data.favorite === "boolean" ? { favorite: data.favorite } : {}),
+            ...(Array.isArray(data.tags) ? { tags: data.tags.map(String) } : {}),
+          };
+          try {
+            return await bridgeMediaLibraryUpdate(data.id, patch);
+          } catch {
+            return updateMediaAsset(data.id, patch);
+          }
+        }
+        if (op === "delete_media" && typeof data.id === "string") {
+          try {
+            return await bridgeMediaLibraryDelete(data.id);
+          } catch {
+            return deleteMediaAssetsByFilter({ ids: [data.id] });
+          }
+        }
+        if (op === "transfer_media" && Array.isArray(data.assetIds) && typeof data.targetGroupId === "string") {
+          const payload = {
+            assetIds: data.assetIds.map(String),
+            targetGroupId: data.targetGroupId,
+            mode: data.mode === "copy" ? ("copy" as const) : ("move" as const),
+          };
+          try {
+            return await bridgeMediaLibraryTransfer(payload);
+          } catch {
+            return transferMediaAssets(payload);
+          }
+        }
+        const filter = {
+          groupId: typeof data.groupId === "string" ? data.groupId : undefined,
+          status: data.status === "active" || data.status === "archived" ? data.status : undefined,
+          platform: typeof data.platform === "string" ? data.platform : undefined,
+        };
+        try {
+          return await bridgeMaterialsList(filter);
+        } catch {
+          return { items: listMaterialPacks(filter) };
+        }
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "brand-voice-and-style-memory": {
+      try {
+        const op = typeof data.action === "string" ? data.action : "get";
+        if (op === "save_preset") {
+          const { action: _act, ...payload } = data;
+          try {
+            return await bridgeBrandVoiceSavePreset(payload);
+          } catch {
+            return upsertVoicePreset({
+              id: typeof data.id === "string" ? data.id : undefined,
+              name: typeof data.name === "string" ? data.name : "",
+              groupId: typeof data.groupId === "string" ? data.groupId : undefined,
+              persona: typeof data.persona === "string" ? data.persona : undefined,
+              tone: typeof data.tone === "string" ? data.tone : undefined,
+              audience: typeof data.audience === "string" ? data.audience : undefined,
+              forbiddenWords: Array.isArray(data.forbiddenWords) ? data.forbiddenWords.map(String) : undefined,
+              defaultCta: typeof data.defaultCta === "string" ? data.defaultCta : undefined,
+              defaultSignature: typeof data.defaultSignature === "string" ? data.defaultSignature : undefined,
+              defaultFirstComment: typeof data.defaultFirstComment === "string" ? data.defaultFirstComment : undefined,
+            });
+          }
+        }
+        if (op === "delete_preset" && typeof data.id === "string") {
+          try {
+            return await bridgeBrandVoiceDeletePreset(data.id);
+          } catch {
+            return deleteVoicePreset(data.id);
+          }
+        }
+        if (op === "add_rule" && typeof data.rule === "string") {
+          const category: StyleMemoryCategory =
+            data.category === "tone" ||
+            data.category === "structure" ||
+            data.category === "visual" ||
+            data.category === "cta" ||
+            data.category === "formatting"
+              ? data.category
+              : "tone";
+          const payload = {
+            groupId: typeof data.groupId === "string" ? data.groupId : undefined,
+            category,
+            rule: data.rule,
+          };
+          try {
+            return await bridgeStyleMemoryAdd(payload);
+          } catch {
+            return createStyleMemoryRule(payload);
+          }
+        }
+        if (op === "toggle_rule" && typeof data.id === "string") {
+          try {
+            return await bridgeStyleMemoryUpdate(data.id, { enabled: data.enabled !== false });
+          } catch {
+            return toggleStyleMemoryRule(data.id, typeof data.enabled === "boolean" ? data.enabled : undefined);
+          }
+        }
+        if (op === "delete_rule" && typeof data.id === "string") {
+          try {
+            return await bridgeStyleMemoryDelete(data.id);
+          } catch {
+            return deleteStyleMemoryRule(data.id);
+          }
+        }
+        if (op === "distill") {
+          try {
+            return await bridgeStyleMemoryDistill(data);
+          } catch {
+            return await distillStyleMemory(Array.isArray(data.samples) ? data.samples : [], {
+              groupId: typeof data.groupId === "string" ? data.groupId : undefined,
+            });
+          }
+        }
+        const groupId = typeof data.groupId === "string" ? data.groupId : undefined;
+        try {
+          return await bridgeBrandVoiceGet(groupId);
+        } catch {
+          const presets = listVoicePresets(groupId ? { groupId } : undefined);
+          const rules = listStyleMemoryRules({ groupId, includeGlobal: true });
+          return { presets, styleMemory: rules, rules };
+        }
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "ai-repurpose-and-subtitles": {
+      try {
+        const op = typeof data.action === "string" ? data.action : "repurpose";
+        if (op === "subtitles") {
+          if (typeof data.mediaPath !== "string" || !data.mediaPath.trim()) {
+            return { error: "mediaPath is required" };
+          }
+          try {
+            return await bridgeAiSubtitles(data);
+          } catch {
+            return await generateSrtSubtitles(data.mediaPath, {
+              language: typeof data.language === "string" ? data.language : undefined,
+              outputSrtPath: typeof data.outputSrtPath === "string" ? data.outputSrtPath : undefined,
+            });
+          }
+        }
+        if (op === "limits") {
+          const platforms = Array.isArray(data.platforms) ? data.platforms.map(String) : [];
+          const mediaMeta =
+            data.mediaMeta && typeof data.mediaMeta === "object" ? (data.mediaMeta as MediaConstraintMeta) : undefined;
+          try {
+            return await bridgeLimitsIntersect({
+              platforms,
+              ...(mediaMeta ? { mediaMeta: mediaMeta as Record<string, unknown> } : {}),
+            });
+          } catch {
+            return calcEffectiveLimitsDetailed(platforms, mediaMeta);
+          }
+        }
+        const mode: RepurposeMode =
+          data.mode === "adapt" ||
+          data.mode === "repurpose" ||
+          data.mode === "hooks" ||
+          data.mode === "translate" ||
+          data.mode === "plan_draft"
+            ? data.mode
+            : "repurpose";
+        const payload = {
+          mode,
+          title: typeof data.title === "string" ? data.title : undefined,
+          content: typeof data.content === "string" ? data.content : "",
+          tags: Array.isArray(data.tags) ? data.tags.map(String) : undefined,
+          platforms: Array.isArray(data.platforms) ? data.platforms.map(String) : undefined,
+          targetLang: data.targetLang === "en" || data.targetLang === "zh" ? data.targetLang : undefined,
+          groupId: typeof data.groupId === "string" ? data.groupId : undefined,
+          voicePresetId: typeof data.voicePresetId === "string" ? data.voicePresetId : undefined,
+          disableMemory: data.disableMemory === true,
+          rawPrompt: typeof data.rawPrompt === "string" ? data.rawPrompt : undefined,
+          coverAspectRatio: typeof data.coverAspectRatio === "string" ? data.coverAspectRatio : undefined,
+          coverTier:
+            data.coverTier === "1K" || data.coverTier === "2K" || data.coverTier === "4K"
+              ? (data.coverTier as CoverResolutionTier)
+              : undefined,
+          mediaMeta:
+            data.mediaMeta && typeof data.mediaMeta === "object" ? (data.mediaMeta as MediaConstraintMeta) : undefined,
+        };
+        try {
+          return await bridgeAiRepurpose(payload);
+        } catch {
+          return await repurposeWithAI(payload);
+        }
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "visual-calendar-and-reschedule": {
+      try {
+        const op = typeof data.action === "string" ? data.action : "calendar";
+        if (op === "reschedule") {
+          if (typeof data.jobId !== "string" || data.scheduledAt === undefined) {
+            return { error: "jobId and scheduledAt are required" };
+          }
+          return await bridgeQueueReschedule({
+            jobId: data.jobId,
+            scheduledAt: data.scheduledAt as string | number,
+            preserveTimeOfDay: data.preserveTimeOfDay === true,
+          });
+        }
+        if (op === "update_published") {
+          if (typeof data.jobId !== "string") return { error: "jobId is required" };
+          return await bridgeQueueUpdatePublished({
+            jobId: data.jobId,
+            ...(typeof data.title === "string" ? { title: data.title } : {}),
+            ...(typeof data.content === "string" ? { content: data.content } : {}),
+            ...(typeof data.description === "string" ? { description: data.description } : {}),
+            ...(Array.isArray(data.tags) ? { tags: data.tags.map(String) } : {}),
+            ...(data.privacyStatus === "public" || data.privacyStatus === "unlisted" || data.privacyStatus === "private"
+              ? { privacyStatus: data.privacyStatus }
+              : {}),
+          });
+        }
+        if (op === "recoverable_paused") {
+          return await bridgeQueueRecoverablePaused();
+        }
+        return await bridgeCalendarView({
+          startDate: typeof data.startDate === "string" ? data.startDate : undefined,
+          endDate: typeof data.endDate === "string" ? data.endDate : undefined,
+          view: data.view === "week" ? "week" : "month",
+          groupId: typeof data.groupId === "string" ? data.groupId : undefined,
+          platform: typeof data.platform === "string" ? data.platform : undefined,
+        });
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "performance-analytics-and-official-health": {
+      try {
+        const op = typeof data.action === "string" ? data.action : "snapshots";
+        if (op === "health") {
+          const params = {
+            provider: typeof data.provider === "string" ? data.provider : undefined,
+            accountId: typeof data.accountId === "string" ? data.accountId : undefined,
+            probeRemote: data.probeRemote === true,
+          };
+          try {
+            return await bridgeOfficialApiHealth(params);
+          } catch {
+            return await checkOfficialApiHealth(params);
+          }
+        }
+        if (op === "refresh") {
+          if (typeof data.platform !== "string" || !data.platform.trim()) {
+            return { error: "platform is required" };
+          }
+          return await bridgeAnalyticsRefresh({
+            platform: data.platform.trim(),
+            accountId: typeof data.accountId === "string" ? data.accountId : undefined,
+            workId: typeof data.workId === "string" ? data.workId : undefined,
+            jobId: typeof data.jobId === "string" ? data.jobId : undefined,
+            groupId: typeof data.groupId === "string" ? data.groupId : undefined,
+            force: data.force === true,
+          });
+        }
+        const params = {
+          platform: typeof data.platform === "string" ? data.platform : undefined,
+          accountId: typeof data.accountId === "string" ? data.accountId : undefined,
+          workId: typeof data.workId === "string" ? data.workId : undefined,
+          groupId: typeof data.groupId === "string" ? data.groupId : undefined,
+          days: typeof data.days === "number" ? data.days : 30,
+        };
+        try {
+          return await bridgeAnalyticsSnapshots(params);
+        } catch {
+          return {
+            accounts: getAccountMetricsSummary({
+              accountKey: params.accountId,
+              platform: params.platform,
+              groupId: params.groupId,
+              days: params.days,
+            }),
+            works: getWorkMetricsSummary({
+              workId: params.workId,
+              accountKey: params.accountId,
+              platform: params.platform,
+              groupId: params.groupId,
+              days: params.days,
+            }),
+          };
+        }
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "dynamic-platform-options": {
+      try {
+        const platform = typeof data.platform === "string" ? data.platform.trim() : "";
+        if (!platform) return { error: "platform is required" };
+        const op = typeof data.action === "string" ? data.action : "sources";
+        if (op === "values") {
+          const source = typeof data.source === "string" ? data.source.trim() : "";
+          if (!source) return { error: "source is required" };
+          const params = {
+            platform,
+            source,
+            query: typeof data.query === "string" ? data.query : undefined,
+            regionCode: typeof data.regionCode === "string" ? data.regionCode : undefined,
+            accountId: typeof data.accountId === "string" ? data.accountId : undefined,
+            live: data.live === true,
+          };
+          try {
+            return await bridgePlatformOptionValues(params);
+          } catch {
+            return await getDynamicOptionValues(platform, source, params);
+          }
+        }
+        if (op === "create") {
+          const source = typeof data.source === "string" ? data.source.trim() : "";
+          if (!source) return { error: "source is required" };
+          const payload =
+            data.payload && typeof data.payload === "object" && !Array.isArray(data.payload)
+              ? (data.payload as Record<string, unknown>)
+              : {};
+          try {
+            return await bridgePlatformOptionCreate({
+              platform,
+              source,
+              payload,
+              accountId: typeof data.accountId === "string" ? data.accountId : undefined,
+            });
+          } catch {
+            return await createDynamicOptionValue(platform, source, payload, {
+              accountId: typeof data.accountId === "string" ? data.accountId : undefined,
+            });
+          }
+        }
+        try {
+          return await bridgePlatformOptionSources(platform);
+        } catch {
+          return { platform, sources: listDynamicOptionSources(platform) };
+        }
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
     default:
       return { error: `Unknown skill: ${skill}` };
   }
@@ -485,6 +1031,40 @@ async function handleTask(task: any): Promise<any> {
 
 function detectSkill(message: string): string {
   const lower = message.toLowerCase();
+  if (
+    lower.includes("素材") ||
+    lower.includes("媒体库") ||
+    lower.includes("material") ||
+    lower.includes("media library")
+  )
+    return "material-and-media-library";
+  if (
+    lower.includes("人设") ||
+    lower.includes("风格记忆") ||
+    lower.includes("brand voice") ||
+    lower.includes("style memory")
+  )
+    return "brand-voice-and-style-memory";
+  if (
+    lower.includes("改写") ||
+    lower.includes("钩子") ||
+    lower.includes("字幕") ||
+    lower.includes("repurpose") ||
+    lower.includes("subtitle") ||
+    lower.includes("srt")
+  )
+    return "ai-repurpose-and-subtitles";
+  if (lower.includes("日历") || lower.includes("改期") || lower.includes("calendar") || lower.includes("reschedule"))
+    return "visual-calendar-and-reschedule";
+  if (
+    lower.includes("快照") ||
+    lower.includes("令牌健康") ||
+    lower.includes("token health") ||
+    lower.includes("performance")
+  )
+    return "performance-analytics-and-official-health";
+  if (lower.includes("分区") || lower.includes("画板") || lower.includes("platform option") || lower.includes("board"))
+    return "dynamic-platform-options";
   if (lower.includes("evergreen") || lower.includes("常青") || lower.includes("分组") || lower.includes("group"))
     return "account-groups-and-evergreen";
   if (lower.includes("analytics") || lower.includes("统计") || lower.includes("release") || lower.includes("missing"))

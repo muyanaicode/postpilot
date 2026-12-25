@@ -9,7 +9,13 @@ import {
   bridgeAccounts,
   bridgeAnalyticsPlatform,
   bridgeAnalyticsPost,
+  bridgeAnalyticsRefresh,
+  bridgeAnalyticsSnapshots,
   bridgeAssignAccountGroup,
+  bridgeBrandVoiceDeletePreset,
+  bridgeBrandVoiceGet,
+  bridgeBrandVoiceSavePreset,
+  bridgeCalendarView,
   bridgeCapabilities,
   bridgeDraft,
   bridgeDraftDelete,
@@ -21,6 +27,17 @@ import {
   bridgeEvergreenCheck,
   bridgeEvergreenHistory,
   bridgeEvergreenRecord,
+  bridgeMaterialArchive,
+  bridgeMaterialDelete,
+  bridgeMaterialPickOptimal,
+  bridgeMaterialRecordUse,
+  bridgeMaterialSave,
+  bridgeMaterialsList,
+  bridgeMediaLibraryAdd,
+  bridgeMediaLibraryDelete,
+  bridgeMediaLibraryList,
+  bridgeMediaLibraryTransfer,
+  bridgeMediaLibraryUpdate,
   bridgeOfficialApiDeleteConfig,
   bridgeOfficialApiGetConfig,
   bridgeOfficialApiSaveConfig,
@@ -40,28 +57,121 @@ import {
   bridgeQueuePurge,
   bridgeQueueRebalance,
   bridgeQueueReplaceAttachments,
+  bridgeQueueReschedule,
   bridgeQueueResume,
   bridgeQueueSetMode,
   bridgeQueueStatus,
   bridgeQueueUpdate,
+  bridgeQueueUpdatePublished,
   bridgeRateLimits,
   bridgeRecipes,
   bridgeRemoveConnectedAccount,
+  bridgeStyleMemoryAdd,
+  bridgeStyleMemoryDelete,
+  bridgeStyleMemoryDistill,
+  bridgeStyleMemoryUpdate,
   bridgeSyncRecipes,
   bridgeTask,
   bridgeUpdateConnectedAccount,
   bridgeWeChatMpPublish,
 } from "../bridge/client.js";
-import { lint, ruleAdapt } from "../core/adapt.js";
+import { lint } from "../core/adapt.js";
+import {
+  type CoverResolutionTier,
+  type MediaConstraintMeta,
+  type RepurposeMode,
+  calcEffectiveLimitsDetailed,
+  generateSrtSubtitles,
+  repurposeWithAI,
+} from "../core/ai-repurpose.js";
+import {
+  type StyleMemoryCategory,
+  createStyleMemoryRule,
+  deleteStyleMemoryRule,
+  deleteVoicePreset,
+  distillStyleMemory,
+  listStyleMemoryRules,
+  listVoicePresets,
+  toggleStyleMemoryRule,
+  upsertVoicePreset,
+} from "../core/brand-voice.js";
+import { getAccountMetricsSummary, getWorkMetricsSummary } from "../core/calendar-analytics.js";
+import {
+  type MaterialContentType,
+  type MediaAssetKind,
+  addMediaAsset,
+  createMaterialPack,
+  deleteMaterialPack,
+  deleteMediaAssetsByFilter,
+  listMaterialPacks,
+  listMediaAssets,
+  pickOptimalMaterial,
+  recordMaterialUse,
+  transferMediaAssets,
+  updateMaterialPack,
+  updateMediaAsset,
+} from "../core/material-library.js";
 import {
   checkEvergreenEligibility,
+  createDynamicOptionValue,
+  getDynamicOptionValues,
   getPlatformIntegrationSettings,
+  listDynamicOptionSources,
   listEvergreenHistory,
   listPlatformIntegrationSettings,
   recordEvergreenDispatch,
   triggerPlatformIntegrationTool,
 } from "../core/platform-settings.js";
 import { getProfile, listPlatforms } from "../core/profiles.js";
+import { checkOfficialApiHealth } from "../engines/official-apis.js";
+
+function formatYamlScalar(value: unknown): string {
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "boolean" || typeof value === "number") return String(value);
+  const str = String(value);
+  if (
+    str === "" ||
+    /^[\s#&*!|>'"%@`?,-]|[\s:]$|[:\n\r\t]|^(?:true|false|null|yes|no|on|off|~|\d+(?:\.\d+)?)$/i.test(str)
+  ) {
+    return JSON.stringify(str);
+  }
+  return str;
+}
+
+function toCompactYaml(value: unknown, indent = 0): string {
+  const pad = "  ".repeat(indent);
+  if (value === null || value === undefined || typeof value !== "object") {
+    return formatYamlScalar(value);
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "[]";
+    return value
+      .map((item) => {
+        if (item === null || item === undefined || typeof item !== "object") {
+          return `${pad}- ${formatYamlScalar(item)}`;
+        }
+        const nested = toCompactYaml(item, indent + 1);
+        const lines = nested.split("\n");
+        const first = lines[0]?.trimStart() ?? "";
+        const rest = lines.slice(1).join("\n");
+        return rest ? `${pad}- ${first}\n${rest}` : `${pad}- ${first}`;
+      })
+      .join("\n");
+  }
+  const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined);
+  if (entries.length === 0) return "{}";
+  return entries
+    .map(([k, v]) => {
+      const safeKey = /^[A-Za-z0-9_.-]+$/.test(k) ? k : JSON.stringify(k);
+      if (v === null || v === undefined || typeof v !== "object") {
+        return `${pad}${safeKey}: ${formatYamlScalar(v)}`;
+      }
+      if (Array.isArray(v) && v.length === 0) return `${pad}${safeKey}: []`;
+      if (!Array.isArray(v) && Object.keys(v as Record<string, unknown>).length === 0) return `${pad}${safeKey}: {}`;
+      return `${pad}${safeKey}:\n${toCompactYaml(v, indent + 1)}`;
+    })
+    .join("\n");
+}
 
 const server = new Server({ name: "postpilot", version: "1.0.0" }, { capabilities: { tools: {} } });
 
@@ -73,7 +183,9 @@ const TOOLS = [
   },
   {
     name: "postpilot_adapt_content",
-    description: "按当前画像进行规则适配；AI 连接尚未接通",
+    description:
+      "按平台画像、品牌人设与 90 天风格记忆执行多平台适配（已配置 LLM 时自动 AI 改写，未配置时无损降级为确定性规则适配，绝不报错未接通）。Side Effect: no.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -81,7 +193,11 @@ const TOOLS = [
         content: { type: "string", description: "母稿正文" },
         tags: { type: "array", items: { type: "string" }, description: "标签" },
         platforms: { type: "array", items: { type: "string" }, description: "目标平台 key 列表" },
-        useAI: { type: "boolean", default: false, description: "是否使用 AI 适配" },
+        useAI: { type: "boolean", default: true, description: "是否优先使用 AI 适配（自动规则兜底）" },
+        groupId: { type: "string", description: "可选：品牌分组 ID（自动匹配对应人设与风格记忆）" },
+        voicePresetId: { type: "string", description: "可选：显式指定品牌人设 ID" },
+        disableMemory: { type: "boolean", default: false, description: "可选：是否跳过 90 天风格记忆" },
+        format: { type: "string", enum: ["json", "yaml"], default: "json", description: "输出格式（yaml 更省 token）" },
       },
       required: ["title", "content", "platforms"],
     },
@@ -515,13 +631,18 @@ const TOOLS = [
   {
     name: "postpilot_official_api_config",
     description:
-      "读取、保存或删除海外官方 API（YouTube Data API v3 / LinkedIn Posts API v2 / X API v2）本地凭据（0600 存储，绝不回显明文；默认开启配额/限流自动回退本地浏览器）。",
+      "读取、保存或删除 8 大海外官方 API（YouTube / LinkedIn / X / TikTok / Instagram / Threads / Pinterest / Facebook）本地凭据（0600 存储，绝不回显明文；受限时自动回退本地浏览器）。Side Effect: yes.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     inputSchema: {
       type: "object" as const,
       properties: {
         action: { type: "string", enum: ["get", "save", "delete"], default: "get" },
         id: { type: "string", description: "可选：连接器 ID" },
-        provider: { type: "string", enum: ["youtube", "linkedin", "x"], description: "官方 API 平台" },
+        provider: {
+          type: "string",
+          enum: ["youtube", "linkedin", "x", "tiktok", "instagram", "threads", "pinterest", "facebook"],
+          description: "官方 API 平台",
+        },
         label: { type: "string" },
         enabled: { type: "boolean", default: true },
         fallbackToBrowser: { type: "boolean", default: true },
@@ -530,6 +651,11 @@ const TOOLS = [
         accessToken: { type: "string" },
         refreshToken: { type: "string" },
         authorUrn: { type: "string", description: "可选：LinkedIn urn:li:person:... 或 urn:li:organization:..." },
+        openId: { type: "string", description: "可选：TikTok open_id" },
+        igUserId: { type: "string", description: "可选：Instagram Business/Creator User ID" },
+        threadsUserId: { type: "string", description: "可选：Threads User ID" },
+        pageId: { type: "string", description: "可选：Facebook Page ID" },
+        defaultBoardId: { type: "string", description: "可选：Pinterest 默认 Board ID" },
         privacyStatus: { type: "string", enum: ["public", "unlisted", "private"] },
         verify: { type: "boolean", default: true },
       },
@@ -656,7 +782,8 @@ const TOOLS = [
   {
     name: "postpilot_evergreen_guard",
     description:
-      "常青内容 30 天防刷屏循环台账：检查某篇内容在指定平台是否已过冷却期（check）、登记一次已发记录（record）或查看历史（history）。",
+      "常青内容 30 天防刷屏循环台账：检查某篇内容在指定平台是否已过冷却期（check）、登记一次已发记录（record）或查看历史（history）。Side Effect: yes.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -670,24 +797,352 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: "postpilot_materials",
+    description:
+      "管理可复用发布素材草稿包（list / save / delete / archive / pick_optimal / record_use），支持最少使用优先智能挑选与达上限自动归档。Side Effect: yes.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        action: {
+          type: "string",
+          enum: ["list", "save", "delete", "archive", "pick_optimal", "record_use"],
+          default: "list",
+        },
+        id: { type: "string", description: "素材包 ID" },
+        groupId: { type: "string" },
+        title: { type: "string" },
+        content: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        contentType: { type: "string", enum: ["dynamic", "article", "video", "podcast"] },
+        mediaIds: { type: "array", items: { type: "string" } },
+        mediaPaths: { type: "array", items: { type: "string" } },
+        coverPath: { type: "string" },
+        targetPlatforms: { type: "array", items: { type: "string" } },
+        platform: { type: "string", description: "pick_optimal 或 list 过滤目标平台" },
+        firstComment: { type: "string" },
+        maxUseCount: { type: "integer", minimum: 0 },
+        status: { type: "string", enum: ["active", "archived"] },
+        excludeMaterialIds: { type: "array", items: { type: "string" } },
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+    },
+  },
+  {
+    name: "postpilot_media_library",
+    description:
+      "管理本地可复用图片/视频/音频媒体库（list / add / update / delete / transfer），支持 SHA-256 去重、APFS CoW 暂存与视频 2 秒自动抽帧封面。Side Effect: yes.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        action: { type: "string", enum: ["list", "add", "update", "delete", "transfer"], default: "list" },
+        id: { type: "string" },
+        assetIds: { type: "array", items: { type: "string" } },
+        filePath: { type: "string", description: "action=add 时本地绝对路径" },
+        groupId: { type: "string" },
+        targetGroupId: { type: "string", description: "action=transfer 目标分组 ID" },
+        mode: { type: "string", enum: ["move", "copy"], default: "move" },
+        kind: { type: "string", enum: ["image", "video", "audio"] },
+        title: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        favorite: { type: "boolean" },
+        search: { type: "string" },
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+    },
+  },
+  {
+    name: "postpilot_brand_voice",
+    description:
+      "管理按品牌分组隔离的品牌人设模板与可编辑 90 天风格记忆（get / save_preset / delete_preset / add_rule / toggle_rule / delete_rule / distill），自动剥离临时促销价与日期。Side Effect: yes.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        action: {
+          type: "string",
+          enum: ["get", "save_preset", "delete_preset", "add_rule", "toggle_rule", "delete_rule", "distill"],
+          default: "get",
+        },
+        id: { type: "string" },
+        groupId: { type: "string" },
+        name: { type: "string" },
+        persona: { type: "string" },
+        tone: { type: "string" },
+        audience: { type: "string" },
+        forbiddenWords: { type: "array", items: { type: "string" } },
+        defaultCta: { type: "string" },
+        defaultSignature: { type: "string" },
+        defaultFirstComment: { type: "string" },
+        hookTemplates: { type: "array", items: { type: "string" } },
+        category: { type: "string", enum: ["tone", "structure", "visual", "cta", "formatting"] },
+        rule: { type: "string", description: "<= 120 字风格规则" },
+        enabled: { type: "boolean" },
+        samples: { type: "array", items: { type: "object", additionalProperties: true } },
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+    },
+  },
+  {
+    name: "postpilot_repurpose",
+    description:
+      "AI 一稿多发改写、钩子生成、多语翻译与内容企划（adapt / repurpose / hooks / translate / plan_draft），自动注入品牌人设与最严交集限制，并严格解耦视觉封面提示词与正文文案提示词。Side Effect: no.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        mode: {
+          type: "string",
+          enum: ["adapt", "repurpose", "hooks", "translate", "plan_draft"],
+          default: "repurpose",
+        },
+        title: { type: "string" },
+        content: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        platforms: { type: "array", items: { type: "string" } },
+        kind: { type: "string", enum: ["dynamic", "article", "video", "podcast"] },
+        targetLang: { type: "string", enum: ["zh", "en"] },
+        groupId: { type: "string" },
+        voicePresetId: { type: "string" },
+        disableMemory: { type: "boolean", default: false },
+        rawPrompt: { type: "string" },
+        coverAspectRatio: { type: "string", default: "16:9" },
+        coverTier: { type: "string", enum: ["1K", "2K", "4K"], default: "1K" },
+        mediaMeta: { type: "object", additionalProperties: true },
+        hookCount: { type: "integer", minimum: 1, maximum: 10 },
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+      required: ["content"],
+    },
+  },
+  {
+    name: "postpilot_subtitles",
+    description:
+      "从本地音视频安全提取单声道 AAC 并生成标准 SRT 字幕（未安装 ffmpeg 或未配置多模态 LLM 时返回诚实结构化原因）。Side Effect: yes.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        mediaPath: { type: "string", description: "本地视频或音频文件路径" },
+        language: { type: "string" },
+        outputSrtPath: { type: "string", description: "可选：保存 .srt 文件的本地路径" },
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+      required: ["mediaPath"],
+    },
+  },
+  {
+    name: "postpilot_effective_limits",
+    description:
+      "计算多平台联合发布的最严交集限制（titleMax / bodyMax / tagMax / imageMax / videoMaxSec / limitedBy）及不兼容渠道修复建议。Side Effect: no.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        platforms: { type: "array", items: { type: "string" } },
+        mediaMeta: {
+          type: "object",
+          properties: {
+            count: { type: "integer", minimum: 0 },
+            isVideo: { type: "boolean" },
+            aspectRatio: { type: "number" },
+            durationSec: { type: "number" },
+          },
+        },
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+      required: ["platforms"],
+    },
+  },
+  {
+    name: "postpilot_calendar",
+    description:
+      "构建可视化发布日历（月视图 / 2 小时槽周视图），叠加洁净室天文二十四节气与 2025–2027 国内外创作者营销节点。Side Effect: no.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        startDate: { type: "string", description: "YYYY-MM-DD" },
+        endDate: { type: "string", description: "YYYY-MM-DD" },
+        view: { type: "string", enum: ["month", "week"], default: "month" },
+        groupId: { type: "string" },
+        platform: { type: "string" },
+        timezoneOffsetMinutes: { type: "integer" },
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+    },
+  },
+  {
+    name: "postpilot_reschedule_job",
+    description:
+      "拖拽式安全改期未发布队列任务（自动拦截过去时间与平台原生定时前置窗口，可选保留原时刻 HH:mm）。Side Effect: yes.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        jobId: { type: "string" },
+        scheduledAt: {
+          oneOf: [{ type: "string" }, { type: "number" }],
+          description: "新发布时间（ISO 8601 或毫秒时间戳）",
+        },
+        preserveTimeOfDay: { type: "boolean", default: false },
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+      required: ["jobId", "scheduledAt"],
+    },
+  },
+  {
+    name: "postpilot_update_published",
+    description:
+      "对已发布的 YouTube / Pinterest 作品通过官方 API 执行发后元数据更新（标题/正文/标签/隐私状态/链接/画板），不支持平台返回明确说明。Side Effect: yes.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        jobId: { type: "string" },
+        title: { type: "string" },
+        content: { type: "string" },
+        description: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        categoryId: { type: "string" },
+        privacyStatus: { type: "string", enum: ["public", "unlisted", "private"] },
+        boardId: { type: "string" },
+        link: { type: "string" },
+        altText: { type: "string" },
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+      required: ["jobId"],
+    },
+  },
+  {
+    name: "postpilot_performance_analytics",
+    description:
+      "查询账号与作品时序效果快照与增量趋势（3 小时读缓存），或触发防并发重复且带 1 小时冷却保护的官方指标刷新。Side Effect: yes.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        action: { type: "string", enum: ["snapshots", "refresh"], default: "snapshots" },
+        platform: { type: "string" },
+        accountId: { type: "string" },
+        workId: { type: "string" },
+        jobId: { type: "string" },
+        groupId: { type: "string" },
+        days: { type: "number", default: 30 },
+        force: { type: "boolean", default: false },
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+    },
+  },
+  {
+    name: "postpilot_official_api_health",
+    description:
+      "主动巡检 8 大海外官方 API 令牌健康状态（10 分钟临期预刷新 + 401 单次重试诊断），零明文密钥回显。Side Effect: no.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        provider: {
+          type: "string",
+          enum: ["youtube", "linkedin", "x", "tiktok", "instagram", "threads", "pinterest", "facebook"],
+        },
+        accountId: { type: "string" },
+        probeRemote: { type: "boolean", default: false },
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+    },
+  },
+  {
+    name: "postpilot_platform_options",
+    description:
+      "查询或动态创建平台选项源（B 站分区树 tid / YouTube 可选分类 / Pinterest 画板 / Threads 地点搜索）。Side Effect: yes.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        action: { type: "string", enum: ["sources", "values", "create"], default: "sources" },
+        platform: { type: "string" },
+        source: { type: "string", description: "选项源名称，如 partitions / categories / boards / locations" },
+        query: { type: "string" },
+        regionCode: { type: "string" },
+        accountId: { type: "string" },
+        live: { type: "boolean", default: false },
+        payload: {
+          type: "object",
+          additionalProperties: true,
+          description: "action=create 时传入参数，如 {name, privacy}",
+        },
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+      required: ["platform"],
+    },
+  },
 ];
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+const READ_ONLY_TOOLS = new Set([
+  "postpilot_list_platforms",
+  "postpilot_adapt_content",
+  "postpilot_lint",
+  "postpilot_task_status",
+  "postpilot_auto_publish_matrix",
+  "postpilot_check_accounts",
+  "postpilot_get_profile",
+  "postpilot_list_drafts",
+  "postpilot_get_draft",
+  "postpilot_list_draft_versions",
+  "postpilot_get_recipes",
+  "postpilot_queue_status",
+  "postpilot_rate_limits",
+  "postpilot_platform_settings",
+  "postpilot_analytics",
+  "postpilot_repurpose",
+  "postpilot_effective_limits",
+  "postpilot_calendar",
+  "postpilot_official_api_health",
+]);
 
-const unavailable = (operation: string) => ({
-  isError: true,
-  content: [
-    {
-      type: "text" as const,
-      text: JSON.stringify({
-        error: { code: "CAPABILITY_NOT_CONNECTED", message: `${operation}尚未接通，本次未执行。` },
-      }),
-    },
-  ],
+const DESTRUCTIVE_TOOLS = new Set([
+  "postpilot_remove_account",
+  "postpilot_delete_draft",
+  "postpilot_queue_cancel",
+  "postpilot_purge_queue_history",
+]);
+
+const IDEMPOTENT_TOOLS = new Set([
+  ...READ_ONLY_TOOLS,
+  "postpilot_update_account",
+  "postpilot_sync_recipes",
+  "postpilot_rebalance_queue",
+  "postpilot_official_api_config",
+  "postpilot_queue_set_mode",
+  "postpilot_queue_patch_settings",
+  "postpilot_reschedule_job",
+  "postpilot_update_published",
+  "postpilot_subtitles",
+]);
+
+const ANNOTATED_TOOLS = TOOLS.map((tool) => {
+  const existingAnnotations = "annotations" in tool ? tool.annotations : undefined;
+  const readOnlyHint = existingAnnotations?.readOnlyHint ?? READ_ONLY_TOOLS.has(tool.name);
+  const destructiveHint = existingAnnotations?.destructiveHint ?? DESTRUCTIVE_TOOLS.has(tool.name);
+  const idempotentHint = existingAnnotations?.idempotentHint ?? IDEMPOTENT_TOOLS.has(tool.name);
+  const sideEffectTag = readOnlyHint ? "Side Effect: no." : "Side Effect: yes.";
+  const description = /Side Effect:\s*(?:yes|no)\./i.test(tool.description)
+    ? tool.description
+    : `${tool.description} ${sideEffectTag}`;
+  return {
+    ...tool,
+    description,
+    annotations: { readOnlyHint, destructiveHint, idempotentHint },
+  };
 });
 
-const jsonResult = (value: unknown) => ({
-  content: [{ type: "text" as const, text: JSON.stringify(value) }],
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: ANNOTATED_TOOLS }));
+
+const jsonResult = (value: unknown, format?: unknown) => ({
+  content: [{ type: "text" as const, text: format === "yaml" ? toCompactYaml(value) : JSON.stringify(value) }],
 });
 
 const bridgeFailure = (error: unknown) => {
@@ -741,20 +1196,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
 
     case "postpilot_adapt_content": {
-      const { title, content, tags, platforms: platformKeys, useAI } = a;
-      if (useAI) return unavailable("AI 适配");
-      const master = { title, content, tags };
-      const variants: Record<string, any> = {};
-
-      // Rule-based adaptation
-      for (const key of platformKeys) {
-        const profile = getProfile(key);
-        if (profile) {
-          variants[key] = ruleAdapt(master, profile);
-        }
-      }
-
-      return { content: [{ type: "text", text: JSON.stringify({ variants, count: Object.keys(variants).length }) }] };
+      const platformKeys = Array.isArray(a.platforms) ? a.platforms.map(String) : [];
+      const adapted = await repurposeWithAI({
+        mode: "adapt",
+        title: typeof a.title === "string" ? a.title : "",
+        content: typeof a.content === "string" ? a.content : "",
+        tags: Array.isArray(a.tags) ? a.tags.map(String) : undefined,
+        platforms: platformKeys,
+        groupId: typeof a.groupId === "string" ? a.groupId : undefined,
+        voicePresetId: typeof a.voicePresetId === "string" ? a.voicePresetId : undefined,
+        disableMemory: a.disableMemory === true,
+        ...(a.useAI === false ? { llmConfigOverride: null } : {}),
+      });
+      return jsonResult({ ...adapted, count: Object.keys(adapted.variants).length }, a.format);
     }
 
     case "postpilot_publish": {
@@ -1345,6 +1799,496 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         return jsonResult(await bridgeEvergreenCheck({ contentKey, platform, minCooldownDays }));
       } catch {
         return jsonResult(await checkEvergreenEligibility({ contentKey, platform, minCooldownDays }));
+      }
+    }
+
+    case "postpilot_materials": {
+      const op = typeof a.action === "string" ? a.action : "list";
+      try {
+        if (op === "save") {
+          const { action: _act, format: _fmt, ...payload } = a;
+          try {
+            return jsonResult(await bridgeMaterialSave(payload), a.format);
+          } catch {
+            return jsonResult(
+              createMaterialPack({
+                groupId: typeof a.groupId === "string" ? a.groupId : undefined,
+                title: typeof a.title === "string" ? a.title : "",
+                content: typeof a.content === "string" ? a.content : "",
+                tags: Array.isArray(a.tags) ? a.tags.map(String) : undefined,
+                contentType:
+                  a.contentType === "dynamic" ||
+                  a.contentType === "article" ||
+                  a.contentType === "video" ||
+                  a.contentType === "podcast"
+                    ? (a.contentType as MaterialContentType)
+                    : undefined,
+                mediaIds: Array.isArray(a.mediaIds) ? a.mediaIds.map(String) : undefined,
+                mediaPaths: Array.isArray(a.mediaPaths) ? a.mediaPaths.map(String) : undefined,
+                coverPath: typeof a.coverPath === "string" ? a.coverPath : undefined,
+                targetPlatforms: Array.isArray(a.targetPlatforms) ? a.targetPlatforms.map(String) : undefined,
+                firstComment: typeof a.firstComment === "string" ? a.firstComment : undefined,
+                maxUseCount: typeof a.maxUseCount === "number" ? a.maxUseCount : undefined,
+              }),
+              a.format,
+            );
+          }
+        }
+        if (op === "delete") {
+          if (typeof a.id !== "string" || !a.id.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+          try {
+            return jsonResult(await bridgeMaterialDelete(a.id.trim()), a.format);
+          } catch {
+            return jsonResult(deleteMaterialPack(a.id.trim()), a.format);
+          }
+        }
+        if (op === "archive") {
+          if (typeof a.id !== "string" || !a.id.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+          const nextStatus = a.status === "active" ? "active" : "archived";
+          try {
+            return jsonResult(await bridgeMaterialArchive(a.id.trim(), nextStatus), a.format);
+          } catch {
+            return jsonResult(updateMaterialPack(a.id.trim(), { status: nextStatus }), a.format);
+          }
+        }
+        if (op === "record_use") {
+          if (typeof a.id !== "string" || !a.id.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+          try {
+            return jsonResult(await bridgeMaterialRecordUse(a.id.trim()), a.format);
+          } catch {
+            return jsonResult(recordMaterialUse(a.id.trim()), a.format);
+          }
+        }
+        if (op === "pick_optimal") {
+          const payload = {
+            groupId: typeof a.groupId === "string" ? a.groupId : undefined,
+            platform: typeof a.platform === "string" && a.platform.trim() ? a.platform.trim() : "DYNAMIC_X",
+            contentType:
+              a.contentType === "dynamic" ||
+              a.contentType === "article" ||
+              a.contentType === "video" ||
+              a.contentType === "podcast"
+                ? (a.contentType as MaterialContentType)
+                : undefined,
+            excludeMaterialIds: Array.isArray(a.excludeMaterialIds) ? a.excludeMaterialIds.map(String) : undefined,
+          };
+          try {
+            return jsonResult(await bridgeMaterialPickOptimal(payload), a.format);
+          } catch {
+            return jsonResult(pickOptimalMaterial(payload), a.format);
+          }
+        }
+        const filter = {
+          groupId: typeof a.groupId === "string" ? a.groupId : undefined,
+          status: a.status === "active" || a.status === "archived" ? a.status : undefined,
+          platform: typeof a.platform === "string" ? a.platform : undefined,
+        };
+        try {
+          return jsonResult(await bridgeMaterialsList(filter), a.format);
+        } catch {
+          const items = listMaterialPacks(filter);
+          return jsonResult({ items, packs: items }, a.format);
+        }
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_media_library": {
+      const op = typeof a.action === "string" ? a.action : "list";
+      try {
+        if (op === "add") {
+          if (typeof a.filePath !== "string" || !a.filePath.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+          const { action: _act, format: _fmt, ...payload } = a;
+          try {
+            return jsonResult(await bridgeMediaLibraryAdd(payload), a.format);
+          } catch {
+            return jsonResult(
+              await addMediaAsset({
+                filePath: a.filePath.trim(),
+                groupId: typeof a.groupId === "string" ? a.groupId : undefined,
+                title: typeof a.title === "string" ? a.title : undefined,
+                tags: Array.isArray(a.tags) ? a.tags.map(String) : undefined,
+                favorite: typeof a.favorite === "boolean" ? a.favorite : undefined,
+              }),
+              a.format,
+            );
+          }
+        }
+        if (op === "update") {
+          if (typeof a.id !== "string" || !a.id.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+          const patch = {
+            ...(typeof a.title === "string" ? { title: a.title } : {}),
+            ...(typeof a.groupId === "string" ? { groupId: a.groupId } : {}),
+            ...(Array.isArray(a.tags) ? { tags: a.tags.map(String) } : {}),
+            ...(typeof a.favorite === "boolean" ? { favorite: a.favorite } : {}),
+          };
+          try {
+            return jsonResult(await bridgeMediaLibraryUpdate(a.id.trim(), patch), a.format);
+          } catch {
+            return jsonResult(updateMediaAsset(a.id.trim(), patch), a.format);
+          }
+        }
+        if (op === "delete") {
+          if (typeof a.id !== "string" || !a.id.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+          try {
+            return jsonResult(await bridgeMediaLibraryDelete(a.id.trim()), a.format);
+          } catch {
+            return jsonResult(deleteMediaAssetsByFilter({ ids: [a.id.trim()] }), a.format);
+          }
+        }
+        if (op === "transfer") {
+          if (!Array.isArray(a.assetIds) || typeof a.targetGroupId !== "string") {
+            return bridgeFailure(new Error("INVALID_INPUT"));
+          }
+          const payload = {
+            assetIds: a.assetIds.map(String),
+            targetGroupId: a.targetGroupId.trim(),
+            mode: a.mode === "copy" ? ("copy" as const) : ("move" as const),
+          };
+          try {
+            return jsonResult(await bridgeMediaLibraryTransfer(payload), a.format);
+          } catch {
+            return jsonResult(transferMediaAssets(payload), a.format);
+          }
+        }
+        const kind =
+          a.kind === "image" || a.kind === "video" || a.kind === "audio" ? (a.kind as MediaAssetKind) : undefined;
+        const filter = {
+          groupId: typeof a.groupId === "string" ? a.groupId : undefined,
+          kind,
+          favorite: typeof a.favorite === "boolean" ? a.favorite : undefined,
+          search: typeof a.search === "string" ? a.search : undefined,
+        };
+        try {
+          return jsonResult(await bridgeMediaLibraryList(filter), a.format);
+        } catch {
+          const items = listMediaAssets(filter);
+          return jsonResult({ items, assets: items }, a.format);
+        }
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_brand_voice": {
+      const op = typeof a.action === "string" ? a.action : "get";
+      try {
+        if (op === "save_preset") {
+          const { action: _act, format: _fmt, ...payload } = a;
+          try {
+            return jsonResult(await bridgeBrandVoiceSavePreset(payload), a.format);
+          } catch {
+            return jsonResult(
+              upsertVoicePreset({
+                id: typeof a.id === "string" ? a.id : undefined,
+                name: typeof a.name === "string" ? a.name : "",
+                groupId: typeof a.groupId === "string" ? a.groupId : undefined,
+                persona: typeof a.persona === "string" ? a.persona : undefined,
+                tone: typeof a.tone === "string" ? a.tone : undefined,
+                audience: typeof a.audience === "string" ? a.audience : undefined,
+                forbiddenWords: Array.isArray(a.forbiddenWords) ? a.forbiddenWords.map(String) : undefined,
+                defaultCta: typeof a.defaultCta === "string" ? a.defaultCta : undefined,
+                defaultSignature: typeof a.defaultSignature === "string" ? a.defaultSignature : undefined,
+                defaultFirstComment: typeof a.defaultFirstComment === "string" ? a.defaultFirstComment : undefined,
+                hookTemplates: Array.isArray(a.hookTemplates) ? a.hookTemplates.map(String) : undefined,
+              }),
+              a.format,
+            );
+          }
+        }
+        if (op === "delete_preset") {
+          if (typeof a.id !== "string" || !a.id.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+          try {
+            return jsonResult(await bridgeBrandVoiceDeletePreset(a.id.trim()), a.format);
+          } catch {
+            return jsonResult(deleteVoicePreset(a.id.trim()), a.format);
+          }
+        }
+        if (op === "add_rule") {
+          const rule = typeof a.rule === "string" ? a.rule.trim() : "";
+          const category: StyleMemoryCategory =
+            a.category === "tone" ||
+            a.category === "structure" ||
+            a.category === "visual" ||
+            a.category === "cta" ||
+            a.category === "formatting"
+              ? a.category
+              : "tone";
+          if (!rule) return bridgeFailure(new Error("INVALID_INPUT"));
+          const payload = {
+            groupId: typeof a.groupId === "string" ? a.groupId : undefined,
+            category,
+            rule,
+            enabled: typeof a.enabled === "boolean" ? a.enabled : true,
+          };
+          try {
+            return jsonResult(await bridgeStyleMemoryAdd(payload), a.format);
+          } catch {
+            return jsonResult(createStyleMemoryRule(payload), a.format);
+          }
+        }
+        if (op === "toggle_rule") {
+          if (typeof a.id !== "string" || !a.id.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+          const enabled = typeof a.enabled === "boolean" ? a.enabled : undefined;
+          try {
+            return jsonResult(await bridgeStyleMemoryUpdate(a.id.trim(), { enabled: enabled ?? true }), a.format);
+          } catch {
+            return jsonResult(toggleStyleMemoryRule(a.id.trim(), enabled), a.format);
+          }
+        }
+        if (op === "delete_rule") {
+          if (typeof a.id !== "string" || !a.id.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+          try {
+            return jsonResult(await bridgeStyleMemoryDelete(a.id.trim()), a.format);
+          } catch {
+            return jsonResult(deleteStyleMemoryRule(a.id.trim()), a.format);
+          }
+        }
+        if (op === "distill") {
+          const payload = {
+            groupId: typeof a.groupId === "string" ? a.groupId : undefined,
+            samples: Array.isArray(a.samples) ? a.samples : undefined,
+          };
+          try {
+            return jsonResult(await bridgeStyleMemoryDistill(payload), a.format);
+          } catch {
+            return jsonResult(
+              await distillStyleMemory(Array.isArray(a.samples) ? a.samples : [], {
+                groupId: typeof a.groupId === "string" ? a.groupId : undefined,
+              }),
+              a.format,
+            );
+          }
+        }
+        const groupId = typeof a.groupId === "string" ? a.groupId : undefined;
+        try {
+          return jsonResult(await bridgeBrandVoiceGet(groupId), a.format);
+        } catch {
+          const presets = listVoicePresets(groupId ? { groupId } : undefined);
+          const rules = listStyleMemoryRules({ groupId, includeGlobal: true });
+          return jsonResult({ presets, styleMemory: rules, rules }, a.format);
+        }
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_repurpose": {
+      if (typeof a.content !== "string" || !a.content.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+      const mode: RepurposeMode =
+        a.mode === "adapt" ||
+        a.mode === "repurpose" ||
+        a.mode === "hooks" ||
+        a.mode === "translate" ||
+        a.mode === "plan_draft"
+          ? a.mode
+          : "repurpose";
+      const payload = {
+        mode,
+        title: typeof a.title === "string" ? a.title : undefined,
+        content: a.content,
+        tags: Array.isArray(a.tags) ? a.tags.map(String) : undefined,
+        platforms: Array.isArray(a.platforms) ? a.platforms.map(String) : undefined,
+        kind:
+          a.kind === "dynamic" || a.kind === "article" || a.kind === "video" || a.kind === "podcast"
+            ? a.kind
+            : undefined,
+        targetLang: a.targetLang === "en" || a.targetLang === "zh" ? a.targetLang : undefined,
+        groupId: typeof a.groupId === "string" ? a.groupId : undefined,
+        voicePresetId: typeof a.voicePresetId === "string" ? a.voicePresetId : undefined,
+        disableMemory: a.disableMemory === true,
+        rawPrompt: typeof a.rawPrompt === "string" ? a.rawPrompt : undefined,
+        coverAspectRatio: typeof a.coverAspectRatio === "string" ? a.coverAspectRatio : undefined,
+        coverTier:
+          a.coverTier === "1K" || a.coverTier === "2K" || a.coverTier === "4K"
+            ? (a.coverTier as CoverResolutionTier)
+            : undefined,
+        mediaMeta:
+          a.mediaMeta && typeof a.mediaMeta === "object" && !Array.isArray(a.mediaMeta)
+            ? (a.mediaMeta as MediaConstraintMeta)
+            : undefined,
+        hookCount: typeof a.hookCount === "number" ? a.hookCount : undefined,
+      };
+      return jsonResult(await repurposeWithAI(payload), a.format);
+    }
+
+    case "postpilot_subtitles": {
+      if (typeof a.mediaPath !== "string" || !a.mediaPath.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+      const payload = {
+        mediaPath: a.mediaPath.trim(),
+        language: typeof a.language === "string" ? a.language : undefined,
+        outputSrtPath: typeof a.outputSrtPath === "string" ? a.outputSrtPath : undefined,
+      };
+      return jsonResult(await generateSrtSubtitles(payload.mediaPath, payload), a.format);
+    }
+
+    case "postpilot_effective_limits": {
+      if (!Array.isArray(a.platforms) || a.platforms.length === 0) return bridgeFailure(new Error("INVALID_INPUT"));
+      const platforms = a.platforms.map(String);
+      const mediaMeta =
+        a.mediaMeta && typeof a.mediaMeta === "object" && !Array.isArray(a.mediaMeta)
+          ? (a.mediaMeta as MediaConstraintMeta)
+          : undefined;
+      return jsonResult(calcEffectiveLimitsDetailed(platforms, mediaMeta), a.format);
+    }
+
+    case "postpilot_calendar": {
+      try {
+        return jsonResult(
+          await bridgeCalendarView({
+            startDate: typeof a.startDate === "string" ? a.startDate : undefined,
+            endDate: typeof a.endDate === "string" ? a.endDate : undefined,
+            view: a.view === "week" ? "week" : "month",
+            groupId: typeof a.groupId === "string" ? a.groupId : undefined,
+            platform: typeof a.platform === "string" ? a.platform : undefined,
+            timezoneOffsetMinutes: typeof a.timezoneOffsetMinutes === "number" ? a.timezoneOffsetMinutes : undefined,
+          }),
+          a.format,
+        );
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_reschedule_job": {
+      if (typeof a.jobId !== "string" || !a.jobId.trim() || a.scheduledAt === undefined) {
+        return bridgeFailure(new Error("INVALID_INPUT"));
+      }
+      try {
+        return jsonResult(
+          await bridgeQueueReschedule({
+            jobId: a.jobId.trim(),
+            scheduledAt: a.scheduledAt as string | number,
+            preserveTimeOfDay: a.preserveTimeOfDay === true,
+          }),
+          a.format,
+        );
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_update_published": {
+      if (typeof a.jobId !== "string" || !a.jobId.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+      try {
+        return jsonResult(
+          await bridgeQueueUpdatePublished({
+            jobId: a.jobId.trim(),
+            ...(typeof a.title === "string" ? { title: a.title } : {}),
+            ...(typeof a.content === "string" ? { content: a.content } : {}),
+            ...(typeof a.description === "string" ? { description: a.description } : {}),
+            ...(Array.isArray(a.tags) ? { tags: a.tags.map(String) } : {}),
+            ...(typeof a.categoryId === "string" ? { categoryId: a.categoryId } : {}),
+            ...(a.privacyStatus === "public" || a.privacyStatus === "unlisted" || a.privacyStatus === "private"
+              ? { privacyStatus: a.privacyStatus }
+              : {}),
+            ...(typeof a.boardId === "string" ? { boardId: a.boardId } : {}),
+            ...(typeof a.link === "string" ? { link: a.link } : {}),
+            ...(typeof a.altText === "string" ? { altText: a.altText } : {}),
+          }),
+          a.format,
+        );
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_performance_analytics": {
+      const op = a.action === "refresh" ? "refresh" : "snapshots";
+      try {
+        if (op === "refresh") {
+          if (typeof a.platform !== "string" || !a.platform.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
+          return jsonResult(
+            await bridgeAnalyticsRefresh({
+              platform: a.platform.trim(),
+              accountId: typeof a.accountId === "string" ? a.accountId : undefined,
+              workId: typeof a.workId === "string" ? a.workId : undefined,
+              jobId: typeof a.jobId === "string" ? a.jobId : undefined,
+              groupId: typeof a.groupId === "string" ? a.groupId : undefined,
+              force: a.force === true,
+            }),
+            a.format,
+          );
+        }
+        const params = {
+          platform: typeof a.platform === "string" ? a.platform : undefined,
+          accountId: typeof a.accountId === "string" ? a.accountId : undefined,
+          workId: typeof a.workId === "string" ? a.workId : undefined,
+          jobId: typeof a.jobId === "string" ? a.jobId : undefined,
+          groupId: typeof a.groupId === "string" ? a.groupId : undefined,
+          days: typeof a.days === "number" ? a.days : 30,
+        };
+        try {
+          return jsonResult(await bridgeAnalyticsSnapshots(params), a.format);
+        } catch {
+          return jsonResult(
+            {
+              accounts: getAccountMetricsSummary({
+                accountKey: params.accountId,
+                platform: params.platform,
+                groupId: params.groupId,
+                days: params.days,
+              }),
+              works: getWorkMetricsSummary({
+                workId: params.workId,
+                jobId: params.jobId,
+                accountKey: params.accountId,
+                platform: params.platform,
+                groupId: params.groupId,
+                days: params.days,
+              }),
+            },
+            a.format,
+          );
+        }
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_official_api_health": {
+      const params = {
+        provider: typeof a.provider === "string" ? a.provider : undefined,
+        accountId: typeof a.accountId === "string" ? a.accountId : undefined,
+        probeRemote: a.probeRemote === true,
+      };
+      return jsonResult(await checkOfficialApiHealth(params), a.format);
+    }
+
+    case "postpilot_platform_options": {
+      const platform = typeof a.platform === "string" ? a.platform.trim() : "";
+      if (!platform) return bridgeFailure(new Error("INVALID_INPUT"));
+      const op = a.action === "values" || a.action === "create" ? a.action : "sources";
+      try {
+        if (op === "sources") {
+          return jsonResult({ platform, sources: listDynamicOptionSources(platform) }, a.format);
+        }
+        const source = typeof a.source === "string" ? a.source.trim() : "";
+        if (!source) return bridgeFailure(new Error("INVALID_INPUT"));
+        if (op === "create") {
+          const payload =
+            a.payload && typeof a.payload === "object" && !Array.isArray(a.payload)
+              ? (a.payload as Record<string, unknown>)
+              : {};
+          return jsonResult(
+            await createDynamicOptionValue(platform, source, payload, {
+              accountId: typeof a.accountId === "string" ? a.accountId : undefined,
+            }),
+            a.format,
+          );
+        }
+        const params = {
+          platform,
+          source,
+          query: typeof a.query === "string" ? a.query : undefined,
+          regionCode: typeof a.regionCode === "string" ? a.regionCode : undefined,
+          accountId: typeof a.accountId === "string" ? a.accountId : undefined,
+          live: a.live === true,
+        };
+        return jsonResult(await getDynamicOptionValues(platform, source, params), a.format);
+      } catch (error) {
+        return bridgeFailure(error);
       }
     }
 

@@ -657,8 +657,12 @@ export default function WorkspaceSettings({
                   <label className="pp-field">
                     {t("ppCloudToken")}
                     <input
-                      type="password"
+                      type="text"
+                      className="pp-secret-input"
                       autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
                       value={config.token}
                       onChange={(event) => patch({ token: event.target.value })}
                     />
@@ -677,8 +681,12 @@ export default function WorkspaceSettings({
                   <label className="pp-field">
                     {t("ppByokKey")}
                     <input
-                      type="password"
+                      type="text"
+                      className="pp-secret-input"
                       autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
                       value={config.byokKey ?? ""}
                       onChange={(event) => patch({ byokKey: event.target.value })}
                     />
@@ -724,8 +732,12 @@ export default function WorkspaceSettings({
                 {t("wsImageLicenseToken")}
                 <input
                   data-field="image-token"
-                  type="password"
+                  type="text"
+                  className="pp-secret-input"
                   autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
                   value={imageConfig.token}
                   onChange={(event) => patchImage({ token: event.target.value })}
                 />
@@ -825,8 +837,12 @@ export default function WorkspaceSettings({
                 {t("wsByokKey")}
                 <input
                   data-field="byok-key"
-                  type="password"
+                  type="text"
+                  className="pp-secret-input"
                   autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
                   value={byok.apiKey}
                   onChange={(event) => patchByok({ apiKey: event.target.value })}
                 />
@@ -858,8 +874,12 @@ export default function WorkspaceSettings({
                 {t("wsCliToken")}
                 <input
                   data-field="cli-token"
-                  type="password"
+                  type="text"
+                  className="pp-secret-input"
                   autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
                   value={cli.token}
                   onChange={(event) => patchCli({ token: event.target.value })}
                 />

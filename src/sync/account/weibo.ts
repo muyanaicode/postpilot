@@ -1,8 +1,9 @@
 import type { AccountInfo } from "~sync/common";
 import {
+  AccountProbeIndeterminateError,
   type TabExtractedAccount,
   probeOpenTabAccountFallback,
-  probeSilentTabAccountFallback,
+  probeSilentTabAccountDetailed,
 } from "./tab-probe-helper";
 
 interface WeiboProfileApiResponse {
@@ -192,11 +193,13 @@ export async function getWeiboAccountInfo(): Promise<AccountInfo | null> {
   );
   if (openTab) return { ...openTab, provider: "weibo" };
 
-  const silentTab = await probeSilentTabAccountFallback("https://weibo.com/", extractWeiboFromTab, {
+  const silentOutcome = await probeSilentTabAccountDetailed("https://weibo.com/", extractWeiboFromTab, {
     initialDelayMs: 700,
     maxAttempts: 6,
     intervalMs: 550,
     timeoutMs: 10_000,
   });
-  return silentTab ? { ...silentTab, provider: "weibo" } : null;
+  if (silentOutcome.status === "authenticated") return { ...silentOutcome.account, provider: "weibo" };
+  if (silentOutcome.status === "logged_out") return null;
+  throw new AccountProbeIndeterminateError("weibo", silentOutcome.reason);
 }

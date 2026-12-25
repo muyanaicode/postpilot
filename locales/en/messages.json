@@ -1253,5 +1253,20 @@
   },
   "ppLangAuto": {
     "message": "Auto"
+  },
+  "wsCalendarTab": {
+    "message": "Calendar"
+  },
+  "wsMaterialsTab": {
+    "message": "Materials & Brand Voice"
+  },
+  "wsSaveAsMaterialPack": {
+    "message": "Save as Pack"
+  },
+  "wsEffectiveLimitsHeading": {
+    "message": "Shared Limits Across Selected Channels"
+  },
+  "wsAutoResumeRecoverable": {
+    "message": "Signed back in — ready to resume paused posts"
   }
 }

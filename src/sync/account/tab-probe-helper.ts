@@ -20,6 +20,51 @@ export interface SilentTabProbeOptions {
   probeWhileLoading?: boolean;
 }
 
+export type SilentTabProbeOutcome =
+  | { status: "authenticated"; account: AccountInfo }
+  | { status: "logged_out" }
+  | { status: "indeterminate"; reason: string };
+
+export class AccountProbeIndeterminateError extends Error {
+  readonly provider: string;
+  readonly reason: string;
+  readonly indeterminate = true;
+
+  constructor(provider: string, reason: string) {
+    super(`Account probe indeterminate for ${provider}: ${reason}`);
+    this.name = "AccountProbeIndeterminateError";
+    this.provider = provider;
+    this.reason = reason;
+  }
+}
+
+export function isAccountProbeIndeterminateError(err: unknown): err is AccountProbeIndeterminateError {
+  return (
+    err instanceof AccountProbeIndeterminateError ||
+    (Boolean(err) && typeof err === "object" && (err as { indeterminate?: unknown }).indeterminate === true)
+  );
+}
+
+const MAX_CONCURRENT_SILENT_TABS = 2;
+let activeSilentTabSlots = 0;
+const silentTabWaiters: Array<() => void> = [];
+
+async function withSilentTabSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeSilentTabSlots >= MAX_CONCURRENT_SILENT_TABS) {
+    await new Promise<void>((resolve) => {
+      silentTabWaiters.push(resolve);
+    });
+  }
+  activeSilentTabSlots += 1;
+  try {
+    return await fn();
+  } finally {
+    activeSilentTabSlots = Math.max(0, activeSilentTabSlots - 1);
+    const next = silentTabWaiters.shift();
+    if (next) next();
+  }
+}
+
 const IS_HEADLESS_BROWSER =
   typeof globalThis.navigator !== "undefined" && /HeadlessChrome/i.test(globalThis.navigator.userAgent || "");
 
@@ -110,25 +155,149 @@ async function releaseSilentProbeWindow(usesTempWindow: boolean): Promise<void> 
   }
 }
 
-export async function probeOpenTabAccountFallback(
+export async function probeOpenTabAccountDetailed(
   urlPatterns: string[],
   extractFn: () => TabExtractedAccount | Promise<TabExtractedAccount>,
-): Promise<AccountInfo | null> {
+): Promise<SilentTabProbeOutcome> {
   if (typeof chrome === "undefined" || !chrome.tabs?.query || !chrome.scripting?.executeScript) {
-    return null;
+    return { status: "indeterminate", reason: "no_api" };
   }
   try {
     const tabs = await chrome.tabs.query({ url: urlPatterns });
     const candidate = tabs.find((tab) => typeof tab.id === "number" && tab.status === "complete") ?? tabs[0];
-    if (!candidate?.id) return null;
+    if (!candidate?.id) return { status: "indeterminate", reason: "no_open_tab" };
     const results = await chrome.scripting.executeScript({
       target: { tabId: candidate.id },
       func: extractFn,
     });
-    return normalizeExtractedAccount(results?.[0]?.result, candidate.url, { fromOpenTab: true });
+    const raw = results?.[0]?.result as TabExtractedAccount | undefined;
+    if (raw && typeof raw === "object" && raw.loggedOut === true) {
+      return { status: "logged_out" };
+    }
+    const account = normalizeExtractedAccount(raw, candidate.url, { fromOpenTab: true });
+    if (account) return { status: "authenticated", account };
+    return { status: "indeterminate", reason: "open_tab_unresolved" };
   } catch {
-    return null;
+    return { status: "indeterminate", reason: "open_tab_error" };
   }
+}
+
+export async function probeOpenTabAccountFallback(
+  urlPatterns: string[],
+  extractFn: () => TabExtractedAccount | Promise<TabExtractedAccount>,
+): Promise<AccountInfo | null> {
+  const outcome = await probeOpenTabAccountDetailed(urlPatterns, extractFn);
+  return outcome.status === "authenticated" ? outcome.account : null;
+}
+
+export async function probeSilentTabAccountDetailed(
+  targetUrl: string,
+  extractFn: () => TabExtractedAccount | Promise<TabExtractedAccount>,
+  options?: SilentTabProbeOptions,
+): Promise<SilentTabProbeOutcome> {
+  if (IS_HEADLESS_BROWSER) {
+    return { status: "indeterminate", reason: "headless" };
+  }
+  if (
+    typeof chrome === "undefined" ||
+    !chrome.tabs?.create ||
+    !chrome.windows?.getAll ||
+    !chrome.scripting?.executeScript
+  ) {
+    return { status: "indeterminate", reason: "no_api" };
+  }
+
+  return withSilentTabSlot(async () => {
+    const timeoutMs = Math.max(2_500, Math.min(options?.timeoutMs ?? 9_500, 14_000));
+    const initialDelayMs = Math.max(0, options?.initialDelayMs ?? 450);
+    const maxAttempts = Math.max(1, options?.maxAttempts ?? 6);
+    const intervalMs = Math.max(150, options?.intervalMs ?? 450);
+    const deadline = Date.now() + timeoutMs;
+
+    let tabId: number | undefined;
+    let usesTempWindow = false;
+    try {
+      const win = await acquireSilentProbeWindow();
+      usesTempWindow = win.usesTempWindow;
+      const createOpts: chrome.tabs.CreateProperties = {
+        url: targetUrl,
+        active: false,
+        ...(win.windowId !== undefined ? { windowId: win.windowId } : {}),
+      };
+      const createdTab = await chrome.tabs.create(createOpts);
+      if (typeof createdTab.id !== "number") {
+        return { status: "indeterminate", reason: "tab_create_failed" };
+      }
+      tabId = createdTab.id;
+
+      // Poll tab load status from the Service Worker (immune to background-tab timer throttling).
+      // For heavy infinite-scroll SPAs (probeWhileLoading=true), cap the complete-wait to 2.5s once
+      // the tab reaches the target origin so probing begins before media streams finish loading.
+      let targetOrigin = "";
+      try {
+        targetOrigin = new URL(targetUrl).origin;
+      } catch {
+        targetOrigin = "";
+      }
+      const probeWhileLoading = Boolean(options?.probeWhileLoading);
+      const loadDeadline = Math.min(deadline, Date.now() + Math.min(timeoutMs, 6_500));
+      let targetOriginDeadline: number | null = null;
+      while (Date.now() < loadDeadline) {
+        const info = await chrome.tabs.get(tabId).catch(() => null);
+        if (!info) return { status: "indeterminate", reason: "tab_closed" };
+        if (info.status === "complete") break;
+        if (probeWhileLoading) {
+          let currentOrigin = "";
+          try {
+            currentOrigin = info.url ? new URL(info.url).origin : "";
+          } catch {
+            currentOrigin = "";
+          }
+          const onTargetOrigin =
+            currentOrigin !== "" && currentOrigin !== "null" && (!targetOrigin || currentOrigin === targetOrigin);
+          if (onTargetOrigin) {
+            if (targetOriginDeadline === null) {
+              targetOriginDeadline = Date.now() + 2_500;
+            }
+            if (Date.now() >= targetOriginDeadline) break;
+          }
+        }
+        await sleep(250);
+      }
+
+      if (initialDelayMs > 0 && Date.now() < deadline) {
+        await sleep(Math.min(initialDelayMs, Math.max(0, deadline - Date.now())));
+      }
+
+      for (let attempt = 0; attempt < maxAttempts && Date.now() < deadline; attempt += 1) {
+        const info = await chrome.tabs.get(tabId).catch(() => null);
+        if (!info) return { status: "indeterminate", reason: "tab_closed" };
+        const results = await chrome.scripting
+          .executeScript({
+            target: { tabId },
+            func: extractFn,
+          })
+          .catch(() => null);
+        const raw = results?.[0]?.result as TabExtractedAccount | undefined;
+        if (raw && typeof raw === "object") {
+          if (raw.loggedOut === true) return { status: "logged_out" };
+          const normalized = normalizeExtractedAccount(raw, info.url, { fromSilentTab: true });
+          if (normalized) return { status: "authenticated", account: normalized };
+        }
+        if (attempt + 1 < maxAttempts && Date.now() < deadline) {
+          await sleep(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
+        }
+      }
+      return { status: "indeterminate", reason: "deadline_exhausted" };
+    } catch {
+      return { status: "indeterminate", reason: "probe_exception" };
+    } finally {
+      if (typeof tabId === "number") {
+        await chrome.tabs.remove(tabId).catch(() => undefined);
+      }
+      await releaseSilentProbeWindow(usesTempWindow);
+    }
+  });
 }
 
 export async function probeSilentTabAccountFallback(
@@ -136,101 +305,6 @@ export async function probeSilentTabAccountFallback(
   extractFn: () => TabExtractedAccount | Promise<TabExtractedAccount>,
   options?: SilentTabProbeOptions,
 ): Promise<AccountInfo | null> {
-  if (
-    IS_HEADLESS_BROWSER ||
-    typeof chrome === "undefined" ||
-    !chrome.tabs?.create ||
-    !chrome.windows?.getAll ||
-    !chrome.scripting?.executeScript
-  ) {
-    return null;
-  }
-
-  const timeoutMs = Math.max(2_500, Math.min(options?.timeoutMs ?? 9_500, 11_000));
-  const initialDelayMs = Math.max(0, options?.initialDelayMs ?? 450);
-  const maxAttempts = Math.max(1, options?.maxAttempts ?? 6);
-  const intervalMs = Math.max(150, options?.intervalMs ?? 450);
-  const deadline = Date.now() + timeoutMs;
-
-  let tabId: number | undefined;
-  let usesTempWindow = false;
-  try {
-    const win = await acquireSilentProbeWindow();
-    usesTempWindow = win.usesTempWindow;
-    const createOpts: chrome.tabs.CreateProperties = {
-      url: targetUrl,
-      active: false,
-      ...(win.windowId !== undefined ? { windowId: win.windowId } : {}),
-    };
-    const createdTab = await chrome.tabs.create(createOpts);
-    if (typeof createdTab.id !== "number") return null;
-    tabId = createdTab.id;
-
-    // Poll tab load status from the Service Worker (immune to background-tab timer throttling).
-    // For heavy infinite-scroll SPAs (probeWhileLoading=true), cap the complete-wait to 2.5s once
-    // the tab reaches the target origin so probing begins before media streams finish loading.
-    let targetOrigin = "";
-    try {
-      targetOrigin = new URL(targetUrl).origin;
-    } catch {
-      targetOrigin = "";
-    }
-    const probeWhileLoading = Boolean(options?.probeWhileLoading);
-    const loadDeadline = Math.min(deadline, Date.now() + Math.min(timeoutMs, 6_500));
-    let targetOriginDeadline: number | null = null;
-    while (Date.now() < loadDeadline) {
-      const info = await chrome.tabs.get(tabId).catch(() => null);
-      if (!info) return null;
-      if (info.status === "complete") break;
-      if (probeWhileLoading) {
-        let currentOrigin = "";
-        try {
-          currentOrigin = info.url ? new URL(info.url).origin : "";
-        } catch {
-          currentOrigin = "";
-        }
-        const onTargetOrigin =
-          currentOrigin !== "" && currentOrigin !== "null" && (!targetOrigin || currentOrigin === targetOrigin);
-        if (onTargetOrigin) {
-          if (targetOriginDeadline === null) {
-            targetOriginDeadline = Date.now() + 2_500;
-          }
-          if (Date.now() >= targetOriginDeadline) break;
-        }
-      }
-      await sleep(250);
-    }
-
-    if (initialDelayMs > 0 && Date.now() < deadline) {
-      await sleep(Math.min(initialDelayMs, Math.max(0, deadline - Date.now())));
-    }
-
-    for (let attempt = 0; attempt < maxAttempts && Date.now() < deadline; attempt += 1) {
-      const info = await chrome.tabs.get(tabId).catch(() => null);
-      if (!info) return null;
-      const results = await chrome.scripting
-        .executeScript({
-          target: { tabId },
-          func: extractFn,
-        })
-        .catch(() => null);
-      const raw = results?.[0]?.result as TabExtractedAccount | undefined;
-      if (raw && typeof raw === "object") {
-        if (raw.loggedOut === true) return null;
-        const normalized = normalizeExtractedAccount(raw, info.url, { fromSilentTab: true });
-        if (normalized) return normalized;
-      }
-      if (attempt + 1 < maxAttempts && Date.now() < deadline) {
-        await sleep(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
-      }
-    }
-    return null;
-  } catch {
-    return null;
-  } finally {
-    if (typeof tabId === "number") {
-      await chrome.tabs.remove(tabId).catch(() => undefined);
-    }
-    await releaseSilentProbeWindow(usesTempWindow);
-  }
+  const outcome = await probeSilentTabAccountDetailed(targetUrl, extractFn, options);
+  return outcome.status === "authenticated" ? outcome.account : null;
 }

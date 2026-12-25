@@ -1,9 +1,19 @@
-import { ImagePlus } from "lucide-react";
+import { ImagePlus, SlidersHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { readMedia } from "~drafts/storage";
 import type { Draft } from "~drafts/types";
-import { type CoverStyle, coverFileFromVideo, shortenCoverTitle } from "~postpilot/cover-design";
-import { t } from "~postpilot/i18n";
+import {
+  type CoverAspectRatio,
+  type CoverStyle,
+  type CoverWatermarkPosition,
+  composeCoverImage,
+  coverFileFromVideo,
+  extractVideoFrameAtTime,
+  formatScrubTimestamp,
+  shortenCoverTitle,
+  solveCoverPixelSize,
+} from "~postpilot/cover-design";
+import { getLocale, t } from "~postpilot/i18n";
 import { localDateTime, supportsNativeScheduling } from "~postpilot/scheduling";
 import { frameFileFromVideo } from "~postpilot/video-cover";
 
@@ -32,6 +42,7 @@ export default function WorkspaceDetails({
   const unsupported = scheduled && (!schedulable || draft.platforms.some((id) => !supportsNativeScheduling(id)));
   const videoFile =
     draft.contentType === "video" ? draft.media?.find((file) => file.type?.startsWith("video/")) : undefined;
+  const isEn = !getLocale().toLowerCase().startsWith("zh");
   const [frameOpen, setFrameOpen] = useState(false);
   const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const [coverTitle, setCoverTitle] = useState("");
@@ -39,6 +50,15 @@ export default function WorkspaceDetails({
   const coverTitleTouched = useRef(false);
   const [frameBusy, setFrameBusy] = useState(false);
   const [frameError, setFrameError] = useState(false);
+  const [videoDuration, setVideoDuration] = useState(0);
+  const [scrubSec, setScrubSec] = useState(0);
+  const [composeAspect, setComposeAspect] = useState<CoverAspectRatio>("16:9");
+  const [wmText, setWmText] = useState("");
+  const [wmPosition, setWmPosition] = useState<CoverWatermarkPosition>("br");
+  const [wmOpacity, setWmOpacity] = useState(0.9);
+  const [wmLogoDataUrl, setWmLogoDataUrl] = useState("");
+  const [wmQrDataUrl, setWmQrDataUrl] = useState("");
+  const [coverSubtitle, setCoverSubtitle] = useState("");
   const frameDialog = useRef<HTMLDialogElement>(null);
   const frameVideo = useRef<HTMLVideoElement>(null);
   const bindFrameDialog = (node: HTMLDialogElement | null) => {
@@ -115,6 +135,57 @@ export default function WorkspaceDetails({
       setFrameBusy(false);
     }
   };
+  const readFileAsDataUrl = (file: File) =>
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.onerror = () => reject(new Error("File read failed"));
+      reader.readAsDataURL(file);
+    });
+  const composeCustomCover = async (role: CoverRole) => {
+    if (!frameUrl) {
+      setFrameError(true);
+      return;
+    }
+    setFrameBusy(true);
+    setFrameError(false);
+    try {
+      const targetSec = frameVideo.current ? frameVideo.current.currentTime : scrubSec;
+      const frame = await extractVideoFrameAtTime(frameUrl, targetSec);
+      const hasWatermark = Boolean(wmText.trim() || wmLogoDataUrl || wmQrDataUrl);
+      const result = await composeCoverImage(frame.dataUrl, {
+        aspectRatio: composeAspect,
+        tier: "1K",
+        titleOverlay:
+          coverTitle.trim() || coverSubtitle.trim()
+            ? {
+                title: coverTitle.trim() || draft.title,
+                subtitle: coverSubtitle.trim() || undefined,
+                style: coverStyle,
+              }
+            : undefined,
+        watermark: hasWatermark
+          ? {
+              text: wmText.trim() || undefined,
+              logoDataUrl: wmLogoDataUrl || undefined,
+              qrDataUrl: wmQrDataUrl || undefined,
+              position: wmPosition,
+              opacity: wmOpacity,
+            }
+          : undefined,
+      });
+      const blob = await (await fetch(result.dataUrl)).blob();
+      const ratioTag = composeAspect.replace(":", "x");
+      const file = new File([blob], `cover-composed-${ratioTag}-${role}.jpg`, { type: result.mimeType });
+      onCover(file, role);
+      setFrameOpen(false);
+    } catch {
+      setFrameError(true);
+    } finally {
+      setFrameBusy(false);
+    }
+  };
+  const solvedComposeSize = solveCoverPixelSize(composeAspect, "1K");
   return (
     <div className="pp-draft-options">
       <details className="pp-panel pp-settings-panel">
@@ -313,7 +384,38 @@ export default function WorkspaceDetails({
                 playsInline
                 preload="auto"
                 data-cover-video
+                onLoadedMetadata={(event) => {
+                  const dur = event.currentTarget.duration;
+                  if (Number.isFinite(dur) && dur > 0) setVideoDuration(dur);
+                }}
+                onTimeUpdate={(event) => {
+                  setScrubSec(event.currentTarget.currentTime);
+                }}
               />
+            )}
+            {videoDuration > 0 && (
+              <div className="pp-cover-scrubber">
+                <label className="pp-field">
+                  <span>
+                    {isEn
+                      ? `Frame Scrubber · ${formatScrubTimestamp(scrubSec)} / ${formatScrubTimestamp(videoDuration)}`
+                      : `精细选帧 · ${formatScrubTimestamp(scrubSec)} / ${formatScrubTimestamp(videoDuration)}`}
+                  </span>
+                  <input
+                    type="range"
+                    data-field="cover-frame-scrubber"
+                    min={0}
+                    max={videoDuration}
+                    step={0.1}
+                    value={Math.min(scrubSec, videoDuration)}
+                    onChange={(event) => {
+                      const nextSec = Number(event.target.value);
+                      setScrubSec(nextSec);
+                      if (frameVideo.current) frameVideo.current.currentTime = nextSec;
+                    }}
+                  />
+                </label>
+              </div>
             )}
             <p className="pp-muted">{t("wsCoverFrameHint")}</p>
             <div className="pp-cover-compose">
@@ -365,6 +467,133 @@ export default function WorkspaceDetails({
                   {t("wsCoverRawVertical")}
                 </button>
               </div>
+              <details className="pp-cover-studio-drawer" data-cover-studio-advanced>
+                <summary>
+                  <SlidersHorizontal size={13} aria-hidden="true" />
+                  <span>
+                    {isEn
+                      ? "Custom Aspect Ratio & Brand Watermark (Local)"
+                      : "自定义比例与品牌水印 / 二维码叠加（本机合成）"}
+                  </span>
+                </summary>
+                <div className="pp-cover-watermark-grid">
+                  <label className="pp-field">
+                    <span>
+                      {isEn
+                        ? `Aspect Ratio (${solvedComposeSize.width}×${solvedComposeSize.height})`
+                        : `输出比例（${solvedComposeSize.width}×${solvedComposeSize.height}）`}
+                    </span>
+                    <select
+                      data-field="cover-aspect-ratio"
+                      value={composeAspect}
+                      onChange={(event) => setComposeAspect(event.target.value as CoverAspectRatio)}>
+                      <option value="16:9">16:9 ({isEn ? "Landscape" : "横版"})</option>
+                      <option value="9:16">9:16 ({isEn ? "Shorts / Reels" : "竖版全屏"})</option>
+                      <option value="3:4">3:4 ({isEn ? "Feed Portrait" : "小红书 / 抖音竖图"})</option>
+                      <option value="1:1">1:1 ({isEn ? "Square" : "方图"})</option>
+                    </select>
+                  </label>
+                  <label className="pp-field">
+                    <span>{isEn ? "Subtitle (Optional)" : "副标题（选填）"}</span>
+                    <input
+                      type="text"
+                      data-field="cover-subtitle"
+                      maxLength={40}
+                      value={coverSubtitle}
+                      onChange={(event) => setCoverSubtitle(event.target.value)}
+                      placeholder={isEn ? "Short takeaway line" : "一句补充亮点"}
+                    />
+                  </label>
+                  <label className="pp-field">
+                    <span>{isEn ? "Watermark Text (Optional)" : "品牌文字角标（选填）"}</span>
+                    <input
+                      type="text"
+                      data-field="cover-watermark-text"
+                      maxLength={32}
+                      value={wmText}
+                      onChange={(event) => setWmText(event.target.value)}
+                      placeholder={isEn ? "@YourBrand" : "例如：@品牌名"}
+                    />
+                  </label>
+                  <label className="pp-field">
+                    <span>{isEn ? "Corner Position" : "水印角落"}</span>
+                    <select
+                      data-field="cover-watermark-position"
+                      value={wmPosition}
+                      onChange={(event) => setWmPosition(event.target.value as CoverWatermarkPosition)}>
+                      <option value="br">{isEn ? "Bottom Right" : "右下角"}</option>
+                      <option value="bl">{isEn ? "Bottom Left" : "左下角"}</option>
+                      <option value="tr">{isEn ? "Top Right" : "右上角"}</option>
+                      <option value="tl">{isEn ? "Top Left" : "左上角"}</option>
+                    </select>
+                  </label>
+                  <label className="pp-field">
+                    <span>{isEn ? "Brand Logo Image (Optional)" : "上传品牌 Logo（选填）"}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        if (!file) {
+                          setWmLogoDataUrl("");
+                          return;
+                        }
+                        void readFileAsDataUrl(file)
+                          .then(setWmLogoDataUrl)
+                          .catch(() => setWmLogoDataUrl(""));
+                      }}
+                    />
+                  </label>
+                  <label className="pp-field">
+                    <span>{isEn ? "QR Code Image (Optional)" : "上传二维码图片（选填）"}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        if (!file) {
+                          setWmQrDataUrl("");
+                          return;
+                        }
+                        void readFileAsDataUrl(file)
+                          .then(setWmQrDataUrl)
+                          .catch(() => setWmQrDataUrl(""));
+                      }}
+                    />
+                  </label>
+                  <label className="pp-field">
+                    <span>
+                      {isEn
+                        ? `Watermark Opacity (${Math.round(wmOpacity * 100)}%)`
+                        : `水印透明度（${Math.round(wmOpacity * 100)}%）`}
+                    </span>
+                    <input
+                      type="range"
+                      min={0.3}
+                      max={1}
+                      step={0.05}
+                      value={wmOpacity}
+                      onChange={(event) => setWmOpacity(Number(event.target.value))}
+                    />
+                  </label>
+                </div>
+                <div className="pp-cover-raw" style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    data-action="compose-custom-vertical"
+                    disabled={frameBusy}
+                    onClick={() => void composeCustomCover("cover")}>
+                    {isEn ? "Apply as Portrait Cover" : "合成并设为竖版封面"}
+                  </button>
+                  <button
+                    type="button"
+                    data-action="compose-custom-horizontal"
+                    disabled={frameBusy}
+                    onClick={() => void composeCustomCover("horizontalCover")}>
+                    {isEn ? "Apply as Landscape Cover" : "合成并设为横版封面"}
+                  </button>
+                </div>
+              </details>
             </div>
             {frameError && <p className="pp-check-error">{t("wsCoverFrameFailed")}</p>}
           </div>

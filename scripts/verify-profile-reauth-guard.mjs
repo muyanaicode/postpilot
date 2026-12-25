@@ -191,14 +191,48 @@ try {
   const mintedDirs = readdirSync(profilesDir);
   assert.deepEqual(mintedDirs.sort(), [rIsolatedNew.profileId, "slot-bound-unseen"].sort());
 
+  // (c2) Defense-in-depth: indeterminate probes NEVER demote connected accounts; confirmed unconfirmedKeys DO
+  await registry.syncProfileProbedAccounts({
+    profileId: "profile-default",
+    profileLabel: "默认浏览器",
+    probedAccounts: {
+      youtube: { provider: "youtube", accountId: "yt1", username: "Test YT" },
+      x: { provider: "x", accountId: "testuser", username: "Test X" },
+    },
+    unconfirmedKeys: [],
+    indeterminateKeys: [],
+  });
+  await registry.syncProfileProbedAccounts({
+    profileId: "profile-default",
+    profileLabel: "默认浏览器",
+    probedAccounts: {},
+    unconfirmedKeys: ["youtube", "x"],
+    indeterminateKeys: ["youtube"],
+  });
+  const snapAfterTriState = await registry.buildSnapshot({
+    activeSessions: [
+      {
+        profileId: "profile-default",
+        profileLabel: "默认浏览器",
+        extensionId: "test-ext",
+        version: "1.1.0",
+        lastContact: Date.now(),
+      },
+    ],
+  });
+  const ytAfter = snapAfterTriState.records.find((r) => r.accountKey === "youtube");
+  const xAfter = snapAfterTriState.records.find((r) => r.accountKey === "x");
+  assert.equal(ytAfter?.state, "connected", "indeterminate youtube must stay connected even if listed in unconfirmedKeys");
+  assert.equal(xAfter?.state, "needs_reauth", "confirmed logged-out x must flip to needs_reauth");
+
   // (d) Probe & UI wiring assertions
   const xSrc = readFileSync(join(repoRoot, "src/sync/account/x.ts"), "utf8");
-  const openTabCallIdx = xSrc.indexOf("await probeOpenTabAccountFallback(");
+  const openTabCallIdx = xSrc.indexOf("await probeOpenTabAccountDetailed(");
   const swFetchCallIdx = xSrc.indexOf('await fetch("https://x.com/home"');
-  const silentTabCallIdx = xSrc.indexOf("await probeSilentTabAccountFallback(");
+  const silentTabCallIdx = xSrc.indexOf("await probeSilentTabAccountDetailed(");
   assert.ok(openTabCallIdx > 0 && swFetchCallIdx > openTabCallIdx, "x.ts must probe open tab before SW fetch");
   assert.ok(silentTabCallIdx > swFetchCallIdx, "x.ts must fall back to silent tab after SW fetch");
-  assert.match(xSrc, /probeSilentTabAccountFallback\("https:\/\/x\.com\/home"/);
+  assert.match(xSrc, /probeSilentTabAccountDetailed\("https:\/\/x\.com\/home"/);
   assert.match(xSrc, /probeWhileLoading:\s*true/);
   assert.match(xSrc, /timeoutMs:\s*10_500/);
   assert.match(xSrc, /signal:\s*AbortSignal\.timeout\(3_000\)/);
@@ -207,40 +241,66 @@ try {
   assert.match(xSrc, /document\.cookie\.match\([\s\S]*twid/);
   assert.match(xSrc, /fetch\(`\/i\/user\/\$\{twid\}`/);
   assert.match(xSrc, /!twid\s*&&\s*document\.querySelector\('a\[data-testid="loginButton"\]/);
+  assert.match(xSrc, /AccountProbeIndeterminateError/);
   assert.doesNotMatch(xSrc, /AAAAA[A-Za-z0-9%+/=_-]{20,}/, "x.ts must never hardcode an X web bearer token");
 
   const probeHelperSrc = readFileSync(join(repoRoot, "src/sync/account/tab-probe-helper.ts"), "utf8");
   assert.match(probeHelperSrc, /probeWhileLoading\?:\s*boolean;/);
   assert.match(probeHelperSrc, /Date\.now\(\)\s*\+\s*2_500/);
+  assert.match(probeHelperSrc, /const MAX_CONCURRENT_SILENT_TABS = 2;/);
+  assert.match(probeHelperSrc, /export class AccountProbeIndeterminateError extends Error/);
+  assert.match(probeHelperSrc, /withSilentTabSlot/);
 
   const accountSrc = readFileSync(join(repoRoot, "src/sync/account.ts"), "utf8");
   const timeoutMatch = accountSrc.match(/const ACCOUNT_CHECK_TIMEOUT_MS = ([\d_]+);/);
   assert.ok(timeoutMatch, "account.ts must declare ACCOUNT_CHECK_TIMEOUT_MS");
   const timeoutVal = Number(timeoutMatch[1].replaceAll("_", ""));
-  assert.ok(timeoutVal >= 16_000, `ACCOUNT_CHECK_TIMEOUT_MS must be >= 16000, got ${timeoutVal}`);
+  assert.ok(timeoutVal >= 24_000, `ACCOUNT_CHECK_TIMEOUT_MS must be >= 24000, got ${timeoutVal}`);
+  assert.match(accountSrc, /indeterminate:\s*string\[\];/);
+  assert.match(accountSrc, /indeterminate\.push\(accountKey\);/);
 
   const threadsSrc = readFileSync(join(repoRoot, "src/sync/account/threads.ts"), "utf8");
-  assert.match(threadsSrc, /probeOpenTabAccountFallback\([\s\S]*threads\.com[\s\S]*threads\.net/);
-  assert.match(threadsSrc, /probeSilentTabAccountFallback\("https:\/\/www\.threads\.com\/"/);
+  assert.match(threadsSrc, /probeOpenTabAccountDetailed\([\s\S]*threads\.com[\s\S]*threads\.net/);
+  assert.match(threadsSrc, /probeSilentTabAccountDetailed\("https:\/\/www\.threads\.com\/"/);
+  assert.match(threadsSrc, /probeWhileLoading:\s*true/);
+  assert.match(threadsSrc, /timeoutMs:\s*10_500/);
+  assert.match(threadsSrc, /maxAttempts:\s*10/);
+  assert.match(threadsSrc, /AccountProbeIndeterminateError/);
   assert.match(threadsSrc, /\/\\\/login.*test\(location\.href\)\)\s*return\s*\{\s*loggedOut:\s*true\s*\}/);
 
   const wxChannelSrc = readFileSync(join(repoRoot, "src/sync/account/weixinchannel.ts"), "utf8");
-  assert.match(wxChannelSrc, /probeSilentTabAccountFallback\(\s*"https:\/\/channels\.weixin\.qq\.com\/platform"/);
+  assert.match(wxChannelSrc, /probeSilentTabAccountDetailed\(\s*"https:\/\/channels\.weixin\.qq\.com\/platform"/);
+  assert.match(wxChannelSrc, /AccountProbeIndeterminateError/);
   assert.match(wxChannelSrc, /\/\\\/login.*test\(location\.href\)\)\s*return\s*\{\s*loggedOut:\s*true\s*\}/);
 
   const igSrc = readFileSync(join(repoRoot, "src/sync/account/instagram.ts"), "utf8");
-  assert.match(igSrc, /maxAttempts:\s*5/);
-  assert.match(igSrc, /timeoutMs:\s*8_000/);
+  assert.match(igSrc, /probeSilentTabAccountDetailed\("https:\/\/www\.instagram\.com\/"/);
+  assert.match(igSrc, /probeWhileLoading:\s*true/);
+  assert.match(igSrc, /maxAttempts:\s*10/);
+  assert.match(igSrc, /timeoutMs:\s*10_500/);
+  assert.match(igSrc, /AccountProbeIndeterminateError/);
   assert.match(igSrc, /loggedOut:\s*true/);
+
+  const ytSrc = readFileSync(join(repoRoot, "src/sync/account/youtube.ts"), "utf8");
+  assert.match(ytSrc, /probeSilentTabAccountDetailed\("https:\/\/studio\.youtube\.com\/"/);
+  assert.match(ytSrc, /probeWhileLoading:\s*true/);
+  assert.match(ytSrc, /AccountProbeIndeterminateError/);
+
+  const liSrc = readFileSync(join(repoRoot, "src/sync/account/linkedin.ts"), "utf8");
+  assert.match(liSrc, /probeSilentTabAccountDetailed\("https:\/\/www\.linkedin\.com\/feed\/"/);
+  assert.match(liSrc, /probeWhileLoading:\s*true/);
+  assert.match(liSrc, /AccountProbeIndeterminateError/);
 
   const uiSrc = readFileSync(join(repoRoot, "src/options/WorkspaceAgents.tsx"), "utf8");
   assert.match(uiSrc, /profileId === "profile-default" \|\| \(isReauth && !profileId\)/);
   assert.match(uiSrc, /已在当前 Chrome 打开登录页，确认登录后点「刷新连接状态」即可同步。/);
   assert.match(uiSrc, /mode:\s*"reauth"/);
+  assert.match(uiSrc, /indeterminateKeys/);
 
   const serverSrc = readFileSync(join(repoRoot, "agent/bridge/server.ts"), "utf8");
   const modeMatches = serverSrc.match(/body\.mode === "reauth" \|\| body\.mode === "isolated"/g) ?? [];
   assert.equal(modeMatches.length, 2, "both open-profile HTTP routes must forward mode guard");
+  assert.match(serverSrc, /indeterminateKeys/);
 
   console.log(
     "PASS verify-profile-reauth-guard (default-reauth guard, isolated slot launch, orphan ghost prune, 4-platform silent-tab + /login guards, UI & route wiring)",

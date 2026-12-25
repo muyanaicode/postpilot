@@ -1,8 +1,9 @@
 import type { AccountInfo } from "~sync/common";
 import {
+  AccountProbeIndeterminateError,
   type TabExtractedAccount,
   probeOpenTabAccountFallback,
-  probeSilentTabAccountFallback,
+  probeSilentTabAccountDetailed,
 } from "./tab-probe-helper";
 
 function extractRednoteCreatorFromPage(): TabExtractedAccount {
@@ -147,7 +148,7 @@ export async function getRednoteAccountInfo(): Promise<AccountInfo | null> {
   if (fromOpenTab) return { ...fromOpenTab, provider: "rednote" };
 
   // Step 3: Silent unfocused background tab probe on creator.xiaohongshu.com/new/home
-  const fromSilentTab = await probeSilentTabAccountFallback(
+  const silentOutcome = await probeSilentTabAccountDetailed(
     "https://creator.xiaohongshu.com/new/home",
     extractRednoteCreatorFromPage,
     {
@@ -157,7 +158,7 @@ export async function getRednoteAccountInfo(): Promise<AccountInfo | null> {
       timeoutMs: 9_500,
     },
   );
-  if (fromSilentTab) return { ...fromSilentTab, provider: "rednote" };
-
-  return null;
+  if (silentOutcome.status === "authenticated") return { ...silentOutcome.account, provider: "rednote" };
+  if (silentOutcome.status === "logged_out") return null;
+  throw new AccountProbeIndeterminateError("rednote", silentOutcome.reason);
 }

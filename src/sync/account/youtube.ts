@@ -1,8 +1,9 @@
 import type { AccountInfo } from "~sync/common";
 import {
+  AccountProbeIndeterminateError,
   type TabExtractedAccount,
-  probeOpenTabAccountFallback,
-  probeSilentTabAccountFallback,
+  probeOpenTabAccountDetailed,
+  probeSilentTabAccountDetailed,
 } from "./tab-probe-helper";
 
 const GENERIC_YOUTUBE_TITLES = /^(?:YouTube|YouTube Studio|Studio|Google|Sign in|Home|Dashboard|创作者工作室|工作室)$/i;
@@ -87,14 +88,22 @@ function finalizeYoutubeAccount(found: AccountInfo, fallbackChannelId: string): 
 export async function getYoutubeAccountInfo(): Promise<AccountInfo | null> {
   let detectedChannelId = "";
 
-  // Step 1: 0-tab fast fetch against YouTube Studio (redirects to /channel/UC... when logged in)
+  // Step 1: Open-tab first (instant when YouTube Studio / YouTube is already open)
+  const openOutcome = await probeOpenTabAccountDetailed(
+    ["https://studio.youtube.com/*", "https://www.youtube.com/*"],
+    extractYoutubeFromPage,
+  );
+  if (openOutcome.status === "authenticated") return finalizeYoutubeAccount(openOutcome.account, detectedChannelId);
+  if (openOutcome.status === "logged_out") return null;
+
+  // Step 2: 0-tab fast fetch against YouTube Studio (redirects to /channel/UC... when logged in)
   try {
     const response = await fetch("https://studio.youtube.com/", {
       method: "GET",
       credentials: "include",
       redirect: "follow",
       headers: { Accept: "text/html" },
-      signal: AbortSignal.timeout(9_000),
+      signal: AbortSignal.timeout(4_500),
     });
     if (/accounts\.google\.com|\/signin|ServiceLogin/i.test(response.url)) {
       return null;
@@ -137,24 +146,20 @@ export async function getYoutubeAccountInfo(): Promise<AccountInfo | null> {
       }
     }
   } catch {
-    // Fall through to tab probe fallbacks
+    // Fall through to silent tab probe fallback
   }
 
-  // Step 2: Existing open YouTube Studio / YouTube tab
-  const fromOpenTab = await probeOpenTabAccountFallback(
-    ["https://studio.youtube.com/*", "https://www.youtube.com/*"],
-    extractYoutubeFromPage,
-  );
-  if (fromOpenTab) return finalizeYoutubeAccount(fromOpenTab, detectedChannelId);
-
   // Step 3: Silent unfocused background tab probe when logged in but Studio shell is CSR
-  const fromSilentTab = await probeSilentTabAccountFallback("https://studio.youtube.com/", extractYoutubeFromPage, {
-    initialDelayMs: 600,
-    maxAttempts: 6,
-    intervalMs: 450,
-    timeoutMs: 9_500,
+  const silentOutcome = await probeSilentTabAccountDetailed("https://studio.youtube.com/", extractYoutubeFromPage, {
+    initialDelayMs: 500,
+    maxAttempts: 10,
+    intervalMs: 500,
+    timeoutMs: 11_000,
+    probeWhileLoading: true,
   });
-  if (fromSilentTab) return finalizeYoutubeAccount(fromSilentTab, detectedChannelId);
-
-  return null;
+  if (silentOutcome.status === "authenticated") {
+    return finalizeYoutubeAccount(silentOutcome.account, detectedChannelId);
+  }
+  if (silentOutcome.status === "logged_out") return null;
+  throw new AccountProbeIndeterminateError("youtube", silentOutcome.reason);
 }

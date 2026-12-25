@@ -1,8 +1,9 @@
 import type { AccountInfo } from "~sync/common";
 import {
+  AccountProbeIndeterminateError,
   type TabExtractedAccount,
-  probeOpenTabAccountFallback,
-  probeSilentTabAccountFallback,
+  probeOpenTabAccountDetailed,
+  probeSilentTabAccountDetailed,
 } from "./tab-probe-helper";
 
 function extractThreadsAccountFromTab(): TabExtractedAccount {
@@ -39,9 +40,27 @@ function extractThreadsAccountFromTab(): TabExtractedAccount {
     }
   }
 
+  for (const script of Array.from(document.querySelectorAll<HTMLScriptElement>('script[type="application/json"]'))) {
+    const txt = script.textContent || "";
+    if (!txt.includes("viewer") && !txt.includes("current_user")) continue;
+    const block =
+      txt.match(/"viewer"\s*:\s*\{([^}]{10,600})\}/)?.[1] ||
+      txt.match(/"current_user"\s*:\s*\{([^}]{10,600})\}/)?.[1] ||
+      "";
+    const username = block.match(/"username"\s*:\s*"([a-zA-Z0-9._]{2,40})"/)?.[1];
+    const pk = block.match(/"(?:pk|id)"\s*:\s*"?(\d{4,})"?/)?.[1] || username;
+    if (username && pk && !reserved.has(username.toLowerCase())) {
+      return {
+        accountId: pk,
+        username: username.trim(),
+        profileUrl: `https://www.threads.com/@${username.trim()}`,
+      };
+    }
+  }
+
   const profileCandidates = Array.from(
     document.querySelectorAll<HTMLAnchorElement>(
-      'nav a[href^="/@"], [role="navigation"] a[href^="/@"], header a[href^="/@"], a[href^="/@"]',
+      'nav a[href^="/@"], aside a[href^="/@"], [role="navigation"] a[href^="/@"], header a[href^="/@"], a[href^="/@"]',
     ),
   );
   for (const link of profileCandidates) {
@@ -50,7 +69,7 @@ function extractThreadsAccountFromTab(): TabExtractedAccount {
     if (!match?.[1]) continue;
     const handle = match[1].trim();
     if (reserved.has(handle.toLowerCase())) continue;
-    const inNavChrome = Boolean(link.closest('nav, [role="navigation"], header'));
+    const inNavChrome = Boolean(link.closest('nav, aside, [role="navigation"], header'));
     const label = [
       link.textContent,
       link.getAttribute("aria-label"),
@@ -72,23 +91,43 @@ function extractThreadsAccountFromTab(): TabExtractedAccount {
     }
   }
 
-  if (/"is_logged_in"\s*:\s*false/i.test(html) || document.querySelector('input[type="password"]')) {
+  const hasViewerUsername = /"viewer"\s*:\s*\{[^}]*"username"\s*:\s*"/i.test(html);
+  if (
+    document.querySelector('input[type="password"]') ||
+    (/"is_logged_in"\s*:\s*false/i.test(html) && !hasViewerUsername)
+  ) {
     return { loggedOut: true };
   }
   return null;
 }
 
 export async function getThreadsAccountInfo(): Promise<AccountInfo | null> {
+  // 1) Open-tab first (instant when Threads is already open)
+  const openOutcome = await probeOpenTabAccountDetailed(
+    ["https://www.threads.com/*", "https://www.threads.net/*"],
+    extractThreadsAccountFromTab,
+  );
+  if (openOutcome.status === "authenticated") return { ...openOutcome.account, provider: "threads" };
+  if (openOutcome.status === "logged_out") return null;
+
+  // 2) Fast HTML check
   try {
     const response = await fetch("https://www.threads.com/", {
       method: "GET",
       credentials: "include",
       headers: { Accept: "text/html" },
-      signal: AbortSignal.timeout(5_000),
+      signal: AbortSignal.timeout(4_000),
     });
-    if (response.ok && !/\/login(?:[/?#]|$)/i.test(response.url)) {
+    if (/\/login(?:[/?#]|$)/i.test(response.url)) {
+      return null;
+    }
+    if (response.ok) {
       const html = await response.text();
-      const isLoggedIn = /"is_logged_in"\s*:\s*true/i.test(html) || /"viewer"\s*:\s*\{[^}]*"username"\s*:/i.test(html);
+      const hasViewerUsername = /"viewer"\s*:\s*\{[^}]*"username"\s*:/i.test(html);
+      if (/"is_logged_in"\s*:\s*false/i.test(html) && !hasViewerUsername) {
+        return null;
+      }
+      const isLoggedIn = /"is_logged_in"\s*:\s*true/i.test(html) || hasViewerUsername;
       if (isLoggedIn) {
         const viewerBlock = html.match(/"viewer"\s*:\s*\{([^}]{10,600})\}/)?.[1] || html;
         const username = viewerBlock.match(/"username"\s*:\s*"([a-zA-Z0-9._]{2,40})"/)?.[1];
@@ -105,20 +144,18 @@ export async function getThreadsAccountInfo(): Promise<AccountInfo | null> {
       }
     }
   } catch {
-    // Fall through to open-tab / silent-tab fallback
+    // Fall through to silent-tab fallback
   }
 
-  const openTab = await probeOpenTabAccountFallback(
-    ["https://www.threads.com/*", "https://www.threads.net/*"],
-    extractThreadsAccountFromTab,
-  );
-  if (openTab) return { ...openTab, provider: "threads" };
-
-  const silentTab = await probeSilentTabAccountFallback("https://www.threads.com/", extractThreadsAccountFromTab, {
-    initialDelayMs: 650,
-    maxAttempts: 5,
-    intervalMs: 550,
-    timeoutMs: 7_500,
+  // 3) Silent unfocused background tab probe with probeWhileLoading
+  const silentOutcome = await probeSilentTabAccountDetailed("https://www.threads.com/", extractThreadsAccountFromTab, {
+    initialDelayMs: 500,
+    maxAttempts: 10,
+    intervalMs: 500,
+    timeoutMs: 10_500,
+    probeWhileLoading: true,
   });
-  return silentTab ? { ...silentTab, provider: "threads" } : null;
+  if (silentOutcome.status === "authenticated") return { ...silentOutcome.account, provider: "threads" };
+  if (silentOutcome.status === "logged_out") return null;
+  throw new AccountProbeIndeterminateError("threads", silentOutcome.reason);
 }

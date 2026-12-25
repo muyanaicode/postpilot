@@ -1,8 +1,9 @@
 import type { AccountInfo } from "~sync/common";
 import {
+  AccountProbeIndeterminateError,
   type TabExtractedAccount,
   probeOpenTabAccountFallback,
-  probeSilentTabAccountFallback,
+  probeSilentTabAccountDetailed,
 } from "./tab-probe-helper";
 
 function extractKuaishouFromPage(): TabExtractedAccount {
@@ -67,7 +68,7 @@ export async function getKuaishouAccountInfo(): Promise<AccountInfo | null> {
   }
 
   // Step 3: Silent unfocused background tab probe on cp.kuaishou.com/profile
-  const fromSilentTab = await probeSilentTabAccountFallback(
+  const silentOutcome = await probeSilentTabAccountDetailed(
     "https://cp.kuaishou.com/profile",
     extractKuaishouFromPage,
     {
@@ -77,7 +78,7 @@ export async function getKuaishouAccountInfo(): Promise<AccountInfo | null> {
       timeoutMs: 9_500,
     },
   );
-  if (fromSilentTab) return { ...fromSilentTab, provider: "kuaishou" };
-
-  return null;
+  if (silentOutcome.status === "authenticated") return { ...silentOutcome.account, provider: "kuaishou" };
+  if (silentOutcome.status === "logged_out") return null;
+  throw new AccountProbeIndeterminateError("kuaishou", silentOutcome.reason);
 }

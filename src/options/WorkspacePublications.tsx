@@ -182,7 +182,11 @@ export default function WorkspacePublications({
         cell: (info) => {
           const row = info.row.original;
           return (
-            <div data-publication-id={row.task.id}>
+            <div
+              ref={(node) => {
+                const tr = node?.closest("tr");
+                if (tr) tr.dataset.publicationId = row.task.id;
+              }}>
               <strong>{row.title}</strong>
               <div className="pp-muted" style={{ marginTop: 2 }}>
                 {t("wsPublicationVersion", row.draftVersion)}

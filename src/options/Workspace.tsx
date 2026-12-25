@@ -2,13 +2,16 @@ import logo from "data-base64:../../assets/brand/mark.svg";
 import { Storage } from "@plasmohq/storage";
 import { useStorage } from "@plasmohq/storage/hook";
 import {
+  BookmarkPlus,
   Bot,
+  Calendar,
   Copy,
   Files,
   Grid2X2,
   History,
   ImagePlus,
   Images,
+  Layers,
   Monitor,
   Moon,
   PenLine,
@@ -21,6 +24,7 @@ import {
   SquareArrowOutUpRight,
   Sun,
   Trash2,
+  Wand2,
   X,
 } from "lucide-react";
 import { type ClipboardEvent as ReactClipboardEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -85,6 +89,11 @@ import {
 } from "~postpilot/import-content";
 import { decideLanguage, getBrowserLanguage, languageLabel } from "~postpilot/language-policy";
 import { parseTags, renderMarkdown } from "~postpilot/markup";
+import {
+  type TargetValidationIssueInput,
+  calcEffectiveLimitsDetailed,
+  groupValidationIssuesByTarget,
+} from "~postpilot/platform-limits";
 import { PROFILES, getProfile } from "~postpilot/profiles";
 import { unverifiedAutoPublishPlatforms } from "~postpilot/publish-capabilities";
 import { supportsNativeScheduling } from "~postpilot/scheduling";
@@ -95,12 +104,25 @@ import { EXTRA_CONFIG_STORAGE_KEY } from "~sync/extraconfig";
 import { publicationUrl } from "../../agent/core/publication";
 import PlatformLogo from "./PlatformLogo";
 import WorkspaceAgents from "./WorkspaceAgents";
+import WorkspaceCalendar, { type CalendarJob } from "./WorkspaceCalendar";
 import WorkspaceDetails, { type CoverRole } from "./WorkspaceDetails";
 import WorkspaceGuide from "./WorkspaceGuide";
 import WorkspaceImages from "./WorkspaceImages";
 import WorkspaceLanguages from "./WorkspaceLanguages";
+import WorkspaceMaterials, {
+  type BrandVoicePreset,
+  type MaterialPack,
+  type MediaAsset,
+  type StyleMemoryCategory,
+  type StyleMemoryRule,
+} from "./WorkspaceMaterials";
 import WorkspacePublications from "./WorkspacePublications";
 import WorkspaceSettings from "./WorkspaceSettings";
+import WorkspaceStarterGallery, {
+  type AppliedStarterPayload,
+  ErrorSummaryBanner,
+  STARTER_TEMPLATES,
+} from "./WorkspaceStarterGallery";
 import "./workspace.css";
 
 const MODES = { dynamic: "gDynamic", article: "gArticle", video: "gVideo", podcast: "ppPodcast" } as const;
@@ -126,8 +148,51 @@ const initialNav = (): Nav => {
   const params = new URLSearchParams(location.hash.slice(1));
   const nav = params.get("view");
   if (nav && nav in NAV) return nav as Nav;
-  return "workbench";
+  if (params.get("draft")) return "workbench";
+  return "agents";
 };
+
+const LOCAL_MATERIALS_KEY = "postpilot.materials.local.v1";
+const LOCAL_VOICE_KEY = "postpilot.brandVoice.local.v1";
+const LOCAL_MEMORY_KEY = "postpilot.styleMemory.local.v1";
+
+function readLocalJson<T>(storageKey: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLocalJson(storageKey: string, value: unknown): void {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota issues in local fallback
+  }
+}
+
+function callBridgeProxy<T = Record<string, unknown>>(
+  method: "GET" | "POST" | "PATCH" | "DELETE",
+  path: string,
+  body?: unknown,
+): Promise<{ ok: boolean; offline?: boolean; status?: number; result?: T; error?: string }> {
+  return new Promise((resolve) => {
+    if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
+      resolve({ ok: false, offline: true, error: "LOCAL_BRIDGE_OFFLINE" });
+      return;
+    }
+    chrome.runtime.sendMessage({ action: "POSTPILOT_BRIDGE_REQUEST", method, path, body }, (resp) => {
+      if (chrome.runtime.lastError || !resp) {
+        resolve({ ok: false, offline: true, error: "LOCAL_BRIDGE_OFFLINE" });
+        return;
+      }
+      resolve(resp as { ok: boolean; offline?: boolean; status?: number; result?: T; error?: string });
+    });
+  });
+}
 const sourceFor = (draft: Draft, platform: string): Variant => ({
   title: draft.title,
   content: draft.content,
@@ -161,6 +226,28 @@ export default function Workspace() {
   const [availability, setAvailability] = useState("all");
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [draftsSubTab, setDraftsSubTab] = useState<"drafts" | "materials" | "calendar">("drafts");
+  const [materialsList, setMaterialsList] = useState<MaterialPack[]>(() =>
+    readLocalJson<MaterialPack[]>(LOCAL_MATERIALS_KEY, []),
+  );
+  const [materialGroups, setMaterialGroups] = useState<Array<{ id: string; name: string }>>([]);
+  const [mediaLibraryAssets, setMediaLibraryAssets] = useState<MediaAsset[]>([]);
+  const [voicePresets, setVoicePresets] = useState<BrandVoicePreset[]>(() =>
+    readLocalJson<BrandVoicePreset[]>(LOCAL_VOICE_KEY, []),
+  );
+  const [styleMemoryRules, setStyleMemoryRules] = useState<StyleMemoryRule[]>(() =>
+    readLocalJson<StyleMemoryRule[]>(LOCAL_MEMORY_KEY, []),
+  );
+  const [selectedVoiceId, setSelectedVoiceId] = useState<string>("");
+  const [repurposeBusy, setRepurposeBusy] = useState(false);
+  const [repurposePreview, setRepurposePreview] = useState<string>("");
+  const [calendarJobs, setCalendarJobs] = useState<CalendarJob[]>([]);
+  const [calendarLoading, setCalendarLoading] = useState(false);
+  const [materialsLoading, setMaterialsLoading] = useState(false);
+  const [followUpComments, setFollowUpComments] = useState<
+    Array<{ id: string; content: string; delayMinutes: number }>
+  >([]);
+  const [platformOptionSources, setPlatformOptionSources] = useState<string[]>([]);
   const [versions, setVersions] = useState<DraftVersion[] | null>(null);
   const [publication, setPublication] = useState<{
     request: SyncData;
@@ -539,6 +626,463 @@ export default function Workspace() {
       ? Math.max(0, knownProfile.bodyMax - currentTags.reduce((sum, tag) => sum + [...tag].length + 2, 0))
       : undefined;
   const tagLimit = view === "version" ? knownProfile?.tagMax : undefined;
+  const isEnUi = !locale.toLowerCase().startsWith("zh");
+  const effectiveLimits = useMemo(
+    () =>
+      calcEffectiveLimitsDetailed(selected, {
+        count: imageCount,
+        isVideo: videoCount > 0,
+      }),
+    [selected, imageCount, videoCount],
+  );
+  const errorSummaryGroups = useMemo(() => {
+    if (!checked && blockedIssues.length === 0) return [];
+    const rawIssues: TargetValidationIssueInput[] = [];
+    if (checked) {
+      for (const entry of issues) {
+        const label = byId.get(entry.key)?.platformName ?? entry.key;
+        for (const item of entry.items) {
+          rawIssues.push({
+            targetKey: entry.key,
+            platform: entry.key,
+            label,
+            level: item.level,
+            key: item.key,
+            subs: item.subs,
+            message: t(item.key, ...(item.subs ?? [])),
+          });
+        }
+      }
+      for (const incompat of effectiveLimits.incompatibilities) {
+        rawIssues.push({
+          targetKey: incompat.platform,
+          platform: incompat.platform,
+          label: byId.get(incompat.platform)?.platformName ?? (isEnUi ? incompat.labelEn : incompat.labelZh),
+          level: "warn",
+          field: "media",
+          messageZh: incompat.reasonZh,
+          messageEn: incompat.reasonEn,
+          fixHintZh: incompat.fixHintZh,
+          fixHintEn: incompat.fixHintEn,
+        });
+      }
+    }
+    for (const blocked of blockedIssues) {
+      for (const reason of blocked.reasons) {
+        rawIssues.push({
+          targetKey: blocked.key,
+          platform: blocked.key,
+          label: blocked.name,
+          level: "error",
+          field: blocked.missingMedia ? "media" : "content",
+          message: reason,
+        });
+      }
+    }
+    return groupValidationIssuesByTarget(rawIssues, { isEn: isEnUi });
+  }, [checked, blockedIssues, issues, effectiveLimits.incompatibilities, byId, isEnUi]);
+
+  const snapshotGroups =
+    (
+      connectedSnapshot as
+        | (ConnectedAccountsSnapshot & {
+            groups?: Array<{ id: string; name: string; accountCount?: number; platforms?: string[] }>;
+          })
+        | null
+    )?.groups ?? [];
+
+  const mergedMaterialGroups = useMemo(() => {
+    const byGroupId = new Map<string, { id: string; name: string }>();
+    for (const g of snapshotGroups) {
+      if (g.id) byGroupId.set(g.id, { id: g.id, name: g.name });
+    }
+    for (const g of materialGroups) {
+      if (g.id && !byGroupId.has(g.id)) byGroupId.set(g.id, { id: g.id, name: g.name });
+    }
+    return [...byGroupId.values()];
+  }, [snapshotGroups, materialGroups]);
+
+  const refreshMaterialsAndVoice = async () => {
+    setMaterialsLoading(true);
+    try {
+      const [matRes, assetRes, voiceRes] = await Promise.all([
+        callBridgeProxy<
+          | { items?: MaterialPack[]; packs?: MaterialPack[]; groups?: Array<{ id: string; name: string }> }
+          | MaterialPack[]
+        >("GET", "/v1/materials"),
+        callBridgeProxy<
+          | { items?: Array<Record<string, unknown>>; assets?: Array<Record<string, unknown>> }
+          | Array<Record<string, unknown>>
+        >("GET", "/v1/media-library"),
+        callBridgeProxy<{ presets?: BrandVoicePreset[]; styleMemory?: StyleMemoryRule[]; rules?: StyleMemoryRule[] }>(
+          "GET",
+          "/v1/brand-voice",
+        ),
+      ]);
+      if (matRes.ok && matRes.result) {
+        const list = Array.isArray(matRes.result) ? matRes.result : (matRes.result.items ?? matRes.result.packs ?? []);
+        setMaterialsList(list);
+        writeLocalJson(LOCAL_MATERIALS_KEY, list);
+        if (!Array.isArray(matRes.result) && Array.isArray(matRes.result.groups)) {
+          setMaterialGroups(
+            matRes.result.groups
+              .filter((g) => Boolean(g && typeof g.id === "string" && typeof g.name === "string"))
+              .map((g) => ({ id: g.id, name: g.name })),
+          );
+        }
+      }
+      if (assetRes.ok && assetRes.result) {
+        const rawList = Array.isArray(assetRes.result)
+          ? assetRes.result
+          : (assetRes.result.items ?? assetRes.result.assets ?? []);
+        const normalized: MediaAsset[] = rawList.map((item) => {
+          const rec = item as Partial<MediaAsset>;
+          const kind = rec.kind === "video" || rec.kind === "audio" ? rec.kind : "image";
+          return {
+            id: String(rec.id ?? ""),
+            groupId: typeof rec.groupId === "string" ? rec.groupId : undefined,
+            name: String(rec.name || rec.title || rec.fileName || ""),
+            title: typeof rec.title === "string" ? rec.title : undefined,
+            fileName: typeof rec.fileName === "string" ? rec.fileName : undefined,
+            kind,
+            url: typeof rec.url === "string" ? rec.url : undefined,
+            thumbnailUrl: typeof rec.thumbnailUrl === "string" ? rec.thumbnailUrl : undefined,
+            path:
+              typeof rec.path === "string"
+                ? rec.path
+                : typeof rec.stagedPath === "string"
+                  ? rec.stagedPath
+                  : typeof rec.sourcePath === "string"
+                    ? rec.sourcePath
+                    : undefined,
+            stagedPath: typeof rec.stagedPath === "string" ? rec.stagedPath : undefined,
+            sourcePath: typeof rec.sourcePath === "string" ? rec.sourcePath : undefined,
+            coverPath: typeof rec.coverPath === "string" ? rec.coverPath : undefined,
+            tags: Array.isArray(rec.tags) ? rec.tags.map(String) : [],
+            favorite: Boolean(rec.favorite),
+            useCount: typeof rec.useCount === "number" && Number.isFinite(rec.useCount) ? rec.useCount : 0,
+            width: typeof rec.width === "number" ? rec.width : undefined,
+            height: typeof rec.height === "number" ? rec.height : undefined,
+            durationSec: typeof rec.durationSec === "number" ? rec.durationSec : undefined,
+            createdAt: rec.createdAt,
+          };
+        });
+        setMediaLibraryAssets(normalized.filter((asset) => Boolean(asset.id)));
+      }
+      if (voiceRes.ok && voiceRes.result) {
+        if (Array.isArray(voiceRes.result.presets)) {
+          setVoicePresets(voiceRes.result.presets);
+          writeLocalJson(LOCAL_VOICE_KEY, voiceRes.result.presets);
+        }
+        const rules = voiceRes.result.styleMemory ?? voiceRes.result.rules;
+        if (Array.isArray(rules)) {
+          setStyleMemoryRules(rules);
+          writeLocalJson(LOCAL_MEMORY_KEY, rules);
+        }
+      }
+    } finally {
+      setMaterialsLoading(false);
+    }
+  };
+
+  const refreshCalendarJobs = async () => {
+    setCalendarLoading(true);
+    try {
+      const autoResp = await new Promise<{ ok?: boolean; jobs?: CalendarJob[] } | null>((resolve) => {
+        if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
+          resolve(null);
+          return;
+        }
+        chrome.runtime.sendMessage({ action: "POSTPILOT_AUTONOMOUS_STATUS" }, (resp) => {
+          if (chrome.runtime.lastError) resolve(null);
+          else resolve((resp as { ok?: boolean; jobs?: CalendarJob[] }) ?? null);
+        });
+      });
+      if (autoResp?.ok && Array.isArray(autoResp.jobs)) {
+        setCalendarJobs(autoResp.jobs);
+      } else {
+        const localDrafts = await listDrafts().catch(() => []);
+        const localCalJobs: CalendarJob[] = localDrafts
+          .filter((item) => Boolean(item.scheduledPublishTime))
+          .map((item) => ({
+            id: item.id,
+            platform: item.platforms[0] ?? "DYNAMIC_REDNOTE",
+            title: item.title || (isEnUi ? "(Untitled draft)" : "（未命名草稿）"),
+            content: item.content,
+            status: "draft",
+            scheduledAt: new Date(item.scheduledPublishTime as number).toISOString(),
+            contentType: item.contentType,
+          }));
+        setCalendarJobs(localCalJobs);
+      }
+    } finally {
+      setCalendarLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (nav === "drafts" && draftsSubTab === "materials") {
+      void refreshMaterialsAndVoice();
+    } else if (nav === "drafts" && draftsSubTab === "calendar") {
+      void refreshCalendarJobs();
+    }
+  }, [nav, draftsSubTab]);
+
+  useEffect(() => {
+    if (!targetId || nav !== "workbench") {
+      setPlatformOptionSources([]);
+      return;
+    }
+    let active = true;
+    void callBridgeProxy<{
+      sources?: Array<{ id?: string; name?: string; source?: string; labelZh?: string; labelEn?: string } | string>;
+    }>("GET", `/v1/platform-options/sources?platform=${encodeURIComponent(targetId)}`).then((res) => {
+      if (!active) return;
+      if (res.ok && res.result && Array.isArray(res.result.sources)) {
+        setPlatformOptionSources(
+          res.result.sources
+            .map((src) =>
+              typeof src === "string"
+                ? src
+                : (isEnUi ? src.labelEn || src.labelZh : src.labelZh || src.labelEn) ||
+                  src.name ||
+                  src.source ||
+                  src.id ||
+                  "",
+            )
+            .filter(Boolean),
+        );
+      } else {
+        setPlatformOptionSources([]);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [targetId, nav, isEnUi]);
+
+  const handleJumpToField = (fieldId: string, jumpTargetKey?: string) => {
+    if (jumpTargetKey && selected.includes(jumpTargetKey)) {
+      setTarget(jumpTargetKey);
+      setView("version");
+    }
+    requestAnimationFrame(() => {
+      const selectorMap: Record<string, string> = {
+        "pp-field-title": 'textarea[data-field="title"]',
+        "pp-field-content": 'textarea[data-field="content"]',
+        "pp-field-tags": 'input[data-field="tags"]',
+        "pp-field-media": 'input[data-field="media"]',
+        "pp-field-first-comment": 'textarea[data-field="firstComment"]',
+        "pp-field-schedule": 'input[data-field="scheduledPublishTime"]',
+      };
+      if (fieldId === "pp-field-first-comment") {
+        const disc = document.querySelector<HTMLDetailsElement>("[data-first-comment-disclosure]");
+        if (disc) disc.open = true;
+      }
+      const selector = selectorMap[fieldId] ?? 'textarea[data-field="content"]';
+      const el = document.querySelector<HTMLElement>(selector);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.focus();
+      }
+    });
+  };
+
+  const handleApplyStarter = (starter: AppliedStarterPayload) => {
+    const matchingPlatforms = starter.recommendedPlatforms.filter((id) => byId.has(id)).slice(0, 3);
+    const applyPatch = () => {
+      editor.update({
+        title: starter.title,
+        content: starter.content,
+        tags: starter.tags,
+        firstComment: starter.firstComment,
+        ...(matchingPlatforms.length > 0 ? { platforms: matchingPlatforms } : {}),
+      });
+      setTagsInput(starter.tags.join(", "));
+      setView("master");
+      setChecked(false);
+    };
+    if (draft && draft.contentType !== starter.contentType) {
+      void editor.changeKind(starter.contentType).then(applyPatch).catch(report);
+    } else {
+      applyPatch();
+    }
+  };
+
+  const handleTrySamplePost = () => {
+    const sample = STARTER_TEMPLATES[0];
+    handleApplyStarter({
+      id: sample.id,
+      contentType: sample.contentType,
+      title: isEnUi ? sample.titleEn : sample.titleZh,
+      content: isEnUi ? sample.contentEn : sample.contentZh,
+      tags: isEnUi ? [...sample.tagsEn] : [...sample.tagsZh],
+      firstComment: isEnUi ? sample.firstCommentEn : sample.firstCommentZh,
+      recommendedPlatforms: [...sample.recommendedPlatforms],
+    });
+    setChecked(true);
+    toast.success(
+      isEnUi
+        ? "Sample post loaded! Preview each channel or click Publish when ready."
+        : "已载入示例内容！你可以直接看右侧预览与字数检查，确认前不会真的发出去。",
+    );
+  };
+
+  const handleCreatePostForDate = (dateIso: string) => {
+    const ts = Date.parse(dateIso);
+    const nextKind: Draft["contentType"] = "video";
+    const fresh = emptyDraft(nextKind);
+    if (Number.isFinite(ts)) {
+      fresh.scheduledPublishTime = ts;
+    }
+    void editor
+      .open(fresh)
+      .then(() => {
+        setView("master");
+        setChecked(false);
+        return navigate("workbench");
+      })
+      .catch(report);
+  };
+
+  const handleSaveCurrentDraftAsPack = async (meta: {
+    title?: string;
+    groupId?: string;
+    maxUseCount?: number;
+    tags?: string[];
+  }) => {
+    if (!draft) return;
+    const title = meta.title?.trim() || draft.title.trim() || (isEnUi ? "Untitled Pack" : "未命名素材包");
+    const tags = [...new Set([...(draft.tags ?? []), ...(meta.tags ?? [])])];
+    const payload = {
+      title,
+      content: draft.content,
+      contentType: draft.contentType,
+      tags,
+      groupId: meta.groupId,
+      targetPlatforms: draft.platforms,
+      firstComment: draft.firstComment,
+      voicePresetId: selectedVoiceId || undefined,
+      maxUseCount: meta.maxUseCount ?? 0,
+      comments: followUpComments.map((c) => ({ content: c.content, delayMinutes: c.delayMinutes })),
+    };
+    const res = await callBridgeProxy<MaterialPack>("POST", "/v1/materials", payload);
+    if (res.ok && res.result?.id) {
+      const next = [res.result, ...materialsList.filter((item) => item.id !== res.result?.id)];
+      setMaterialsList(next);
+      writeLocalJson(LOCAL_MATERIALS_KEY, next);
+      return;
+    }
+    const localPack: MaterialPack = {
+      id: `local-pack-${crypto.randomUUID().slice(0, 8)}`,
+      groupId: meta.groupId,
+      title,
+      content: draft.content,
+      tags,
+      targetPlatforms: [...draft.platforms],
+      firstComment: draft.firstComment,
+      voicePresetId: selectedVoiceId || undefined,
+      useCount: 0,
+      maxUseCount: meta.maxUseCount ?? 0,
+      status: "active",
+      updatedAt: Date.now(),
+    };
+    const next = [localPack, ...materialsList];
+    setMaterialsList(next);
+    writeLocalJson(LOCAL_MATERIALS_KEY, next);
+  };
+
+  const handleRunRepurpose = async (mode: "hooks" | "repurpose" | "translate") => {
+    if (!draft || (!draft.title.trim() && !draft.content.trim())) return;
+    setRepurposeBusy(true);
+    setRepurposePreview("");
+    try {
+      const targetLang = /[\u3400-\u9fff]/.test(`${draft.title}${draft.content}`) ? "en" : "zh";
+      const res = await callBridgeProxy<{
+        variants?: Record<
+          string,
+          { title?: string; content?: string; tags?: string[]; description?: string; keywords?: string[] }
+        >;
+        hooks?: string[];
+        title?: string;
+        content?: string;
+        executionMode?: string;
+      }>("POST", "/v1/ai/repurpose", {
+        mode,
+        title: draft.title,
+        content: draft.content,
+        tags: draft.tags ?? [],
+        platforms: selected.length > 0 ? selected : ["DYNAMIC_REDNOTE"],
+        targetLang: mode === "translate" ? targetLang : undefined,
+        presetId: selectedVoiceId || undefined,
+      });
+
+      if (res.ok && res.result) {
+        if (mode === "hooks" && Array.isArray(res.result.hooks) && res.result.hooks.length > 0) {
+          setRepurposePreview(res.result.hooks.map((h, i) => `${i + 1}. ${h}`).join("\n"));
+          return;
+        }
+        if (res.result.variants && Object.keys(res.result.variants).length > 0) {
+          const merged = { ...draft.variants };
+          for (const [k, v] of Object.entries(res.result.variants)) {
+            if (!v || typeof v !== "object") continue;
+            const cleanVariant: Partial<Variant> = {};
+            if (typeof v.title === "string") cleanVariant.title = v.title;
+            if (typeof v.content === "string") cleanVariant.content = v.content;
+            if (Array.isArray(v.tags)) cleanVariant.tags = v.tags.map(String);
+            if (typeof v.description === "string") cleanVariant.description = v.description;
+            if (Array.isArray(v.keywords)) cleanVariant.keywords = v.keywords.map(String);
+            merged[k] = { ...merged[k], ...cleanVariant };
+          }
+          editor.update({ variants: merged });
+          if (selected[0]) {
+            setTarget(selected[0]);
+            setView("version");
+          }
+          if (mode === "translate" && res.result.executionMode === "rule_fallback") {
+            toast(
+              isEnUi
+                ? "AI translation model is not configured yet — applied local formatting fallback. Add a model in Settings for full translation."
+                : "尚未配置 AI 翻译模型，已按本机规则整理字数和格式；在设置页接入模型即可启用整段双语翻译。",
+            );
+          } else {
+            toast.success(isEnUi ? "Generated adapted channel copy." : "已生成改写版本，可在单渠道标签查看。");
+          }
+          return;
+        }
+        if (res.result.content) {
+          setRepurposePreview(res.result.content);
+          return;
+        }
+      }
+
+      // Clean local deterministic fallback when Bridge is offline
+      if (mode === "hooks") {
+        const core = (draft.title || draft.content.split(/\r?\n/)[0] || "").trim().slice(0, 26);
+        const localHooks = isEnUi
+          ? [
+              `1. Most people miss this one detail about ${core || "this workflow"}:`,
+              `2. What changed after we simplified ${core || "our setup"} in 3 steps:`,
+              `3. Save this checklist before trying ${core || "your next launch"}:`,
+            ]
+          : [
+              `1. 为什么很多人做「${core || "这件事"}」总多花一半时间？`,
+              `2. 实测 3 步优化「${core || "日常流程"}」，效果直接拉开差距：`,
+              `3. 建议收藏！发「${core || "内容"}」前先对照这 3 条检查：`,
+            ];
+        setRepurposePreview(localHooks.join("\n"));
+      } else {
+        await adapt(false);
+        toast(
+          isEnUi
+            ? "Applied instant local rule adaptation across selected channels."
+            : "已通过本机规则一键整理为各平台适配版本。",
+        );
+      }
+    } finally {
+      setRepurposeBusy(false);
+    }
+  };
   const allConnectedRecords: ConnectedAccountRecord[] = connectedSnapshot?.records ?? [];
   const connectedRecordsForPlatform = (platform: PlatformInfo | undefined): ConnectedAccountRecord[] => {
     if (!platform) return [];
@@ -1617,8 +2161,8 @@ export default function Workspace() {
     );
   }
   const navItems = [
-    ["workbench", PenLine],
     ["agents", Bot],
+    ["workbench", PenLine],
     ["channels", Grid2X2],
     ["drafts", Files],
     ["images", Images],
@@ -1676,6 +2220,26 @@ export default function Workspace() {
         keywords: [id, t(NAV[id])],
         onSelect: () => void navigate(id),
       })),
+      {
+        id: "nav:materials-library",
+        group: navGroup,
+        label: isZhLocale ? "素材库与品牌风格" : "Material Library & Brand Voice",
+        keywords: ["materials", "voice", "memory", "素材库", "品牌人设"],
+        onSelect: () => {
+          setDraftsSubTab("materials");
+          void navigate("drafts");
+        },
+      },
+      {
+        id: "nav:visual-calendar",
+        group: navGroup,
+        label: isZhLocale ? "可视化发布日历" : "Visual Publishing Calendar",
+        keywords: ["calendar", "schedule", "日历", "排期"],
+        onSelect: () => {
+          setDraftsSubTab("calendar");
+          void navigate("drafts");
+        },
+      },
       {
         id: "action:new-draft",
         group: actionGroup,
@@ -1756,7 +2320,11 @@ export default function Workspace() {
   const mediaCarouselItems = useMemo(
     () =>
       media
-        .filter(() => draft?.contentType !== "article")
+        .filter(
+          (file) =>
+            draft?.contentType !== "article" &&
+            Boolean(mediaUrls[file.url] || !file.url.startsWith("postpilot-media:")),
+        )
         .map((file) => ({
           id: file.url,
           src: mediaUrls[file.url] ?? file.url,
@@ -2023,6 +2591,13 @@ export default function Workspace() {
                       </div>
                     </div>
                     {isEmpty && <WorkspaceGuide onStep={guideStep} />}
+                    {isEmpty && (
+                      <WorkspaceStarterGallery
+                        isEn={!isZhLocale}
+                        onApplyStarter={handleApplyStarter}
+                        onTrySample={handleTrySamplePost}
+                      />
+                    )}
                     <details className="pp-import pp-panel" open={isEmpty || undefined}>
                       <summary>{t("wsImport")}</summary>
                       <div className="pp-import-heading">
@@ -2141,6 +2716,106 @@ export default function Workspace() {
                             </button>
                           </div>
                         </section>
+                        {selected.length > 0 && (
+                          <section
+                            className="pp-effective-limits-bar"
+                            data-effective-limits-bar
+                            aria-label={t("wsEffectiveLimitsHeading")}>
+                            <div className="pp-effective-limits-chips">
+                              <strong style={{ fontSize: 12 }}>{isZhLocale ? "共同限制：" : "Shared limits:"}</strong>
+                              {effectiveLimits.titleMax !== null && (
+                                <span className="pp-effective-limit">
+                                  <span>
+                                    {isZhLocale
+                                      ? `标题 ≤ ${effectiveLimits.titleMax}`
+                                      : `Title ≤ ${effectiveLimits.titleMax}`}
+                                  </span>
+                                  {effectiveLimits.limitedBy.title && (
+                                    <small>
+                                      (
+                                      {isZhLocale
+                                        ? effectiveLimits.limitedBy.title.labelZh
+                                        : effectiveLimits.limitedBy.title.labelEn}
+                                      )
+                                    </small>
+                                  )}
+                                </span>
+                              )}
+                              {effectiveLimits.bodyMax !== null && (
+                                <span className="pp-effective-limit">
+                                  <span>
+                                    {isZhLocale
+                                      ? `正文 ≤ ${effectiveLimits.bodyMax}`
+                                      : `Body ≤ ${effectiveLimits.bodyMax}`}
+                                  </span>
+                                  {effectiveLimits.limitedBy.body && (
+                                    <small>
+                                      (
+                                      {isZhLocale
+                                        ? effectiveLimits.limitedBy.body.labelZh
+                                        : effectiveLimits.limitedBy.body.labelEn}
+                                      )
+                                    </small>
+                                  )}
+                                </span>
+                              )}
+                              {effectiveLimits.tagMax !== null && (
+                                <span className="pp-effective-limit">
+                                  <span>
+                                    {isZhLocale
+                                      ? `标签 ≤ ${effectiveLimits.tagMax}`
+                                      : `Tags ≤ ${effectiveLimits.tagMax}`}
+                                  </span>
+                                  {effectiveLimits.limitedBy.tags && (
+                                    <small>
+                                      (
+                                      {isZhLocale
+                                        ? effectiveLimits.limitedBy.tags.labelZh
+                                        : effectiveLimits.limitedBy.tags.labelEn}
+                                      )
+                                    </small>
+                                  )}
+                                </span>
+                              )}
+                              {effectiveLimits.imageMax !== null && draft.contentType !== "video" && (
+                                <span className="pp-effective-limit">
+                                  <span>
+                                    {isZhLocale
+                                      ? `图片 ≤ ${effectiveLimits.imageMax}`
+                                      : `Images ≤ ${effectiveLimits.imageMax}`}
+                                  </span>
+                                  {effectiveLimits.limitedBy.images && (
+                                    <small>
+                                      (
+                                      {isZhLocale
+                                        ? effectiveLimits.limitedBy.images.labelZh
+                                        : effectiveLimits.limitedBy.images.labelEn}
+                                      )
+                                    </small>
+                                  )}
+                                </span>
+                              )}
+                            </div>
+                            {effectiveLimits.incompatibilities.length > 0 && (
+                              <div className="pp-effective-incompat">
+                                {effectiveLimits.incompatibilities.map((item) => (
+                                  <div className="pp-effective-incompat-row" key={`${item.platform}-${item.reasonEn}`}>
+                                    <strong>{isZhLocale ? item.labelZh : item.labelEn}</strong>
+                                    <span>{isZhLocale ? item.reasonZh : item.reasonEn}</span>
+                                    <small>· {isZhLocale ? item.fixHintZh : item.fixHintEn}</small>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </section>
+                        )}
+                        {errorSummaryGroups.length > 0 && (
+                          <ErrorSummaryBanner
+                            groups={errorSummaryGroups}
+                            isEn={!isZhLocale}
+                            onJumpToField={handleJumpToField}
+                          />
+                        )}
                         <div className="pp-panel">
                           <div className="pp-panel-head pp-edit-modes" role="tablist" aria-label={t("wsEditViews")}>
                             <button
@@ -2262,7 +2937,7 @@ export default function Workspace() {
                                             ? t("wsLimitHint", t("wsVersionTitle"), titleCount, titleLimit)
                                             : undefined
                                         }>
-                                        <AnimatedCounter value={titleCount} max={titleLimit} />
+                                        {titleLimit !== undefined ? `${titleCount}/${titleLimit}` : titleCount}
                                       </small>
                                     )}
                                   </span>
@@ -2294,7 +2969,7 @@ export default function Workspace() {
                                             ? t("wsLimitHint", t("wsVersionBody"), bodyCount, bodyLimit)
                                             : undefined
                                         }>
-                                        <AnimatedCounter value={bodyCount} max={bodyLimit} />
+                                        {bodyLimit !== undefined ? `${bodyCount}/${bodyLimit}` : bodyCount}
                                       </small>
                                     )}
                                   </span>
@@ -2324,7 +2999,9 @@ export default function Workspace() {
                                             ? t("wsLimitHint", t("wsTags"), currentTags.length, tagLimit)
                                             : undefined
                                         }>
-                                        <AnimatedCounter value={currentTags.length} max={tagLimit} />
+                                        {tagLimit !== undefined
+                                          ? `${currentTags.length}/${tagLimit}`
+                                          : currentTags.length}
                                       </small>
                                     )}
                                   </span>
@@ -2380,6 +3057,24 @@ export default function Workspace() {
                                 onClick={() => void copyArticle()}>
                                 <Copy size={14} />
                                 {t("wsCopyArticle")}
+                              </button>
+                            )}
+                            {!isEmpty && (
+                              <button
+                                type="button"
+                                data-variant="secondary"
+                                data-action="save-draft-as-pack"
+                                onClick={() => {
+                                  void handleSaveCurrentDraftAsPack({})
+                                    .then(() => {
+                                      toast.success(
+                                        isZhLocale ? "已存入素材库，随时可一键复用" : "Saved to Material Library",
+                                      );
+                                    })
+                                    .catch(report);
+                                }}>
+                                <BookmarkPlus size={14} aria-hidden="true" />
+                                {t("wsSaveAsMaterialPack")}
                               </button>
                             )}
                             <button
@@ -2458,6 +3153,57 @@ export default function Workspace() {
                                 </div>
                                 {draft.contentType === "podcast" && (
                                   <p className="pp-muted">{t("wsAIPodcastUnavailable")}</p>
+                                )}
+                                <div className="pp-ai-repurpose-bar" data-ai-repurpose-bar>
+                                  <select
+                                    data-field="workbench-voice-preset"
+                                    aria-label={isZhLocale ? "选择品牌人设" : "Select brand voice"}
+                                    value={selectedVoiceId}
+                                    onChange={(event) => {
+                                      const nextId = event.target.value;
+                                      setSelectedVoiceId(nextId);
+                                      const chosen = voicePresets.find((preset) => preset.id === nextId);
+                                      if (chosen?.defaultFirstComment && !draft.firstComment?.trim()) {
+                                        editor.update({ firstComment: chosen.defaultFirstComment });
+                                      }
+                                    }}>
+                                    <option value="">{isZhLocale ? "默认品牌口吻" : "Default Brand Voice"}</option>
+                                    {voicePresets.map((preset) => (
+                                      <option key={preset.id} value={preset.id}>
+                                        {preset.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    data-action="ai-repurpose-hooks"
+                                    disabled={repurposeBusy || (!draft.title.trim() && !draft.content.trim())}
+                                    onClick={() => void handleRunRepurpose("hooks")}>
+                                    <Wand2 size={13} aria-hidden="true" />
+                                    {isZhLocale ? "生成开头钩子" : "Generate Hooks"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-action="ai-repurpose-rewrite"
+                                    disabled={repurposeBusy || (!draft.title.trim() && !draft.content.trim())}
+                                    onClick={() => void handleRunRepurpose("repurpose")}>
+                                    {isZhLocale ? "按口吻改写" : "Repurpose"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-action="ai-repurpose-translate"
+                                    disabled={repurposeBusy || (!draft.title.trim() && !draft.content.trim())}
+                                    onClick={() => void handleRunRepurpose("translate")}>
+                                    {isZhLocale ? "双语互译" : "Translate"}
+                                  </button>
+                                </div>
+                                {repurposePreview && (
+                                  <div className="pp-notice" style={{ whiteSpace: "pre-wrap", marginTop: 8 }}>
+                                    <strong>
+                                      {isZhLocale ? "建议开头与改写参考：" : "Suggested hooks & rewrite:"}
+                                    </strong>
+                                    <div style={{ marginTop: 4 }}>{repurposePreview}</div>
+                                  </div>
                                 )}
                                 <WorkspaceLanguages
                                   draft={draft}
@@ -2862,6 +3608,88 @@ export default function Workspace() {
                             />
                           </div>
                         </details>
+                        <details data-advanced-publish-controls style={{ marginTop: 8 }}>
+                          <summary style={{ cursor: "pointer", fontSize: 13 }}>
+                            {isZhLocale
+                              ? `进阶设置：延迟追评链与平台专属选项（${followUpComments.length} 条追评）`
+                              : `Advanced: Delayed Follow-Up Comments & Channel Options (${followUpComments.length})`}
+                          </summary>
+                          <div className="pp-followup-chain">
+                            <p className="pp-muted" style={{ margin: 0, fontSize: 12 }}>
+                              {isZhLocale
+                                ? "可为排期任务追加多条延迟评论（主帖发出后按设定分钟数依次补发）。"
+                                : "Attach optional delayed follow-up comments to post minutes after the main publish."}
+                            </p>
+                            {followUpComments.map((item, idx) => (
+                              <div className="pp-followup-row" key={item.id}>
+                                <input
+                                  type="text"
+                                  value={item.content}
+                                  placeholder={
+                                    isZhLocale ? `第 ${idx + 2} 条追评内容…` : `Follow-up comment #${idx + 2}…`
+                                  }
+                                  onChange={(event) =>
+                                    setFollowUpComments((prev) =>
+                                      prev.map((row) =>
+                                        row.id === item.id ? { ...row, content: event.target.value } : row,
+                                      ),
+                                    )
+                                  }
+                                />
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={1440}
+                                  aria-label={isZhLocale ? "延迟分钟数" : "Delay in minutes"}
+                                  style={{ width: 84 }}
+                                  value={item.delayMinutes}
+                                  onChange={(event) =>
+                                    setFollowUpComments((prev) =>
+                                      prev.map((row) =>
+                                        row.id === item.id
+                                          ? { ...row, delayMinutes: Math.max(1, Number(event.target.value) || 10) }
+                                          : row,
+                                      ),
+                                    )
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  aria-label={isZhLocale ? "删除追评" : "Remove follow-up"}
+                                  onClick={() =>
+                                    setFollowUpComments((prev) => prev.filter((row) => row.id !== item.id))
+                                  }>
+                                  <X size={13} aria-hidden="true" />
+                                </button>
+                              </div>
+                            ))}
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                              <button
+                                type="button"
+                                data-action="add-followup-comment"
+                                onClick={() =>
+                                  setFollowUpComments((prev) => [
+                                    ...prev,
+                                    {
+                                      id: crypto.randomUUID(),
+                                      content: "",
+                                      delayMinutes: (prev.length + 1) * 15,
+                                    },
+                                  ])
+                                }>
+                                <Plus size={13} aria-hidden="true" />
+                                {isZhLocale ? "添加一条延迟追评" : "Add Follow-Up Comment"}
+                              </button>
+                              {platformOptionSources.length > 0 && (
+                                <span className="pp-muted" style={{ fontSize: 11 }}>
+                                  {isZhLocale
+                                    ? `当前平台可用动态选项：${platformOptionSources.join("、")}`
+                                    : `Channel options available: ${platformOptionSources.join(", ")}`}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </details>
                         {draft.scheduledPublishTime ? (
                           <p className="pp-muted">{t("wsScheduleNeedsConfirmation")}</p>
                         ) : null}
@@ -2934,126 +3762,383 @@ export default function Workspace() {
                 )}
                 {nav === "drafts" && (
                   <section>
-                    <div className="pp-heading">
-                      <div>
-                        <h1>{t("wsDrafts")}</h1>
-                        <p>{t("wsDraftsHelp")}</p>
-                      </div>
-                      <div className="pp-actions">
-                        <button
-                          type="button"
-                          className="pp-primary"
-                          onClick={() =>
-                            void editor
-                              .open(emptyDraft(draft.contentType))
-                              .then(() => setNav("workbench"))
-                              .catch(report)
-                          }>
-                          {t("wsNewDraft")}
-                        </button>
-                        <button type="button" data-variant="secondary" onClick={() => void exportDraft()}>
-                          {t("wsExport")}
-                        </button>
-                      </div>
+                    <div className="pp-subtabs" role="tablist" aria-label={isZhLocale ? "内容库视图" : "Library views"}>
+                      <button
+                        type="button"
+                        role="tab"
+                        data-action="subtab-drafts"
+                        aria-selected={draftsSubTab === "drafts"}
+                        onClick={() => setDraftsSubTab("drafts")}>
+                        <Files size={13} aria-hidden="true" style={{ display: "inline", marginRight: 5 }} />
+                        {t("wsDrafts")} ({drafts.length})
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        data-action="subtab-materials"
+                        aria-selected={draftsSubTab === "materials"}
+                        onClick={() => setDraftsSubTab("materials")}>
+                        <Layers size={13} aria-hidden="true" style={{ display: "inline", marginRight: 5 }} />
+                        {t("wsMaterialsTab")}
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        data-action="subtab-calendar"
+                        aria-selected={draftsSubTab === "calendar"}
+                        onClick={() => setDraftsSubTab("calendar")}>
+                        <Calendar size={13} aria-hidden="true" style={{ display: "inline", marginRight: 5 }} />
+                        {t("wsCalendarTab")}
+                      </button>
                     </div>
-                    <input
-                      type="search"
-                      className="pp-search"
-                      aria-label={t("wsSearchDrafts")}
-                      placeholder={t("wsSearchDrafts")}
-                      value={draftQuery}
-                      onChange={(event) => setDraftQuery(event.target.value)}
-                    />
-                    {drafts
-                      .filter((item) =>
-                        `${item.title} ${item.content}`.toLowerCase().includes(draftQuery.toLowerCase()),
-                      )
-                      .map((item) => (
-                        <div className="pp-draft-row" key={item.id}>
+
+                    {draftsSubTab === "materials" ? (
+                      <WorkspaceMaterials
+                        isEn={!isZhLocale}
+                        loading={materialsLoading}
+                        groups={mergedMaterialGroups}
+                        materials={materialsList}
+                        mediaAssets={mediaLibraryAssets}
+                        voicePresets={voicePresets}
+                        styleMemory={styleMemoryRules}
+                        canSaveCurrentDraft={Boolean(draft && (draft.title.trim() || draft.content.trim()))}
+                        onRefresh={refreshMaterialsAndVoice}
+                        onUseMaterial={async (pack) => {
+                          editor.update({
+                            title: pack.title,
+                            content: pack.content,
+                            tags: pack.tags,
+                            firstComment: pack.firstComment ?? draft.firstComment,
+                            ...(pack.targetPlatforms?.length
+                              ? { platforms: pack.targetPlatforms.filter((p) => byId.has(p)) }
+                              : {}),
+                          });
+                          setTagsInput(pack.tags.join(", "));
+                          setView("master");
+                          await navigate("workbench");
+                          toast.success(isZhLocale ? "已套用素材包到创作台" : "Applied material pack to Workbench");
+                        }}
+                        onPickOptimal={async ({ groupId, platform }) => {
+                          const effectivePlatform = platform || selected[0] || "DYNAMIC_X";
+                          const res = await callBridgeProxy<
+                            { material?: MaterialPack; pack?: MaterialPack } | MaterialPack
+                          >("POST", "/v1/materials/pick-optimal", {
+                            groupId,
+                            platform: effectivePlatform,
+                            contentType: draft.contentType,
+                          });
+                          if (res.ok && res.result) {
+                            const picked =
+                              "id" in res.result ? res.result : (res.result.material ?? res.result.pack ?? null);
+                            if (picked) return picked;
+                          }
+                          const candidates = materialsList
+                            .filter((p) => p.status === "active")
+                            .filter((p) => !groupId || p.groupId === groupId)
+                            .filter((p) => !p.maxUseCount || p.useCount < p.maxUseCount)
+                            .sort((a, b) => a.useCount - b.useCount);
+                          return candidates[0] ?? null;
+                        }}
+                        onSaveCurrentAsPack={handleSaveCurrentDraftAsPack}
+                        onDeleteMaterial={async (id) => {
+                          await callBridgeProxy("DELETE", `/v1/materials/${encodeURIComponent(id)}`);
+                          const next = materialsList.filter((item) => item.id !== id);
+                          setMaterialsList(next);
+                          writeLocalJson(LOCAL_MATERIALS_KEY, next);
+                        }}
+                        onArchiveMaterial={async (id, status) => {
+                          await callBridgeProxy("POST", `/v1/materials/${encodeURIComponent(id)}/archive`, { status });
+                          const next = materialsList.map((item) => (item.id === id ? { ...item, status } : item));
+                          setMaterialsList(next);
+                          writeLocalJson(LOCAL_MATERIALS_KEY, next);
+                        }}
+                        onToggleMediaFavorite={async (assetId, favorite) => {
+                          await callBridgeProxy("PATCH", `/v1/media-library/${encodeURIComponent(assetId)}`, {
+                            favorite,
+                          });
+                          setMediaLibraryAssets((prev) =>
+                            prev.map((item) => (item.id === assetId ? { ...item, favorite } : item)),
+                          );
+                        }}
+                        onDeleteMediaAsset={async (assetId) => {
+                          await callBridgeProxy("DELETE", `/v1/media-library/${encodeURIComponent(assetId)}`);
+                          setMediaLibraryAssets((prev) => prev.filter((item) => item.id !== assetId));
+                        }}
+                        onSaveVoicePreset={async (preset) => {
+                          const res = await callBridgeProxy<BrandVoicePreset>(
+                            "POST",
+                            "/v1/brand-voice/presets",
+                            preset,
+                          );
+                          const saved: BrandVoicePreset =
+                            res.ok && res.result?.id
+                              ? res.result
+                              : {
+                                  ...preset,
+                                  id: preset.id || `local-voice-${crypto.randomUUID().slice(0, 8)}`,
+                                  updatedAt: Date.now(),
+                                };
+                          const next = [saved, ...voicePresets.filter((item) => item.id !== saved.id)];
+                          setVoicePresets(next);
+                          writeLocalJson(LOCAL_VOICE_KEY, next);
+                        }}
+                        onDeleteVoicePreset={async (id) => {
+                          await callBridgeProxy("DELETE", `/v1/brand-voice/presets/${encodeURIComponent(id)}`);
+                          const next = voicePresets.filter((item) => item.id !== id);
+                          setVoicePresets(next);
+                          writeLocalJson(LOCAL_VOICE_KEY, next);
+                        }}
+                        onToggleStyleRule={async (id, enabled) => {
+                          await callBridgeProxy("PATCH", `/v1/style-memory/${encodeURIComponent(id)}`, { enabled });
+                          const next = styleMemoryRules.map((item) => (item.id === id ? { ...item, enabled } : item));
+                          setStyleMemoryRules(next);
+                          writeLocalJson(LOCAL_MEMORY_KEY, next);
+                        }}
+                        onAddStyleRule={async ({ rule, category }: { rule: string; category: StyleMemoryCategory }) => {
+                          const res = await callBridgeProxy<StyleMemoryRule>("POST", "/v1/style-memory", {
+                            rule,
+                            category,
+                          });
+                          const created: StyleMemoryRule =
+                            res.ok && res.result?.id
+                              ? res.result
+                              : {
+                                  id: `local-rule-${crypto.randomUUID().slice(0, 8)}`,
+                                  rule,
+                                  category,
+                                  enabled: true,
+                                  source: "manual",
+                                  createdAt: Date.now(),
+                                };
+                          const next = [created, ...styleMemoryRules];
+                          setStyleMemoryRules(next);
+                          writeLocalJson(LOCAL_MEMORY_KEY, next);
+                        }}
+                        onDeleteStyleRule={async (id) => {
+                          await callBridgeProxy("DELETE", `/v1/style-memory/${encodeURIComponent(id)}`);
+                          const next = styleMemoryRules.filter((item) => item.id !== id);
+                          setStyleMemoryRules(next);
+                          writeLocalJson(LOCAL_MEMORY_KEY, next);
+                        }}
+                        onDistillStyleMemory={async () => {
+                          const res = await callBridgeProxy<{ rules?: StyleMemoryRule[] }>(
+                            "POST",
+                            "/v1/style-memory/distill",
+                            {},
+                          );
+                          if (res.ok) {
+                            if (res.result && Array.isArray(res.result.rules) && res.result.rules.length > 0) {
+                              const byRuleId = new Map(styleMemoryRules.map((item) => [item.id, item]));
+                              for (const added of res.result.rules) {
+                                byRuleId.set(added.id, added);
+                              }
+                              const mergedRules = [...byRuleId.values()];
+                              setStyleMemoryRules(mergedRules);
+                              writeLocalJson(LOCAL_MEMORY_KEY, mergedRules);
+                            }
+                            await refreshMaterialsAndVoice();
+                            return;
+                          }
+                          const fallbackRule: StyleMemoryRule = {
+                            id: `local-distilled-${Date.now()}`,
+                            rule: isZhLocale
+                              ? "开头先亮出核心收获，正文分条说明并保留清晰互动提问。"
+                              : "Lead with one clear outcome, use numbered takeaways, and end with one reader question.",
+                            category: "structure",
+                            enabled: true,
+                            source: "distilled",
+                            createdAt: Date.now(),
+                          };
+                          const next = [fallbackRule, ...styleMemoryRules].slice(0, 20);
+                          setStyleMemoryRules(next);
+                          writeLocalJson(LOCAL_MEMORY_KEY, next);
+                        }}
+                      />
+                    ) : draftsSubTab === "calendar" ? (
+                      <WorkspaceCalendar
+                        jobs={calendarJobs}
+                        groups={snapshotGroups.map((g) => ({
+                          id: g.id,
+                          name: g.name,
+                          accountCount: g.accountCount,
+                          platforms: g.platforms,
+                        }))}
+                        isEn={!isZhLocale}
+                        loading={calendarLoading}
+                        onReschedule={async (jobId, newScheduledAtIso, keepTime) => {
+                          const res = await callBridgeProxy("POST", "/v1/queue/reschedule", {
+                            jobId,
+                            scheduledAt: newScheduledAtIso,
+                            preserveTimeOfDay: keepTime,
+                          });
+                          if (!res.ok) {
+                            const localMatch = drafts.find((d) => d.id === jobId);
+                            if (localMatch) {
+                              setCalendarJobs((prev) =>
+                                prev.map((j) => (j.id === jobId ? { ...j, scheduledAt: newScheduledAtIso } : j)),
+                              );
+                              return;
+                            }
+                            throw new Error(
+                              res.error || (isZhLocale ? "本地排期服务未在线" : "Local scheduler offline"),
+                            );
+                          }
+                          await refreshCalendarJobs();
+                        }}
+                        onToggleMode={async (jobId, mode) => {
+                          const res = await callBridgeProxy("POST", "/v1/queue/status-mode", { jobId, mode });
+                          if (!res.ok) {
+                            throw new Error(res.error || (isZhLocale ? "切换状态失败" : "Failed to switch mode"));
+                          }
+                          await refreshCalendarJobs();
+                        }}
+                        onEditJob={(job) => {
+                          const match = drafts.find((d) => d.id === job.id);
+                          if (match) {
+                            void editor
+                              .open(match)
+                              .then(() => navigate("workbench"))
+                              .catch(report);
+                          } else {
+                            void navigate("agents");
+                          }
+                        }}
+                        onCancelJob={async (jobId) => {
+                          await new Promise((resolve) => {
+                            chrome.runtime.sendMessage(
+                              { action: "POSTPILOT_AUTONOMOUS_QUEUE_ACTION", queueAction: "cancel", jobId },
+                              resolve,
+                            );
+                          });
+                          await refreshCalendarJobs();
+                        }}
+                        onRefresh={refreshCalendarJobs}
+                        onCreateForDate={handleCreatePostForDate}
+                      />
+                    ) : (
+                      <>
+                        <div className="pp-heading">
                           <div>
-                            <strong>{item.title || t("wsUntitled")}</strong>
-                            <p>
-                              {t(
-                                "wsDraftMeta",
-                                t(MODES[item.contentType]),
-                                dateLabel(item.updatedAt),
-                                item.version,
-                                item.platforms.length,
-                              )}
-                            </p>
-                            {item.publishResults?.length ? (
-                              <p className="pp-muted">
-                                {t("wsPublicationVersion", item.publicationVersion ?? item.version)} ·{" "}
-                                {t("wsPublicationResultsSaved")}
-                              </p>
-                            ) : null}
+                            <h1>{t("wsDrafts")}</h1>
+                            <p>{t("wsDraftsHelp")}</p>
                           </div>
-                          <div className="pp-draft-actions">
+                          <div className="pp-actions">
                             <button
                               type="button"
-                              data-variant="secondary"
+                              className="pp-primary"
                               onClick={() =>
                                 void editor
-                                  .open(item)
-                                  .then(() => {
-                                    setView("master");
-                                    setNav("workbench");
-                                    setChecked(false);
-                                  })
+                                  .open(emptyDraft(draft.contentType))
+                                  .then(() => setNav("workbench"))
                                   .catch(report)
                               }>
-                              {t("wsContinue")}
+                              {t("wsNewDraft")}
                             </button>
-                            <button
-                              type="button"
-                              data-variant="secondary"
-                              onClick={() =>
-                                void editor
-                                  .open({
-                                    ...item,
-                                    id: crypto.randomUUID(),
-                                    version: 0,
-                                    createdAt: Date.now(),
-                                    autoPublish: false,
-                                    status: "draft",
-                                    publicationVersion: undefined,
-                                    publishResults: undefined,
-                                    publishedAt: undefined,
-                                  })
-                                  .then(() => {
-                                    editor.update({ title: t("wsCopyTitle", item.title) });
-                                    setNav("workbench");
-                                  })
-                                  .catch(report)
-                              }>
-                              {t("wsDuplicate")}
-                            </button>
-                            <button
-                              type="button"
-                              data-variant="secondary"
-                              className="pp-danger"
-                              data-action="delete-draft"
-                              data-draft-id={item.id}
-                              aria-label={`${t("wsDraftDelete")}：${item.title || t("wsUntitled")}`}
-                              onClick={() => void deleteDraftFromList(item)}>
-                              <Trash2 size={14} aria-hidden="true" />
-                              <span>{t("wsDraftDelete")}</span>
+                            <button type="button" data-variant="secondary" onClick={() => void exportDraft()}>
+                              {t("wsExport")}
                             </button>
                           </div>
                         </div>
-                      ))}
-                    {drafts.length > 0 &&
-                      drafts.filter((item) =>
-                        `${item.title} ${item.content}`.toLowerCase().includes(draftQuery.toLowerCase()),
-                      ).length === 0 && (
-                        <div className="pp-empty">
-                          <p>{t("wsNoDraftMatches")}</p>
-                          <button type="button" data-action="clear-draft-search" onClick={() => setDraftQuery("")}>
-                            {t("wsClearDraftSearch")}
-                          </button>
-                        </div>
-                      )}
-                    {!drafts.length && <p className="pp-empty">{t("wsNoDrafts")}</p>}
+                        <input
+                          type="search"
+                          className="pp-search"
+                          aria-label={t("wsSearchDrafts")}
+                          placeholder={t("wsSearchDrafts")}
+                          value={draftQuery}
+                          onChange={(event) => setDraftQuery(event.target.value)}
+                        />
+                        {drafts
+                          .filter((item) =>
+                            `${item.title} ${item.content}`.toLowerCase().includes(draftQuery.toLowerCase()),
+                          )
+                          .map((item) => (
+                            <div className="pp-draft-row" key={item.id}>
+                              <div>
+                                <strong>{item.title || t("wsUntitled")}</strong>
+                                <p>
+                                  {t(
+                                    "wsDraftMeta",
+                                    t(MODES[item.contentType]),
+                                    dateLabel(item.updatedAt),
+                                    item.version,
+                                    item.platforms.length,
+                                  )}
+                                </p>
+                                {item.publishResults?.length ? (
+                                  <p className="pp-muted">
+                                    {t("wsPublicationVersion", item.publicationVersion ?? item.version)} ·{" "}
+                                    {t("wsPublicationResultsSaved")}
+                                  </p>
+                                ) : null}
+                              </div>
+                              <div className="pp-draft-actions">
+                                <button
+                                  type="button"
+                                  data-variant="secondary"
+                                  onClick={() =>
+                                    void editor
+                                      .open(item)
+                                      .then(() => {
+                                        setView("master");
+                                        setNav("workbench");
+                                        setChecked(false);
+                                      })
+                                      .catch(report)
+                                  }>
+                                  {t("wsContinue")}
+                                </button>
+                                <button
+                                  type="button"
+                                  data-variant="secondary"
+                                  onClick={() =>
+                                    void editor
+                                      .open({
+                                        ...item,
+                                        id: crypto.randomUUID(),
+                                        version: 0,
+                                        createdAt: Date.now(),
+                                        autoPublish: false,
+                                        status: "draft",
+                                        publicationVersion: undefined,
+                                        publishResults: undefined,
+                                        publishedAt: undefined,
+                                      })
+                                      .then(() => {
+                                        editor.update({ title: t("wsCopyTitle", item.title) });
+                                        setNav("workbench");
+                                      })
+                                      .catch(report)
+                                  }>
+                                  {t("wsDuplicate")}
+                                </button>
+                                <button
+                                  type="button"
+                                  data-variant="secondary"
+                                  className="pp-danger"
+                                  data-action="delete-draft"
+                                  data-draft-id={item.id}
+                                  aria-label={`${t("wsDraftDelete")}：${item.title || t("wsUntitled")}`}
+                                  onClick={() => void deleteDraftFromList(item)}>
+                                  <Trash2 size={14} aria-hidden="true" />
+                                  <span>{t("wsDraftDelete")}</span>
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        {drafts.length > 0 &&
+                          drafts.filter((item) =>
+                            `${item.title} ${item.content}`.toLowerCase().includes(draftQuery.toLowerCase()),
+                          ).length === 0 && (
+                            <div className="pp-empty">
+                              <p>{t("wsNoDraftMatches")}</p>
+                              <button type="button" data-action="clear-draft-search" onClick={() => setDraftQuery("")}>
+                                {t("wsClearDraftSearch")}
+                              </button>
+                            </div>
+                          )}
+                        {!drafts.length && <p className="pp-empty">{t("wsNoDrafts")}</p>}
+                      </>
+                    )}
                   </section>
                 )}
                 {nav === "channels" && (
@@ -3114,6 +4199,7 @@ export default function Workspace() {
                         .then(() => navigate("workbench"))
                         .catch(report);
                     }}
+                    onCreateForDate={handleCreatePostForDate}
                   />
                 )}
                 {nav === "settings" && (

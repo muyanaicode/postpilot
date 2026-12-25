@@ -4,6 +4,12 @@
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  createPinterestBoard,
+  listPinterestBoards,
+  listYouTubeAssignableCategories,
+  searchThreadsLocations,
+} from "../engines/official-apis.js";
 import { resolvePostPilotHome } from "../engines/wechat-mp.js";
 import { sanitizeWeixinChannelShortTitle } from "./adapt.js";
 import { getProfile } from "./profiles.js";
@@ -19,7 +25,7 @@ export interface PlatformMediaRules {
 }
 
 export interface PlatformSettingProperty {
-  type: "string" | "boolean" | "integer" | "number" | "array";
+  type: "string" | "boolean" | "integer" | "number" | "array" | "object";
   description: string;
   enum?: readonly string[];
   default?: unknown;
@@ -490,6 +496,17 @@ const PLATFORM_CATALOG: Record<string, PlatformCatalogEntry> = {
       categoryId: { type: "string", maxLength: 16, default: "28", description: "YouTube numeric category ID." },
       playlistId: { type: "string", maxLength: 120, description: "Optional playlist ID." },
       selfDeclaredMadeForKids: { type: "boolean", default: false, description: "COPPA audience flag." },
+      containsSyntheticMedia: {
+        type: "boolean",
+        default: false,
+        description: "Disclose altered or synthetic media (YouTube AI content disclosure).",
+      },
+      embeddable: { type: "boolean", default: true, description: "Allow embedding this video on external sites." },
+      notifySubscribers: {
+        type: "boolean",
+        default: true,
+        description: "Notify channel subscribers when the video goes live.",
+      },
       tags: { type: "array", items: { type: "string" }, description: "Video SEO tags." },
       signature: COMMON_SIGNATURE_PROP,
     },
@@ -543,6 +560,19 @@ const PLATFORM_CATALOG: Record<string, PlatformCatalogEntry> = {
         mediaScope: "video_only",
         description: "AI-generated disclosure (video posts only).",
       },
+      is_aigc: {
+        type: "boolean",
+        default: false,
+        description: "TikTok Content Posting API v2 AI-generated content (AIGC) disclosure.",
+      },
+      photo_cover_index: {
+        type: "integer",
+        minimum: 0,
+        maximum: 34,
+        default: 0,
+        mediaScope: "photo_only",
+        description: "Zero-based cover slide index for TikTok Photo Mode (photo posts only).",
+      },
       auto_add_music: {
         type: "boolean",
         default: false,
@@ -581,6 +611,26 @@ const PLATFORM_CATALOG: Record<string, PlatformCatalogEntry> = {
         enum: ["everyone", "following", "mentionedUsers", "subscribers", "verified"],
         default: "everyone",
         description: "Reply restriction setting.",
+      },
+      reply_settings: {
+        type: "string",
+        enum: ["everyone", "following", "mentionedUsers", "subscribers", "verified"],
+        default: "everyone",
+        description: "Official X API v2 reply_settings (alias of who_can_reply_post).",
+      },
+      poll: {
+        type: "object",
+        description: "Optional X poll ({ options: string[] (2-4), durationMinutes: integer (5-10080) }).",
+      },
+      made_with_ai: {
+        type: "boolean",
+        default: false,
+        description: "Disclose AI-generated content metadata on X.",
+      },
+      quote_tweet_id: {
+        type: "string",
+        maxLength: 32,
+        description: "Optional tweet ID or URL to quote.",
       },
       community: { type: "string", maxLength: 120, description: "Optional X Community URL or ID." },
       signature: COMMON_SIGNATURE_PROP,
@@ -651,7 +701,15 @@ const PLATFORM_CATALOG: Record<string, PlatformCatalogEntry> = {
         default: "post",
         description: "Instagram surface: feed post, reel (video only), or story.",
       },
+      mediaType: {
+        type: "string",
+        enum: ["IMAGE", "CAROUSEL", "REELS", "STORIES"],
+        default: "IMAGE",
+        description: "Instagram Graph API container mediaType.",
+      },
       collaborators: { type: "array", items: { type: "string" }, description: "Optional collaborator handles." },
+      alt_text: { type: "string", maxLength: 1000, description: "Accessibility alt text for image/carousel items." },
+      location_id: { type: "string", maxLength: 64, description: "Optional Instagram location/place ID." },
       signature: COMMON_SIGNATURE_PROP,
     },
   },
@@ -678,10 +736,43 @@ const PLATFORM_CATALOG: Record<string, PlatformCatalogEntry> = {
     properties: {
       reply_control: {
         type: "string",
-        enum: ["everyone", "accounts_you_follow", "mentioned_only"],
+        enum: ["everyone", "accounts_you_follow", "mentioned_only", "parent_post_author_only", "followers_only"],
         default: "everyone",
-        description: "Who can reply to this thread.",
+        description: "Who can reply to this thread (5 official Threads modes).",
       },
+      location_id: { type: "string", maxLength: 64, description: "Optional Threads location tag ID." },
+      alt_text: { type: "string", maxLength: 1000, description: "Accessibility alt text for media attachment." },
+      link_attachment: { type: "string", maxLength: 2048, description: "Optional URL attached as link preview card." },
+      reply_to_id: { type: "string", maxLength: 64, description: "Optional Threads post ID to reply to." },
+      quote_post_id: { type: "string", maxLength: 64, description: "Optional Threads post ID to quote." },
+      signature: COMMON_SIGNATURE_PROP,
+    },
+  },
+  pinterest: {
+    platformKey: "pinterest",
+    canonicalPlatformId: "DYNAMIC_PINTEREST",
+    profileKey: "DYNAMIC_PINTEREST",
+    nameZh: "Pinterest",
+    nameEn: "Pinterest",
+    defaultMaxLength: 500,
+    defaultTitleMax: 100,
+    defaultTagMax: 5,
+    mediaRules: {
+      requiresMedia: true,
+      supportsVideo: true,
+      supportsImages: true,
+      maxImages: 5,
+      acceptedImageTypes: DEFAULT_IMG_TYPES,
+      acceptedVideoTypes: DEFAULT_VID_TYPES,
+    },
+    rules: [
+      "Pinterest Pins require an image (2:3 vertical recommended) or <= 5m video plus a target boardId.",
+      "Supports Pinterest API v5 board listing, on-the-fly board creation, and post-publish Pin editing.",
+    ],
+    properties: {
+      boardId: { type: "string", maxLength: 120, description: "Target Pinterest Board ID." },
+      link: { type: "string", maxLength: 2048, description: "Destination URL linked from the Pin." },
+      altText: { type: "string", maxLength: 500, description: "Accessibility alt text for the Pin." },
       signature: COMMON_SIGNATURE_PROP,
     },
   },
@@ -707,6 +798,14 @@ const PLATFORM_CATALOG: Record<string, PlatformCatalogEntry> = {
     ],
     properties: {
       page_id: { type: "string", maxLength: 120, description: "Optional Facebook Page identifier." },
+      content_category: {
+        type: "string",
+        enum: ["feed", "photo", "video", "reel", "link"],
+        default: "feed",
+        description: "Facebook Page post category.",
+      },
+      link: { type: "string", maxLength: 2048, description: "Optional URL attached to the Facebook Page post." },
+      embeddable: { type: "boolean", default: true, description: "Allow embedding Facebook Page videos." },
       signature: COMMON_SIGNATURE_PROP,
     },
   },
@@ -757,6 +856,7 @@ export function resolvePlatformSettingsKey(platformOrId: string): string {
     return resolved;
   }
   const stripped = head.replace(/^(?:VIDEO|DYNAMIC|ARTICLE|PODCAST)_/i, "").toLowerCase();
+  if (stripped === "pin") return "pinterest";
   if (Object.prototype.hasOwnProperty.call(PLATFORM_CATALOG, stripped)) {
     return stripped;
   }
@@ -914,6 +1014,25 @@ export function validateAndMergePlatformSettings(
       } else if (prop.items?.type === "string" && !value.every((entry) => typeof entry === "string")) {
         errors.push(`Setting "${key}" must be an array of strings.`);
       }
+    } else if (prop.type === "object") {
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        errors.push(`Setting "${key}" must be an object.`);
+      } else if (key === "poll") {
+        const pollObj = value as Record<string, unknown>;
+        const opts = pollObj.options;
+        const dur = pollObj.durationMinutes;
+        if (
+          !Array.isArray(opts) ||
+          opts.length < 2 ||
+          opts.length > 4 ||
+          !opts.every((o) => typeof o === "string" && o.trim().length > 0)
+        ) {
+          errors.push(`Setting "poll.options" must contain 2 to 4 non-empty strings.`);
+        }
+        if (dur !== undefined && (typeof dur !== "number" || !Number.isInteger(dur) || dur < 5 || dur > 10_080)) {
+          errors.push(`Setting "poll.durationMinutes" must be an integer between 5 and 10080.`);
+        }
+      }
     }
 
     if (prop.mediaScope === "video_only" && context?.hasImages && !context?.hasVideo) {
@@ -926,8 +1045,13 @@ export function validateAndMergePlatformSettings(
     }
   }
 
-  if (schemaDoc.platformKey === "instagram" && base.post_type === "reel" && context?.hasImages && !context?.hasVideo) {
-    errors.push(`Instagram setting post_type="reel" requires a video asset.`);
+  if (
+    schemaDoc.platformKey === "instagram" &&
+    (base.post_type === "reel" || base.mediaType === "REELS") &&
+    context?.hasImages &&
+    !context?.hasVideo
+  ) {
+    errors.push(`Instagram setting post_type="reel" / mediaType="REELS" requires a video asset.`);
   }
   if (
     schemaDoc.platformKey === "bilibili" &&
@@ -1173,6 +1297,27 @@ export async function triggerPlatformIntegrationTool(
       });
       return { platformKey: schemaDoc.platformKey, method, output: res };
     }
+    case "getDynamicOptions": {
+      const source = typeof params.source === "string" ? params.source : "";
+      const res = await getDynamicOptionValues(schemaDoc.platformKey, source, {
+        query: typeof params.query === "string" ? params.query : undefined,
+        regionCode: typeof params.regionCode === "string" ? params.regionCode : undefined,
+        accountId: typeof params.accountId === "string" ? params.accountId : undefined,
+        live: typeof params.live === "boolean" ? params.live : undefined,
+      });
+      return { platformKey: schemaDoc.platformKey, method, output: res };
+    }
+    case "createDynamicOption": {
+      const source = typeof params.source === "string" ? params.source : "";
+      const payload =
+        params.payload && typeof params.payload === "object" && !Array.isArray(params.payload)
+          ? (params.payload as Record<string, unknown>)
+          : params;
+      const res = await createDynamicOptionValue(schemaDoc.platformKey, source, payload, {
+        accountId: typeof params.accountId === "string" ? params.accountId : undefined,
+      });
+      return { platformKey: schemaDoc.platformKey, method, output: res };
+    }
     default: {
       const available = schemaDoc.tools.map((t) => t.method);
       throw new Error(
@@ -1180,4 +1325,559 @@ export async function triggerPlatformIntegrationTool(
       );
     }
   }
+}
+
+// ---------- Native CN/Douyin Topic Insertion Offset Parser ----------
+
+export interface TopicInsertion {
+  raw: string;
+  title: string;
+  startOffset: number;
+  endOffset: number;
+  length: number;
+  cleanOffset: number;
+}
+
+export interface ParsedTopicInsertions {
+  rawBody: string;
+  cleanBody: string;
+  topics: string[];
+  insertions: TopicInsertion[];
+}
+
+export function parseTopicInsertionsFromBody(body: string): ParsedTopicInsertions {
+  const rawBody = typeof body === "string" ? body : "";
+  if (!rawBody) {
+    return { rawBody: "", cleanBody: "", topics: [], insertions: [] };
+  }
+
+  // Matches #topic or #topic# when preceded by start-of-string, whitespace, or CJK/Latin punctuation (never inside URLs)
+  const hashtagRe = /#([^\s#.,!?;:()[\]{}"'<>，。！？；：（）【】《》“”‘’、]{1,50})#?/gu;
+  const insertions: TopicInsertion[] = [];
+  const topicSet = new Set<string>();
+  const topics: string[] = [];
+
+  let cleanBody = "";
+  let cursor = 0;
+
+  for (const match of rawBody.matchAll(hashtagRe)) {
+    const startOffset = match.index ?? -1;
+    if (startOffset < 0) continue;
+    const prevChar = startOffset > 0 ? rawBody[startOffset - 1] : "";
+    if (prevChar && /[A-Za-z0-9/_=?&:-]/.test(prevChar)) {
+      // Skip URL fragments like https://example.com/path#anchor or word#1
+      continue;
+    }
+    const raw = match[0];
+    const title = (match[1] || "").trim();
+    if (!title) continue;
+    const endOffset = startOffset + raw.length;
+
+    cleanBody += rawBody.slice(cursor, startOffset);
+    const cleanOffset = cleanBody.length;
+    cursor = endOffset;
+
+    insertions.push({
+      raw,
+      title,
+      startOffset,
+      endOffset,
+      length: raw.length,
+      cleanOffset,
+    });
+    if (!topicSet.has(title)) {
+      topicSet.add(title);
+      topics.push(title);
+    }
+  }
+
+  cleanBody += rawBody.slice(cursor);
+  return { rawBody, cleanBody, topics, insertions };
+}
+
+// ---------- Dynamic Option Sources (Bilibili tid tree, YouTube categories, Pinterest boards, Threads locations) ----------
+
+export interface DynamicOptionSourceDescriptor {
+  platformKey: string;
+  source: string;
+  labelZh: string;
+  labelEn: string;
+  field: string;
+  supportsSearch: boolean;
+  supportsCreate: boolean;
+  requiresOfficialApi: boolean;
+}
+
+export interface DynamicOptionItem {
+  value: string;
+  label: string;
+  parentValue?: string;
+  parentLabel?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface DynamicOptionValuesResult {
+  ok: boolean;
+  platformKey: string;
+  source: string;
+  live: boolean;
+  options: DynamicOptionItem[];
+  tree?: Array<{ value: string; label: string; children: DynamicOptionItem[] }>;
+  hint?: string;
+  error?: string;
+}
+
+const BILIBILI_PARTITION_TREE: Array<{
+  id: string;
+  name: string;
+  children: Array<{ id: string; name: string }>;
+}> = [
+  {
+    id: "36",
+    name: "知识",
+    children: [
+      { id: "201", name: "科学科普" },
+      { id: "124", name: "社科·法律·心理" },
+      { id: "228", name: "人文历史" },
+      { id: "207", name: "财经商业" },
+      { id: "208", name: "校园学习" },
+      { id: "209", name: "职业职场" },
+      { id: "229", name: "设计·创意" },
+      { id: "122", name: "野生技能协会" },
+    ],
+  },
+  {
+    id: "188",
+    name: "科技",
+    children: [
+      { id: "95", name: "数码" },
+      { id: "230", name: "软件应用" },
+      { id: "231", name: "计算机技术" },
+      { id: "232", name: "科工机械" },
+      { id: "233", name: "极客DIY" },
+    ],
+  },
+  {
+    id: "160",
+    name: "生活",
+    children: [
+      { id: "138", name: "搞笑" },
+      { id: "250", name: "出行" },
+      { id: "251", name: "三农" },
+      { id: "239", name: "家居房产" },
+      { id: "161", name: "手工" },
+      { id: "162", name: "绘画" },
+      { id: "21", name: "日常" },
+    ],
+  },
+  {
+    id: "211",
+    name: "美食",
+    children: [
+      { id: "76", name: "美食制作" },
+      { id: "212", name: "美食侦探" },
+      { id: "213", name: "美食测评" },
+      { id: "214", name: "田园美食" },
+      { id: "215", name: "美食记录" },
+    ],
+  },
+  {
+    id: "4",
+    name: "游戏",
+    children: [
+      { id: "17", name: "单机游戏" },
+      { id: "171", name: "电子竞技" },
+      { id: "172", name: "手机游戏" },
+      { id: "65", name: "网络游戏" },
+    ],
+  },
+  {
+    id: "5",
+    name: "娱乐",
+    children: [
+      { id: "71", name: "综艺" },
+      { id: "241", name: "娱乐杂谈" },
+      { id: "242", name: "粉丝创作" },
+    ],
+  },
+  {
+    id: "181",
+    name: "影视",
+    children: [
+      { id: "182", name: "影视杂谈" },
+      { id: "183", name: "影视剪辑" },
+      { id: "85", name: "小剧场" },
+    ],
+  },
+  {
+    id: "3",
+    name: "音乐",
+    children: [
+      { id: "28", name: "原创音乐" },
+      { id: "31", name: "翻唱" },
+      { id: "59", name: "演奏" },
+      { id: "130", name: "音乐综合" },
+    ],
+  },
+  {
+    id: "223",
+    name: "汽车",
+    children: [
+      { id: "258", name: "汽车知识科普" },
+      { id: "227", name: "购车攻略" },
+      { id: "247", name: "新能源车" },
+    ],
+  },
+  {
+    id: "234",
+    name: "运动",
+    children: [
+      { id: "164", name: "健身" },
+      { id: "235", name: "篮球" },
+      { id: "249", name: "足球" },
+    ],
+  },
+  {
+    id: "155",
+    name: "时尚",
+    children: [
+      { id: "157", name: "美妆护肤" },
+      { id: "158", name: "穿搭" },
+      { id: "159", name: "时尚潮流" },
+    ],
+  },
+];
+
+const DYNAMIC_OPTION_SOURCES: Record<string, DynamicOptionSourceDescriptor[]> = {
+  bilibili: [
+    {
+      platformKey: "bilibili",
+      source: "partitions",
+      labelZh: "B站投稿分区",
+      labelEn: "Bilibili Partitions (tid)",
+      field: "tid",
+      supportsSearch: true,
+      supportsCreate: false,
+      requiresOfficialApi: false,
+    },
+  ],
+  youtube: [
+    {
+      platformKey: "youtube",
+      source: "categories",
+      labelZh: "YouTube 视频分类",
+      labelEn: "YouTube Assignable Categories",
+      field: "categoryId",
+      supportsSearch: true,
+      supportsCreate: false,
+      requiresOfficialApi: false,
+    },
+  ],
+  pinterest: [
+    {
+      platformKey: "pinterest",
+      source: "boards",
+      labelZh: "Pinterest 画板",
+      labelEn: "Pinterest Boards",
+      field: "boardId",
+      supportsSearch: true,
+      supportsCreate: true,
+      requiresOfficialApi: true,
+    },
+  ],
+  threads: [
+    {
+      platformKey: "threads",
+      source: "locations",
+      labelZh: "Threads 地点标签",
+      labelEn: "Threads Locations",
+      field: "location_id",
+      supportsSearch: true,
+      supportsCreate: false,
+      requiresOfficialApi: true,
+    },
+  ],
+};
+
+export function listDynamicOptionSources(platform: string): DynamicOptionSourceDescriptor[] {
+  const key = resolvePlatformSettingsKey(platform);
+  return DYNAMIC_OPTION_SOURCES[key] ? [...DYNAMIC_OPTION_SOURCES[key]] : [];
+}
+
+function filterDynamicOptions(options: DynamicOptionItem[], query?: string): DynamicOptionItem[] {
+  const q = (query || "").trim().toLowerCase();
+  if (!q) return options;
+  return options.filter(
+    (item) =>
+      item.label.toLowerCase().includes(q) ||
+      item.value.toLowerCase().includes(q) ||
+      (item.parentLabel || "").toLowerCase().includes(q),
+  );
+}
+
+export async function getDynamicOptionValues(
+  platform: string,
+  source: string,
+  opts?: {
+    query?: string;
+    regionCode?: string;
+    accountId?: string;
+    live?: boolean;
+    apiBaseUrl?: string;
+    tokenUrl?: string;
+    fetchFn?: typeof fetch;
+  },
+): Promise<DynamicOptionValuesResult> {
+  const platformKey = resolvePlatformSettingsKey(platform);
+  const normSource = String(source || "")
+    .trim()
+    .toLowerCase();
+
+  if (
+    platformKey === "bilibili" &&
+    (normSource === "partitions" || normSource === "tid" || normSource === "categories")
+  ) {
+    let rawTree = BILIBILI_PARTITION_TREE;
+    let live = false;
+
+    if (opts?.live === true) {
+      const fetchFn = opts.fetchFn ?? fetch;
+      const endpoint = opts.apiBaseUrl
+        ? `${opts.apiBaseUrl.replace(/\/+$/, "")}/x/vupre/web/archive/pre`
+        : "https://member.bilibili.com/x/vupre/web/archive/pre";
+      try {
+        const res = await fetchFn(endpoint, { method: "GET", signal: AbortSignal.timeout(8_000) });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            data?: {
+              typelist?: Array<{
+                id?: number | string;
+                name?: string;
+                children?: Array<{ id?: number | string; name?: string }>;
+              }>;
+            };
+          };
+          const typelist = data?.data?.typelist;
+          if (Array.isArray(typelist) && typelist.length > 0) {
+            const parsed = typelist
+              .map((parent) => ({
+                id: String(parent.id ?? ""),
+                name: String(parent.name ?? ""),
+                children: Array.isArray(parent.children)
+                  ? parent.children
+                      .map((c) => ({ id: String(c.id ?? ""), name: String(c.name ?? "") }))
+                      .filter((c) => Boolean(c.id && c.name))
+                  : [],
+              }))
+              .filter((p) => Boolean(p.id && p.name && p.children.length > 0));
+            if (parsed.length > 0) {
+              rawTree = parsed;
+              live = true;
+            }
+          }
+        }
+      } catch {
+        // Gracefully fall back to curated static Bilibili partition tree
+      }
+    }
+
+    const tree = rawTree.map((parent) => ({
+      value: parent.id,
+      label: parent.name,
+      children: parent.children.map((child) => ({
+        value: child.id,
+        label: `${parent.name} -> ${child.name}`,
+        parentValue: parent.id,
+        parentLabel: parent.name,
+        meta: { tid: Number(child.id), shortName: child.name },
+      })),
+    }));
+    const flat = filterDynamicOptions(
+      tree.flatMap((group) => group.children),
+      opts?.query,
+    );
+    return {
+      ok: true,
+      platformKey,
+      source: "partitions",
+      live,
+      options: flat,
+      tree,
+    };
+  }
+
+  if (platformKey === "youtube" && (normSource === "categories" || normSource === "categoryid")) {
+    const res = await listYouTubeAssignableCategories(opts?.regionCode ?? "US", {
+      accountId: opts?.accountId,
+      apiBaseUrl: opts?.apiBaseUrl,
+      tokenUrl: opts?.tokenUrl,
+      fetchFn: opts?.fetchFn,
+    });
+    const options = filterDynamicOptions(
+      res.categories.map((c) => ({
+        value: c.id,
+        label: c.title,
+        meta: { assignable: c.assignable, regionCode: res.regionCode },
+      })),
+      opts?.query,
+    );
+    return {
+      ok: true,
+      platformKey,
+      source: "categories",
+      live: res.source === "official_api",
+      options,
+      ...(res.error ? { hint: `Using curated fallback categories (${res.error}).` } : {}),
+    };
+  }
+
+  if (platformKey === "pinterest" && (normSource === "boards" || normSource === "boardid")) {
+    const res = await listPinterestBoards({
+      accountId: opts?.accountId,
+      apiBaseUrl: opts?.apiBaseUrl,
+      tokenUrl: opts?.tokenUrl,
+      fetchFn: opts?.fetchFn,
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        platformKey,
+        source: "boards",
+        live: false,
+        options: [],
+        error: res.error?.message || "Pinterest official API is not configured.",
+        hint: "Configure Pinterest Official API credentials to list or create Boards.",
+      };
+    }
+    const options = filterDynamicOptions(
+      res.boards.map((b) => ({
+        value: b.id,
+        label: b.name,
+        meta: { privacy: b.privacy, ...(b.pinCount !== undefined ? { pinCount: b.pinCount } : {}) },
+      })),
+      opts?.query,
+    );
+    return { ok: true, platformKey, source: "boards", live: true, options };
+  }
+
+  if (platformKey === "threads" && (normSource === "locations" || normSource === "location_id")) {
+    const query = (opts?.query || "").trim();
+    if (!query) {
+      return {
+        ok: true,
+        platformKey,
+        source: "locations",
+        live: false,
+        options: [],
+        hint: "Provide a search query to look up Threads locations.",
+      };
+    }
+    const res = await searchThreadsLocations(query, {
+      accountId: opts?.accountId,
+      apiBaseUrl: opts?.apiBaseUrl,
+      tokenUrl: opts?.tokenUrl,
+      fetchFn: opts?.fetchFn,
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        platformKey,
+        source: "locations",
+        live: false,
+        options: [],
+        error: res.error?.message || "Threads location search failed.",
+      };
+    }
+    return {
+      ok: true,
+      platformKey,
+      source: "locations",
+      live: true,
+      options: res.locations.map((loc) => ({
+        value: loc.id,
+        label: [loc.name, loc.city, loc.country].filter(Boolean).join(" · "),
+        meta: { address: loc.address, city: loc.city, country: loc.country },
+      })),
+    };
+  }
+
+  return {
+    ok: false,
+    platformKey,
+    source: normSource,
+    live: false,
+    options: [],
+    error: `DYNAMIC_OPTION_SOURCE_UNSUPPORTED: "${source}" is not available on "${platformKey}".`,
+  };
+}
+
+export async function createDynamicOptionValue(
+  platform: string,
+  source: string,
+  payload: Record<string, unknown>,
+  opts?: {
+    accountId?: string;
+    apiBaseUrl?: string;
+    tokenUrl?: string;
+    fetchFn?: typeof fetch;
+  },
+): Promise<{
+  ok: boolean;
+  platformKey: string;
+  source: string;
+  created?: DynamicOptionItem;
+  error?: string;
+}> {
+  const platformKey = resolvePlatformSettingsKey(platform);
+  const normSource = String(source || "")
+    .trim()
+    .toLowerCase();
+
+  if (platformKey === "pinterest" && (normSource === "boards" || normSource === "boardid")) {
+    const name = typeof payload.name === "string" ? payload.name.trim() : "";
+    if (!name) {
+      return {
+        ok: false,
+        platformKey,
+        source: "boards",
+        error: "INVALID_INPUT: Pinterest board name is required.",
+      };
+    }
+    const privacyRaw = typeof payload.privacy === "string" ? payload.privacy.trim().toUpperCase() : "PUBLIC";
+    const privacy: "PUBLIC" | "PROTECTED" | "SECRET" =
+      privacyRaw === "SECRET" || privacyRaw === "PROTECTED" ? privacyRaw : "PUBLIC";
+    const description = typeof payload.description === "string" ? payload.description.trim() : undefined;
+    const res = await createPinterestBoard(name, privacy, {
+      description,
+      accountId: opts?.accountId,
+      apiBaseUrl: opts?.apiBaseUrl,
+      tokenUrl: opts?.tokenUrl,
+      fetchFn: opts?.fetchFn,
+    });
+    if (!res.ok || !res.board) {
+      return {
+        ok: false,
+        platformKey,
+        source: "boards",
+        error: res.error?.message || "Failed to create Pinterest board.",
+      };
+    }
+    return {
+      ok: true,
+      platformKey,
+      source: "boards",
+      created: {
+        value: res.board.id,
+        label: res.board.name,
+        meta: { privacy: res.board.privacy, ...(res.board.description ? { description: res.board.description } : {}) },
+      },
+    };
+  }
+
+  return {
+    ok: false,
+    platformKey,
+    source: normSource,
+    error: `DYNAMIC_OPTION_CREATE_UNSUPPORTED: creating "${source}" on "${platformKey}" is not supported.`,
+  };
 }

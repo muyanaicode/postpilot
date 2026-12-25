@@ -1030,3 +1030,338 @@ export async function bridgePostComment(payload: {
     body: JSON.stringify(payload),
   });
 }
+
+// ---- Clean-Room Creator Studio Client Methods ----
+
+export async function bridgeMaterialsList(filter?: {
+  groupId?: string;
+  status?: string;
+  platform?: string;
+  contentType?: string;
+  search?: string;
+}): Promise<Record<string, unknown>> {
+  const qs = new URLSearchParams();
+  if (filter?.groupId) qs.set("groupId", filter.groupId);
+  if (filter?.status) qs.set("status", filter.status);
+  if (filter?.platform) qs.set("platform", filter.platform);
+  if (filter?.contentType) qs.set("contentType", filter.contentType);
+  if (filter?.search) qs.set("search", filter.search);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/materials${suffix}`);
+}
+
+export async function bridgeMaterialSave(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/materials", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeMaterialDelete(id: string): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/materials/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function bridgeMaterialArchive(
+  id: string,
+  status: "active" | "archived" = "archived",
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/materials/${encodeURIComponent(id)}/archive`, {
+    method: "POST",
+    body: JSON.stringify({ status }),
+  });
+}
+
+export async function bridgeMaterialRecordUse(id: string): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/materials/${encodeURIComponent(id)}/use`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function bridgeMaterialPickOptimal(input: {
+  groupId?: string;
+  platform?: string;
+  contentType?: string;
+  excludeMaterialIds?: string[];
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/materials/pick-optimal", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function bridgeMediaLibraryList(filter?: {
+  groupId?: string;
+  kind?: string;
+  favorite?: boolean;
+  search?: string;
+}): Promise<Record<string, unknown>> {
+  const qs = new URLSearchParams();
+  if (filter?.groupId) qs.set("groupId", filter.groupId);
+  if (filter?.kind) qs.set("kind", filter.kind);
+  if (filter?.favorite !== undefined) qs.set("favorite", String(filter.favorite));
+  if (filter?.search) qs.set("search", filter.search);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/media-library${suffix}`);
+}
+
+export async function bridgeMediaLibraryAdd(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/media-library", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeMediaLibraryUpdate(
+  id: string,
+  patch: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/media-library/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function bridgeMediaLibraryDelete(id: string): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/media-library/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function bridgeMediaLibraryTransfer(payload: {
+  assetIds: string[];
+  targetGroupId: string;
+  mode: "move" | "copy";
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/media-library/transfer", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeBrandVoiceGet(groupId?: string): Promise<Record<string, unknown>> {
+  const qs = groupId ? `?groupId=${encodeURIComponent(groupId)}` : "";
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/brand-voice${qs}`);
+}
+
+export async function bridgeBrandVoiceSavePreset(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/brand-voice/presets", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeBrandVoiceDeletePreset(id: string): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/brand-voice/presets/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function bridgeStyleMemoryAdd(payload: {
+  groupId?: string;
+  category: string;
+  rule: string;
+  enabled?: boolean;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/style-memory", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeStyleMemoryUpdate(
+  id: string,
+  patch: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/style-memory/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function bridgeStyleMemoryDelete(id: string): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/style-memory/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function bridgeStyleMemoryDistill(payload?: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/style-memory/distill", {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+export async function bridgeAiRepurpose(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/ai/repurpose", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeAiSubtitles(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/ai/subtitles", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeLimitsIntersect(payload: {
+  platforms: string[];
+  mediaMeta?: Record<string, unknown>;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/limits/intersect", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeLlmGetConfig(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/llm/config");
+}
+
+export async function bridgeLlmSaveConfig(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/llm/config", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeCalendarView(params?: {
+  startDate?: string;
+  endDate?: string;
+  view?: "month" | "week";
+  groupId?: string;
+  platform?: string;
+  timezoneOffsetMinutes?: number;
+}): Promise<Record<string, unknown>> {
+  const qs = new URLSearchParams();
+  if (params?.startDate) qs.set("startDate", params.startDate);
+  if (params?.endDate) qs.set("endDate", params.endDate);
+  if (params?.view) qs.set("view", params.view);
+  if (params?.groupId) qs.set("groupId", params.groupId);
+  if (params?.platform) qs.set("platform", params.platform);
+  if (params?.timezoneOffsetMinutes !== undefined) {
+    qs.set("timezoneOffsetMinutes", String(params.timezoneOffsetMinutes));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/calendar${suffix}`);
+}
+
+export async function bridgeQueueReschedule(payload: {
+  jobId: string;
+  scheduledAt: string | number;
+  preserveTimeOfDay?: boolean;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/queue/reschedule", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeQueueUpdatePublished(payload: {
+  jobId: string;
+  title?: string;
+  content?: string;
+  description?: string;
+  tags?: string[];
+  categoryId?: string;
+  privacyStatus?: "public" | "unlisted" | "private";
+  boardId?: string;
+  link?: string;
+  altText?: string;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/queue/update-published", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeQueueRecoverablePaused(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/queue/recoverable-paused");
+}
+
+export async function bridgeAnalyticsSnapshots(params?: {
+  platform?: string;
+  accountId?: string;
+  accountKey?: string;
+  workId?: string;
+  jobId?: string;
+  groupId?: string;
+  days?: number;
+}): Promise<Record<string, unknown>> {
+  const qs = new URLSearchParams();
+  if (params?.platform) qs.set("platform", params.platform);
+  if (params?.accountId) qs.set("accountId", params.accountId);
+  if (params?.accountKey) qs.set("accountKey", params.accountKey);
+  if (params?.workId) qs.set("workId", params.workId);
+  if (params?.jobId) qs.set("jobId", params.jobId);
+  if (params?.groupId) qs.set("groupId", params.groupId);
+  if (params?.days !== undefined) qs.set("days", String(params.days));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/analytics/snapshots${suffix}`);
+}
+
+export async function bridgeAnalyticsRefresh(payload: {
+  platform: string;
+  accountId?: string;
+  workId?: string;
+  jobId?: string;
+  groupId?: string;
+  force?: boolean;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/analytics/refresh", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeOfficialApiHealth(params?: {
+  provider?: string;
+  accountId?: string;
+  probeRemote?: boolean;
+}): Promise<Record<string, unknown>> {
+  const qs = new URLSearchParams();
+  if (params?.provider) qs.set("provider", params.provider);
+  if (params?.accountId) qs.set("accountId", params.accountId);
+  if (params?.probeRemote) qs.set("probeRemote", "true");
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/official-apis/health${suffix}`);
+}
+
+export async function bridgePlatformOptionSources(platform: string): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(
+    await ensureBridge(),
+    `/v1/platform-options/sources?platform=${encodeURIComponent(platform)}`,
+  );
+}
+
+export async function bridgePlatformOptionValues(params: {
+  platform: string;
+  source: string;
+  query?: string;
+  regionCode?: string;
+  accountId?: string;
+  live?: boolean;
+}): Promise<Record<string, unknown>> {
+  const qs = new URLSearchParams({ platform: params.platform, source: params.source });
+  if (params.query) qs.set("query", params.query);
+  if (params.regionCode) qs.set("regionCode", params.regionCode);
+  if (params.accountId) qs.set("accountId", params.accountId);
+  if (params.live) qs.set("live", "true");
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/platform-options/values?${qs.toString()}`);
+}
+
+export async function bridgePlatformOptionCreate(payload: {
+  platform: string;
+  source: string;
+  payload: Record<string, unknown>;
+  accountId?: string;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/platform-options/create", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}

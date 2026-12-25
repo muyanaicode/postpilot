@@ -1,8 +1,9 @@
 import type { AccountInfo } from "~sync/common";
 import {
+  AccountProbeIndeterminateError,
   type TabExtractedAccount,
-  probeOpenTabAccountFallback,
-  probeSilentTabAccountFallback,
+  probeOpenTabAccountDetailed,
+  probeSilentTabAccountDetailed,
 } from "./tab-probe-helper";
 
 async function extractXAccountFromTab(): Promise<TabExtractedAccount> {
@@ -153,11 +154,12 @@ async function extractXAccountFromTab(): Promise<TabExtractedAccount> {
 
 export async function getXAccountInfo(): Promise<AccountInfo | null> {
   // 1) Open-tab first (~150ms when x.com / twitter.com is already open; avoids 5s SW fetch penalty)
-  const fromTab = await probeOpenTabAccountFallback(
+  const openOutcome = await probeOpenTabAccountDetailed(
     ["https://x.com/*", "https://twitter.com/*"],
     extractXAccountFromTab,
   );
-  if (fromTab) return { ...fromTab, provider: "x" };
+  if (openOutcome.status === "authenticated") return { ...openOutcome.account, provider: "x" };
+  if (openOutcome.status === "logged_out") return null;
 
   // 2) Service Worker HTML fetch (3s cap so silent-tab fallback still has ample budget)
   try {
@@ -257,12 +259,14 @@ export async function getXAccountInfo(): Promise<AccountInfo | null> {
   }
 
   // 3) Silent background tab probe with probeWhileLoading for heavy infinite-scroll SPA
-  const silentTab = await probeSilentTabAccountFallback("https://x.com/home", extractXAccountFromTab, {
+  const silentOutcome = await probeSilentTabAccountDetailed("https://x.com/home", extractXAccountFromTab, {
     timeoutMs: 10_500,
     initialDelayMs: 400,
     maxAttempts: 12,
     intervalMs: 500,
     probeWhileLoading: true,
   });
-  return silentTab ? { ...silentTab, provider: "x" } : null;
+  if (silentOutcome.status === "authenticated") return { ...silentOutcome.account, provider: "x" };
+  if (silentOutcome.status === "logged_out") return null;
+  throw new AccountProbeIndeterminateError("x", silentOutcome.reason);
 }

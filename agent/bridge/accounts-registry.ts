@@ -629,6 +629,7 @@ export class ConnectedAccountsRegistry {
     profileLabel?: string;
     probedAccounts: Record<string, ProbedAccountInput>;
     unconfirmedKeys?: string[];
+    indeterminateKeys?: string[];
     userAgent?: string;
   }): Promise<void> {
     if (isAutomationBrowserUserAgent(input.userAgent)) return;
@@ -650,7 +651,10 @@ export class ConnectedAccountsRegistry {
       lastSeenAt: now,
     };
 
-    const unconfirmed = new Set((input.unconfirmedKeys ?? []).map(normalizeAccountKey).filter(Boolean));
+    const indeterminate = new Set((input.indeterminateKeys ?? []).map(normalizeAccountKey).filter(Boolean));
+    const unconfirmed = new Set(
+      (input.unconfirmedKeys ?? []).map(normalizeAccountKey).filter((k) => Boolean(k) && !indeterminate.has(k)),
+    );
     const seenIdsForProfile = new Set<string>();
 
     for (const [rawKey, info] of Object.entries(input.probedAccounts || {})) {

@@ -1,7 +1,7 @@
 {
   "name": "__MSG_extensionName__",
   "displayName": "__MSG_extensionDisplayName__",
-  "version": "1.0.9",
+  "version": "1.1.0",
   "description": "__MSG_extensionDescription__",
   "author": "PaibaoWork / PulseAgent",
   "bin": {
@@ -16,6 +16,10 @@
     "icons:build": "node scripts/build-brand-icons.mjs",
     "verify:v1": "node scripts/verify-v1-cleanroom.mjs && node scripts/e2e/v1-acceptance.mjs",
     "build": "plasmo build && plasmo package",
+    "cws:auth": "node scripts/cws-publish.mjs auth",
+    "cws:status": "node scripts/cws-publish.mjs status",
+    "cws:upload": "node scripts/cws-publish.mjs upload",
+    "cws:publish": "node scripts/cws-publish.mjs publish",
     "package": "plasmo package",
     "agent:build": "tsc -p agent/tsconfig.json",
     "agent:bridge": "node agent/dist/bridge/server.js",

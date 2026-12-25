@@ -13,21 +13,79 @@ import { basename, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { sanitizeWeixinChannelShortTitle } from "../core/adapt.js";
 import {
+  type CoverResolutionTier,
+  type MediaConstraintMeta,
+  type RepurposeMode,
+  calcEffectiveLimitsDetailed,
+  clearLlmConfig,
+  generateSrtSubtitles,
+  getLlmConfigSummary,
+  repurposeWithAI,
+  saveLlmConfig,
+} from "../core/ai-repurpose.js";
+import {
+  type StyleMemoryCategory,
+  buildVoiceSystemAddendum,
+  createStyleMemoryRule,
+  deleteStyleMemoryRule,
+  deleteVoicePreset,
+  distillStyleMemory,
+  listStyleMemoryRules,
+  listVoicePresets,
+  updateStyleMemoryRule,
+  upsertVoicePreset,
+} from "../core/brand-voice.js";
+import {
+  buildCalendarView,
+  getAccountMetricsSummary,
+  getWorkMetricsSummary,
+  recordAccountSnapshot,
+  recordWorkSnapshot,
+  runDedupedRefresh,
+} from "../core/calendar-analytics.js";
+import {
+  type MaterialContentType,
+  type MediaAssetKind,
+  addMediaAsset,
+  createMaterialGroup,
+  createMaterialPack,
+  createMediaGroup,
+  deleteMaterialPack,
+  deleteMediaAssetsByFilter,
+  getMaterialLibrarySummary,
+  getMaterialPack,
+  listMaterialGroups,
+  listMaterialPacks,
+  listMediaAssets,
+  listMediaGroups,
+  pickOptimalMaterial,
+  recordMaterialUse,
+  transferMediaAssets,
+  updateMaterialPack,
+  updateMediaAsset,
+} from "../core/material-library.js";
+import {
   checkEvergreenEligibility,
+  createDynamicOptionValue,
+  getDynamicOptionValues,
   getPlatformIntegrationSettings,
+  listDynamicOptionSources,
   listEvergreenHistory,
   listPlatformIntegrationSettings,
   recordEvergreenDispatch,
+  resolvePlatformSettingsKey,
   triggerPlatformIntegrationTool,
 } from "../core/platform-settings.js";
 import { listPlatformRateLimits } from "../core/rate-limits.js";
 import { type BiliupPublishInput, executeBiliupPublish } from "../engines/biliup.js";
 import { type CdpStepAction, executeCdpActions } from "../engines/cdp.js";
 import {
+  checkOfficialApiHealth,
   deleteLocalOfficialApiConfig,
   executeLocalOfficialApiPublish,
   executeOfficialApiComment,
   extractOfficialTargetId,
+  fetchOfficialMetrics,
   getLocalOfficialApiConfigSummary,
   isLocalOfficialApiConfiguredForPlatform,
   resolveOfficialProviderForPlatform,
@@ -855,9 +913,35 @@ async function loadConfig(): Promise<void> {
   }
 }
 
+const EXTENSION_PROXY_ALLOWED_PATTERNS: readonly RegExp[] = [
+  /^\/v1\/materials(?:\/pick-optimal|\/[A-Za-z0-9._-]+(?:\/(?:archive|use))?)?$/,
+  /^\/v1\/media-library(?:\/(?:transfer|delete-by-filter|[A-Za-z0-9._-]+))?$/,
+  /^\/v1\/brand-voice(?:\/presets(?:\/[A-Za-z0-9._-]+)?)?$/,
+  /^\/v1\/style-memory(?:\/distill|\/[A-Za-z0-9._-]+)?$/,
+  /^\/v1\/ai\/repurpose$/,
+  /^\/v1\/limits\/intersect$/,
+  /^\/v1\/calendar$/,
+  /^\/v1\/queue\/(?:reschedule|update-published|recoverable-paused|status-mode)$/,
+  /^\/v1\/analytics\/(?:snapshots|refresh)$/,
+  /^\/v1\/official-apis\/health$/,
+  /^\/v1\/platform-options\/(?:sources|values|create)$/,
+];
+
 function authorized(req: IncomingMessage): boolean {
   const header = req.headers.authorization;
   return typeof header === "string" && header.startsWith("Bearer ") && header.slice(7) === clientToken;
+}
+
+function authorizedOrPairedExtension(req: IncomingMessage, url: URL, path: string): boolean {
+  if (authorized(req)) return true;
+  if (!EXTENSION_PROXY_ALLOWED_PATTERNS.some((pattern) => pattern.test(path))) return false;
+  const header = req.headers.authorization;
+  const bearerKey = typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  const queryKey = (url.searchParams.get("key") || "").trim();
+  const session = (bearerKey ? findSessionByKey(bearerKey) : null) ?? (queryKey ? findSessionByKey(queryKey) : null);
+  if (!session) return false;
+  session.lastContact = Date.now();
+  return true;
 }
 
 function dispatch(session: ExtensionSession, command: ExtensionCommand): void {
@@ -1393,6 +1477,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const unconfirmedKeys = Array.isArray(body.unconfirmedKeys)
       ? body.unconfirmedKeys.filter((k): k is string => typeof k === "string")
       : [];
+    const indeterminateKeys = Array.isArray(body.indeterminateKeys)
+      ? body.indeterminateKeys.filter((k): k is string => typeof k === "string")
+      : [];
     const bodyProfileId =
       typeof body.profileId === "string" && body.profileId.trim() ? sanitizeProfileId(body.profileId) : "";
     if (
@@ -1402,12 +1489,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     ) {
       session.profileLabel = body.profileLabel.trim().slice(0, 48);
     }
-    if (Object.keys(probedAccounts).length > 0 || unconfirmedKeys.length > 0) {
+    if (Object.keys(probedAccounts).length > 0 || unconfirmedKeys.length > 0 || indeterminateKeys.length > 0) {
       await accountsRegistry.syncProfileProbedAccounts({
         profileId: session.profileId,
         profileLabel: session.profileLabel,
         probedAccounts,
         unconfirmedKeys,
+        indeterminateKeys,
         userAgent: session.userAgent,
       });
     }
@@ -1619,7 +1707,19 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       clientSecret: typeof body.clientSecret === "string" ? body.clientSecret : undefined,
       accessToken: typeof body.accessToken === "string" ? body.accessToken : undefined,
       refreshToken: typeof body.refreshToken === "string" ? body.refreshToken : undefined,
+      tokenExpiresAtMs: typeof body.tokenExpiresAtMs === "number" ? body.tokenExpiresAtMs : undefined,
       authorUrn: typeof body.authorUrn === "string" ? body.authorUrn : undefined,
+      openId: typeof body.openId === "string" ? body.openId : undefined,
+      igUserId: typeof body.igUserId === "string" ? body.igUserId : undefined,
+      threadsUserId: typeof body.threadsUserId === "string" ? body.threadsUserId : undefined,
+      pageId: typeof body.pageId === "string" ? body.pageId : undefined,
+      pageName: typeof body.pageName === "string" ? body.pageName : undefined,
+      defaultBoardId:
+        typeof body.defaultBoardId === "string"
+          ? body.defaultBoardId
+          : typeof body.boardId === "string"
+            ? body.boardId
+            : undefined,
       privacyStatus:
         body.privacyStatus === "public" || body.privacyStatus === "unlisted" || body.privacyStatus === "private"
           ? body.privacyStatus
@@ -1691,8 +1791,713 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
 
-  if (!authorized(req)) {
+  if (!authorizedOrPairedExtension(req, url, path)) {
     json(res, 401, { ok: false, error: { code: "UNAUTHORIZED", message: "Missing or invalid bearer token." } });
+    return;
+  }
+
+  // ---- Clean-Room Creator Studio Endpoints: Materials, Media Library, Brand Voice, AI Repurpose, Calendar, Analytics ----
+  if (req.method === "GET" && path === "/v1/materials") {
+    const groupId = url.searchParams.get("groupId") || undefined;
+    const rawStatus = url.searchParams.get("status");
+    const status = rawStatus === "active" || rawStatus === "archived" ? rawStatus : undefined;
+    const platform = url.searchParams.get("platform") || undefined;
+    const rawCt = url.searchParams.get("contentType");
+    const contentType =
+      rawCt === "dynamic" || rawCt === "article" || rawCt === "video" || rawCt === "podcast" ? rawCt : undefined;
+    const search = url.searchParams.get("search") || undefined;
+    const items = listMaterialPacks({ groupId, status, platform, contentType, search });
+    json(res, 200, {
+      ok: true,
+      result: {
+        items,
+        packs: items,
+        groups: listMaterialGroups(),
+        summary: getMaterialLibrarySummary(),
+      },
+    });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/materials") {
+    const body = await readBody(req);
+    if (body.action === "create_group") {
+      const group = createMaterialGroup({
+        name: typeof body.name === "string" ? body.name : "",
+        description: typeof body.description === "string" ? body.description : undefined,
+        brandGroupId: typeof body.brandGroupId === "string" ? body.brandGroupId : undefined,
+        defaultVoicePresetId: typeof body.defaultVoicePresetId === "string" ? body.defaultVoicePresetId : undefined,
+        defaultPlatforms: Array.isArray(body.defaultPlatforms) ? body.defaultPlatforms.map(String) : undefined,
+      });
+      json(res, 200, { ok: true, result: group });
+      return;
+    }
+    const existingId = typeof body.id === "string" && body.id.trim() ? body.id.trim() : "";
+    const contentType =
+      body.contentType === "dynamic" ||
+      body.contentType === "article" ||
+      body.contentType === "video" ||
+      body.contentType === "podcast"
+        ? (body.contentType as MaterialContentType)
+        : undefined;
+    if (existingId && getMaterialPack(existingId)) {
+      const updated = updateMaterialPack(existingId, {
+        groupId: typeof body.groupId === "string" ? body.groupId : undefined,
+        title: typeof body.title === "string" ? body.title : undefined,
+        content: typeof body.content === "string" ? body.content : undefined,
+        tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+        contentType,
+        mediaIds: Array.isArray(body.mediaIds) ? body.mediaIds.map(String) : undefined,
+        mediaPaths: Array.isArray(body.mediaPaths) ? body.mediaPaths.map(String) : undefined,
+        coverPath: body.coverPath === null ? null : typeof body.coverPath === "string" ? body.coverPath : undefined,
+        targetPlatforms: Array.isArray(body.targetPlatforms) ? body.targetPlatforms.map(String) : undefined,
+        platformSettings:
+          body.platformSettings && typeof body.platformSettings === "object" && !Array.isArray(body.platformSettings)
+            ? (body.platformSettings as Record<string, Record<string, unknown>>)
+            : undefined,
+        firstComment:
+          body.firstComment === null ? null : typeof body.firstComment === "string" ? body.firstComment : undefined,
+        comments: Array.isArray(body.comments) ? (body.comments as Array<string | { content: string }>) : undefined,
+        voicePresetId:
+          body.voicePresetId === null ? null : typeof body.voicePresetId === "string" ? body.voicePresetId : undefined,
+        maxUseCount: typeof body.maxUseCount === "number" ? body.maxUseCount : undefined,
+        status: body.status === "active" || body.status === "archived" ? body.status : undefined,
+      });
+      json(res, 200, { ok: true, result: updated });
+      return;
+    }
+    const created = createMaterialPack({
+      groupId: typeof body.groupId === "string" ? body.groupId : undefined,
+      title: typeof body.title === "string" ? body.title : "",
+      content: typeof body.content === "string" ? body.content : "",
+      tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+      contentType,
+      mediaIds: Array.isArray(body.mediaIds) ? body.mediaIds.map(String) : undefined,
+      mediaPaths: Array.isArray(body.mediaPaths) ? body.mediaPaths.map(String) : undefined,
+      coverPath: typeof body.coverPath === "string" ? body.coverPath : undefined,
+      targetPlatforms: Array.isArray(body.targetPlatforms) ? body.targetPlatforms.map(String) : undefined,
+      platformSettings:
+        body.platformSettings && typeof body.platformSettings === "object" && !Array.isArray(body.platformSettings)
+          ? (body.platformSettings as Record<string, Record<string, unknown>>)
+          : undefined,
+      firstComment: typeof body.firstComment === "string" ? body.firstComment : undefined,
+      comments: Array.isArray(body.comments) ? (body.comments as Array<string | { content: string }>) : undefined,
+      voicePresetId: typeof body.voicePresetId === "string" ? body.voicePresetId : undefined,
+      maxUseCount: typeof body.maxUseCount === "number" ? body.maxUseCount : undefined,
+      status: body.status === "active" || body.status === "archived" ? body.status : undefined,
+    });
+    json(res, 200, { ok: true, result: created });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/materials/pick-optimal") {
+    const body = await readBody(req);
+    const platform = typeof body.platform === "string" && body.platform.trim() ? body.platform.trim() : "DYNAMIC_X";
+    const contentType =
+      body.contentType === "dynamic" ||
+      body.contentType === "article" ||
+      body.contentType === "video" ||
+      body.contentType === "podcast"
+        ? (body.contentType as MaterialContentType)
+        : undefined;
+    const picked = pickOptimalMaterial({
+      groupId: typeof body.groupId === "string" && body.groupId.trim() ? body.groupId.trim() : undefined,
+      platform,
+      contentType,
+      excludeMaterialIds: Array.isArray(body.excludeMaterialIds) ? body.excludeMaterialIds.map(String) : undefined,
+    });
+    json(res, 200, { ok: true, result: picked });
+    return;
+  }
+
+  const materialActionMatch = path.match(/^\/v1\/materials\/([^/]+)(?:\/(archive|use))?$/u);
+  if (materialActionMatch) {
+    const materialId = decodeURIComponent(materialActionMatch[1]);
+    const subAction = materialActionMatch[2];
+    if (req.method === "DELETE" && !subAction) {
+      json(res, 200, { ok: true, result: deleteMaterialPack(materialId) });
+      return;
+    }
+    if (req.method === "POST" && subAction === "archive") {
+      const body = await readBody(req);
+      const nextStatus = body.status === "active" ? "active" : "archived";
+      json(res, 200, { ok: true, result: updateMaterialPack(materialId, { status: nextStatus }) });
+      return;
+    }
+    if (req.method === "POST" && subAction === "use") {
+      json(res, 200, { ok: true, result: recordMaterialUse(materialId) });
+      return;
+    }
+  }
+
+  if (req.method === "GET" && path === "/v1/media-library") {
+    const groupId = url.searchParams.get("groupId") || undefined;
+    const rawKind = url.searchParams.get("kind") || url.searchParams.get("type");
+    const kind =
+      rawKind === "image" || rawKind === "video" || rawKind === "audio" ? (rawKind as MediaAssetKind) : undefined;
+    const favParam = url.searchParams.get("favorite");
+    const favorite = favParam === "true" ? true : favParam === "false" ? false : undefined;
+    const search = url.searchParams.get("search") || undefined;
+    const items = listMediaAssets({ groupId, kind, favorite, search });
+    json(res, 200, { ok: true, result: { items, assets: items, groups: listMediaGroups() } });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/media-library") {
+    const body = await readBody(req);
+    if (body.action === "create_group") {
+      const kind =
+        body.kind === "image" || body.kind === "video" || body.kind === "audio" || body.kind === "mixed"
+          ? body.kind
+          : "mixed";
+      json(res, 200, {
+        ok: true,
+        result: createMediaGroup({
+          name: typeof body.name === "string" ? body.name : "",
+          description: typeof body.description === "string" ? body.description : undefined,
+          kind,
+        }),
+      });
+      return;
+    }
+    if (body.action === "transfer") {
+      const mode = body.mode === "copy" ? "copy" : "move";
+      json(res, 200, {
+        ok: true,
+        result: transferMediaAssets({
+          assetIds: Array.isArray(body.assetIds) ? body.assetIds.map(String) : [],
+          targetGroupId: typeof body.targetGroupId === "string" ? body.targetGroupId : "",
+          mode,
+        }),
+      });
+      return;
+    }
+    const filePath = typeof body.filePath === "string" ? body.filePath : typeof body.path === "string" ? body.path : "";
+    const kind =
+      body.kind === "image" || body.kind === "video" || body.kind === "audio"
+        ? (body.kind as MediaAssetKind)
+        : undefined;
+    const added = await addMediaAsset({
+      filePath,
+      groupId: typeof body.groupId === "string" ? body.groupId : undefined,
+      title: typeof body.title === "string" ? body.title : undefined,
+      kind,
+      tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+      favorite: typeof body.favorite === "boolean" ? body.favorite : undefined,
+      coverPath: typeof body.coverPath === "string" ? body.coverPath : undefined,
+      extractCover: typeof body.extractCover === "boolean" ? body.extractCover : undefined,
+      coverTimeSec: typeof body.coverTimeSec === "number" ? body.coverTimeSec : undefined,
+    });
+    json(res, 200, { ok: true, result: added });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/media-library/transfer") {
+    const body = await readBody(req);
+    json(res, 200, {
+      ok: true,
+      result: transferMediaAssets({
+        assetIds: Array.isArray(body.assetIds) ? body.assetIds.map(String) : [],
+        targetGroupId: typeof body.targetGroupId === "string" ? body.targetGroupId : "",
+        mode: body.mode === "copy" ? "copy" : "move",
+      }),
+    });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/media-library/delete-by-filter") {
+    const body = await readBody(req);
+    json(res, 200, {
+      ok: true,
+      result: deleteMediaAssetsByFilter({
+        ids: Array.isArray(body.ids) ? body.ids.map(String) : undefined,
+        groupId: typeof body.groupId === "string" ? body.groupId : undefined,
+        kind:
+          body.kind === "image" || body.kind === "video" || body.kind === "audio"
+            ? (body.kind as MediaAssetKind)
+            : undefined,
+        tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+        favorite: typeof body.favorite === "boolean" ? body.favorite : undefined,
+        unusedOnly: body.unusedOnly === true,
+        search: typeof body.search === "string" ? body.search : undefined,
+        all: body.all === true,
+      }),
+    });
+    return;
+  }
+
+  const mediaLibIdMatch = path.match(/^\/v1\/media-library\/([^/]+)$/u);
+  if (mediaLibIdMatch) {
+    const assetId = decodeURIComponent(mediaLibIdMatch[1]);
+    if (req.method === "PATCH") {
+      const body = await readBody(req);
+      const updated = updateMediaAsset(assetId, {
+        title: typeof body.title === "string" ? body.title : undefined,
+        groupId: typeof body.groupId === "string" ? body.groupId : undefined,
+        tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+        favorite: typeof body.favorite === "boolean" ? body.favorite : undefined,
+        coverPath: body.coverPath === null ? null : typeof body.coverPath === "string" ? body.coverPath : undefined,
+      });
+      json(res, 200, { ok: true, result: updated });
+      return;
+    }
+    if (req.method === "DELETE") {
+      json(res, 200, { ok: true, result: deleteMediaAssetsByFilter({ ids: [assetId] }) });
+      return;
+    }
+  }
+
+  if (req.method === "GET" && path === "/v1/brand-voice") {
+    const groupId = url.searchParams.get("groupId") || undefined;
+    const presets = listVoicePresets(groupId ? { groupId } : undefined);
+    const rules = listStyleMemoryRules({ groupId, includeGlobal: true });
+    json(res, 200, {
+      ok: true,
+      result: {
+        presets,
+        styleMemory: rules,
+        rules,
+        addendum: buildVoiceSystemAddendum({ groupId }),
+      },
+    });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/brand-voice/presets") {
+    const body = await readBody(req);
+    const saved = upsertVoicePreset({
+      id: typeof body.id === "string" ? body.id : undefined,
+      name: typeof body.name === "string" ? body.name : "",
+      groupId: typeof body.groupId === "string" ? body.groupId : undefined,
+      isDefault: typeof body.isDefault === "boolean" ? body.isDefault : undefined,
+      persona: typeof body.persona === "string" ? body.persona : undefined,
+      tone: typeof body.tone === "string" ? body.tone : undefined,
+      audience: typeof body.audience === "string" ? body.audience : undefined,
+      forbiddenWords: Array.isArray(body.forbiddenWords) ? body.forbiddenWords.map(String) : undefined,
+      defaultCta: typeof body.defaultCta === "string" ? body.defaultCta : undefined,
+      defaultSignature: typeof body.defaultSignature === "string" ? body.defaultSignature : undefined,
+      defaultFirstComment: typeof body.defaultFirstComment === "string" ? body.defaultFirstComment : undefined,
+      hookTemplates: Array.isArray(body.hookTemplates) ? body.hookTemplates.map(String) : undefined,
+      promptPresets: Array.isArray(body.promptPresets) ? (body.promptPresets as string[]) : undefined,
+    });
+    json(res, 200, { ok: true, result: saved });
+    return;
+  }
+
+  const voicePresetDeleteMatch = path.match(/^\/v1\/brand-voice\/presets\/([^/]+)$/u);
+  if (req.method === "DELETE" && voicePresetDeleteMatch) {
+    json(res, 200, { ok: true, result: deleteVoicePreset(decodeURIComponent(voicePresetDeleteMatch[1])) });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/style-memory") {
+    const body = await readBody(req);
+    const category =
+      body.category === "tone" ||
+      body.category === "structure" ||
+      body.category === "visual" ||
+      body.category === "cta" ||
+      body.category === "formatting"
+        ? (body.category as StyleMemoryCategory)
+        : "tone";
+    const created = createStyleMemoryRule({
+      groupId: typeof body.groupId === "string" ? body.groupId : undefined,
+      category,
+      rule: typeof body.rule === "string" ? body.rule : "",
+      enabled: typeof body.enabled === "boolean" ? body.enabled : true,
+      source: body.source === "distilled" ? "distilled" : "manual",
+    });
+    json(res, 200, { ok: true, result: created });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/style-memory/distill") {
+    const body = await readBody(req);
+    const groupId = typeof body.groupId === "string" && body.groupId.trim() ? body.groupId.trim() : undefined;
+    let samples = Array.isArray(body.samples)
+      ? (body.samples as Array<string | { title?: string; content: string; firstComment?: string }>)
+      : [];
+    if (samples.length === 0) {
+      await autonomousScheduler.load();
+      const jobs = await autonomousScheduler.listJobs({ groupId });
+      samples = jobs
+        .filter((j) => Boolean(j.content?.trim() || j.title?.trim()))
+        .slice(0, 20)
+        .map((j) => ({
+          title: j.title,
+          content: j.content,
+          platform: j.platform,
+          tags: j.tags,
+          firstComment: j.firstComment,
+        }));
+    }
+    const result = await distillStyleMemory(samples, {
+      groupId,
+      maxRules: typeof body.maxRules === "number" ? body.maxRules : undefined,
+      persist: body.persist !== false,
+      useLlm: body.useLlm !== false,
+    });
+    json(res, 200, { ok: true, result });
+    return;
+  }
+
+  const styleMemoryIdMatch = path.match(/^\/v1\/style-memory\/([^/]+)$/u);
+  if (styleMemoryIdMatch) {
+    const ruleId = decodeURIComponent(styleMemoryIdMatch[1]);
+    if (req.method === "PATCH") {
+      const body = await readBody(req);
+      const updated = updateStyleMemoryRule(ruleId, {
+        groupId: body.groupId === null ? null : typeof body.groupId === "string" ? body.groupId : undefined,
+        category:
+          body.category === "tone" ||
+          body.category === "structure" ||
+          body.category === "visual" ||
+          body.category === "cta" ||
+          body.category === "formatting"
+            ? (body.category as StyleMemoryCategory)
+            : undefined,
+        rule: typeof body.rule === "string" ? body.rule : undefined,
+        enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+        extendTtlDays: typeof body.extendTtlDays === "number" ? body.extendTtlDays : undefined,
+      });
+      json(res, 200, { ok: true, result: updated });
+      return;
+    }
+    if (req.method === "DELETE") {
+      json(res, 200, { ok: true, result: deleteStyleMemoryRule(ruleId) });
+      return;
+    }
+  }
+
+  if (req.method === "POST" && path === "/v1/ai/repurpose") {
+    const body = await readBody(req);
+    const mode: RepurposeMode =
+      body.mode === "adapt" ||
+      body.mode === "repurpose" ||
+      body.mode === "hooks" ||
+      body.mode === "translate" ||
+      body.mode === "plan_draft"
+        ? body.mode
+        : "adapt";
+    const composedPrompt =
+      typeof body.rawPrompt === "string" && body.rawPrompt.trim()
+        ? body.rawPrompt.trim()
+        : [
+            typeof body.visualPrompt === "string" && body.visualPrompt.trim()
+              ? `Visual: ${body.visualPrompt.trim()}`
+              : "",
+            typeof body.captionPrompt === "string" && body.captionPrompt.trim()
+              ? `Caption: ${body.captionPrompt.trim()}`
+              : "",
+          ]
+            .filter(Boolean)
+            .join("\n") || undefined;
+    const result = await repurposeWithAI({
+      mode,
+      title: typeof body.title === "string" ? body.title : undefined,
+      content: typeof body.content === "string" ? body.content : "",
+      tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+      platforms: Array.isArray(body.platforms) ? body.platforms.map(String) : undefined,
+      kind:
+        body.kind === "dynamic" || body.kind === "article" || body.kind === "video" || body.kind === "podcast"
+          ? body.kind
+          : undefined,
+      targetLang: body.targetLang === "en" || body.targetLang === "zh" ? body.targetLang : undefined,
+      groupId: typeof body.groupId === "string" ? body.groupId : undefined,
+      voicePresetId:
+        typeof body.voicePresetId === "string"
+          ? body.voicePresetId
+          : typeof body.presetId === "string"
+            ? body.presetId
+            : undefined,
+      disableMemory: body.disableMemory === true,
+      rawPrompt: composedPrompt,
+      coverAspectRatio: typeof body.coverAspectRatio === "string" ? body.coverAspectRatio : undefined,
+      coverTier:
+        body.coverTier === "1K" || body.coverTier === "2K" || body.coverTier === "4K"
+          ? (body.coverTier as CoverResolutionTier)
+          : undefined,
+      mediaMeta:
+        body.mediaMeta && typeof body.mediaMeta === "object" && !Array.isArray(body.mediaMeta)
+          ? (body.mediaMeta as MediaConstraintMeta)
+          : undefined,
+      hookCount: typeof body.hookCount === "number" ? body.hookCount : undefined,
+    });
+    json(res, 200, { ok: true, result });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/ai/subtitles") {
+    const body = await readBody(req);
+    const mediaPath =
+      typeof body.mediaPath === "string" ? body.mediaPath : typeof body.path === "string" ? body.path : "";
+    const result = await generateSrtSubtitles(mediaPath, {
+      language: typeof body.language === "string" ? body.language : undefined,
+      outputSrtPath: typeof body.outputSrtPath === "string" ? body.outputSrtPath : undefined,
+      allowedRootDir: typeof body.allowedRootDir === "string" ? body.allowedRootDir : undefined,
+    });
+    json(res, 200, { ok: result.ok, result });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/limits/intersect") {
+    const body = await readBody(req);
+    const platforms = Array.isArray(body.platforms) ? body.platforms.map(String) : [];
+    const mediaMeta =
+      body.mediaMeta && typeof body.mediaMeta === "object" && !Array.isArray(body.mediaMeta)
+        ? (body.mediaMeta as MediaConstraintMeta)
+        : undefined;
+    json(res, 200, { ok: true, result: calcEffectiveLimitsDetailed(platforms, mediaMeta) });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/llm/config") {
+    json(res, 200, { ok: true, result: getLlmConfigSummary() });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/llm/config") {
+    const body = await readBody(req);
+    if (body.delete === true) {
+      clearLlmConfig();
+      json(res, 200, { ok: true, result: getLlmConfigSummary() });
+      return;
+    }
+    const summary = saveLlmConfig({
+      baseUrl: typeof body.baseUrl === "string" ? body.baseUrl : "",
+      apiKey: typeof body.apiKey === "string" ? body.apiKey : "",
+      model: typeof body.model === "string" ? body.model : "",
+    });
+    json(res, 200, { ok: true, result: summary });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/calendar") {
+    await autonomousScheduler.load();
+    const now = new Date();
+    const defaultStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+    const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    const defaultEnd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+    const startDate = url.searchParams.get("startDate") || defaultStart;
+    const endDate = url.searchParams.get("endDate") || defaultEnd;
+    const view = url.searchParams.get("view") === "week" ? "week" : "month";
+    const groupId = url.searchParams.get("groupId") || undefined;
+    const platform = url.searchParams.get("platform") || undefined;
+    const tzRaw = url.searchParams.get("timezoneOffsetMinutes");
+    const timezoneOffsetMinutes = tzRaw !== null && Number.isFinite(Number(tzRaw)) ? Number(tzRaw) : undefined;
+    const jobs = await autonomousScheduler.listJobs();
+    const calendar = buildCalendarView(jobs, {
+      startDate,
+      endDate,
+      view,
+      groupId,
+      platform,
+      timezoneOffsetMinutes,
+    });
+    json(res, 200, { ok: true, result: calendar });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/queue/reschedule") {
+    const body = await readBody(req);
+    const jobId = typeof body.jobId === "string" ? body.jobId.trim() : "";
+    const scheduledAt =
+      typeof body.scheduledAt === "string" || typeof body.scheduledAt === "number"
+        ? body.scheduledAt
+        : typeof body.scheduledPublishTime === "string" || typeof body.scheduledPublishTime === "number"
+          ? body.scheduledPublishTime
+          : "";
+    if (!jobId || !scheduledAt) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "jobId and scheduledAt are required." } });
+      return;
+    }
+    const result = await autonomousScheduler.rescheduleJob(jobId, scheduledAt, {
+      preserveTimeOfDay: body.preserveTimeOfDay === true,
+    });
+    json(res, result.updated ? 200 : 400, {
+      ok: result.updated,
+      result,
+      ...(result.error ? { error: { code: result.error, message: result.messageEn || result.error } } : {}),
+    });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/queue/update-published") {
+    const body = await readBody(req);
+    const jobId = typeof body.jobId === "string" ? body.jobId.trim() : "";
+    if (!jobId) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "jobId is required." } });
+      return;
+    }
+    const result = await autonomousScheduler.updatePublishedJob(jobId, {
+      ...(typeof body.title === "string" ? { title: body.title } : {}),
+      ...(typeof body.content === "string" ? { content: body.content } : {}),
+      ...(typeof body.description === "string" ? { description: body.description } : {}),
+      ...(Array.isArray(body.tags) ? { tags: body.tags.map(String) } : {}),
+      ...(typeof body.categoryId === "string" ? { categoryId: body.categoryId } : {}),
+      ...(body.privacyStatus === "public" || body.privacyStatus === "unlisted" || body.privacyStatus === "private"
+        ? { privacyStatus: body.privacyStatus }
+        : {}),
+      ...(typeof body.boardId === "string" ? { boardId: body.boardId } : {}),
+      ...(typeof body.link === "string" ? { link: body.link } : {}),
+      ...(typeof body.altText === "string" ? { altText: body.altText } : {}),
+    });
+    json(res, result.ok ? 200 : 400, {
+      ok: result.ok,
+      result,
+      ...(result.error
+        ? { error: { code: result.error, message: result.messageEn || result.errmsg || result.error } }
+        : {}),
+    });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/queue/recoverable-paused") {
+    const snapshot = await buildMergedAccountsResult();
+    const onlinePlatforms = snapshot.records.filter((r) => r.state === "connected").map((r) => r.accountKey);
+    const result = await autonomousScheduler.getRecoverablePausedSummary(onlinePlatforms);
+    json(res, 200, { ok: true, result });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/analytics/snapshots") {
+    const platform = url.searchParams.get("platform") || undefined;
+    const accountKey = url.searchParams.get("accountKey") || url.searchParams.get("accountId") || undefined;
+    const workId = url.searchParams.get("workId") || undefined;
+    const jobId = url.searchParams.get("jobId") || undefined;
+    const groupId = url.searchParams.get("groupId") || undefined;
+    const daysRaw = Number(url.searchParams.get("days") || 30);
+    const days = Number.isFinite(daysRaw) && daysRaw > 0 ? daysRaw : 30;
+    const accounts = getAccountMetricsSummary({ accountKey, platform, groupId, days });
+    const works = getWorkMetricsSummary({ workId, jobId, accountKey, platform, groupId, days });
+    json(res, 200, { ok: true, result: { accounts, works } });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/analytics/refresh") {
+    const body = await readBody(req);
+    const platform = typeof body.platform === "string" ? body.platform.trim() : "";
+    if (!platform) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "platform is required." } });
+      return;
+    }
+    const accountId = typeof body.accountId === "string" && body.accountId.trim() ? body.accountId.trim() : undefined;
+    const workId = typeof body.workId === "string" && body.workId.trim() ? body.workId.trim() : undefined;
+    const jobId = typeof body.jobId === "string" && body.jobId.trim() ? body.jobId.trim() : undefined;
+    const groupId = typeof body.groupId === "string" && body.groupId.trim() ? body.groupId.trim() : undefined;
+    const force = body.force === true;
+    const platformKey = resolvePlatformSettingsKey(platform);
+    const accountKey = accountId || `${platformKey}:default`;
+    const refreshKey = workId ? `work:${accountKey}:${workId}` : `acct:${accountKey}`;
+
+    const refreshRes = await runDedupedRefresh(
+      refreshKey,
+      async () => {
+        const metrics = await fetchOfficialMetrics({ platform, workId, accountId });
+        if (!metrics.ok) {
+          return { metrics, snapshot: null };
+        }
+        if (metrics.work && workId) {
+          const snapshot = recordWorkSnapshot({
+            workId,
+            jobId,
+            accountKey,
+            platform,
+            groupId,
+            url: metrics.work.url,
+            source: "official_api",
+            views: metrics.work.views ?? metrics.work.impressions ?? 0,
+            likes: metrics.work.likes ?? 0,
+            comments: metrics.work.comments ?? 0,
+            shares: metrics.work.shares ?? 0,
+            favorites: metrics.work.saves,
+            clickCount: metrics.work.clicks,
+          });
+          return { metrics, snapshot };
+        }
+        if (metrics.account) {
+          const snapshot = recordAccountSnapshot({
+            accountKey,
+            platform,
+            accountId,
+            accountName: metrics.account.displayName || metrics.account.username,
+            groupId,
+            source: "official_api",
+            followers: metrics.account.followers ?? 0,
+            following: metrics.account.following,
+            totalWorks: metrics.account.postsCount,
+            totalViews: metrics.account.viewsTotal,
+            totalLikes: metrics.account.likesTotal,
+          });
+          return { metrics, snapshot };
+        }
+        return { metrics, snapshot: null };
+      },
+      { accountKey, force },
+    );
+
+    json(res, 200, { ok: refreshRes.ok, result: refreshRes });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/official-apis/health") {
+    const provider = url.searchParams.get("provider") || undefined;
+    const accountId = url.searchParams.get("accountId") || undefined;
+    const probeRemote = url.searchParams.get("probeRemote") === "true";
+    const health = await checkOfficialApiHealth({ provider, accountId, probeRemote });
+    json(res, 200, { ok: true, result: health });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/platform-options/sources") {
+    const platform = url.searchParams.get("platform") || "";
+    if (!platform.trim()) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "platform query param is required." } });
+      return;
+    }
+    json(res, 200, {
+      ok: true,
+      result: { platform: platform.trim(), sources: listDynamicOptionSources(platform.trim()) },
+    });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/platform-options/values") {
+    const platform = url.searchParams.get("platform") || "";
+    const source = url.searchParams.get("source") || "";
+    if (!platform.trim() || !source.trim()) {
+      json(res, 400, {
+        ok: false,
+        error: { code: "INVALID_INPUT", message: "platform and source query params are required." },
+      });
+      return;
+    }
+    const result = await getDynamicOptionValues(platform.trim(), source.trim(), {
+      query: url.searchParams.get("query") || undefined,
+      regionCode: url.searchParams.get("regionCode") || undefined,
+      accountId: url.searchParams.get("accountId") || undefined,
+      live: url.searchParams.get("live") === "true",
+    });
+    json(res, result.ok ? 200 : 400, { ok: result.ok, result });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/platform-options/create") {
+    const body = await readBody(req);
+    const platform = typeof body.platform === "string" ? body.platform.trim() : "";
+    const source = typeof body.source === "string" ? body.source.trim() : "";
+    const payload =
+      body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
+        ? (body.payload as Record<string, unknown>)
+        : {};
+    if (!platform || !source) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "platform and source are required." } });
+      return;
+    }
+    const result = await createDynamicOptionValue(platform, source, payload, {
+      accountId: typeof body.accountId === "string" ? body.accountId : undefined,
+    });
+    json(res, result.ok ? 200 : 400, { ok: result.ok, result });
     return;
   }
 
@@ -1862,7 +2667,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if ((req.method === "POST" || req.method === "PUT") && path === "/v1/queue/status-mode") {
     const body = await readBody(req);
     const jobId = typeof body.jobId === "string" ? body.jobId.trim() : "";
-    const nextStatus = body.status === "draft" || body.status === "schedule" ? body.status : null;
+    const rawStatus = body.status ?? body.mode;
+    const nextStatus = rawStatus === "draft" || rawStatus === "schedule" ? rawStatus : null;
     if (!jobId || !nextStatus) {
       json(res, 400, {
         ok: false,
@@ -2374,7 +3180,19 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       clientSecret: typeof body.clientSecret === "string" ? body.clientSecret : undefined,
       accessToken: typeof body.accessToken === "string" ? body.accessToken : undefined,
       refreshToken: typeof body.refreshToken === "string" ? body.refreshToken : undefined,
+      tokenExpiresAtMs: typeof body.tokenExpiresAtMs === "number" ? body.tokenExpiresAtMs : undefined,
       authorUrn: typeof body.authorUrn === "string" ? body.authorUrn : undefined,
+      openId: typeof body.openId === "string" ? body.openId : undefined,
+      igUserId: typeof body.igUserId === "string" ? body.igUserId : undefined,
+      threadsUserId: typeof body.threadsUserId === "string" ? body.threadsUserId : undefined,
+      pageId: typeof body.pageId === "string" ? body.pageId : undefined,
+      pageName: typeof body.pageName === "string" ? body.pageName : undefined,
+      defaultBoardId:
+        typeof body.defaultBoardId === "string"
+          ? body.defaultBoardId
+          : typeof body.boardId === "string"
+            ? body.boardId
+            : undefined,
       privacyStatus:
         body.privacyStatus === "public" || body.privacyStatus === "unlisted" || body.privacyStatus === "private"
           ? body.privacyStatus

@@ -21,15 +21,17 @@ PostPilot 是一款本地优先、**面向智能体（Agent-First）** 的多平
 
 ## Key Capabilities / 核心能力
 
-- **4 Standard Agent Entrypoints**: Cloud Remote HTTP MCP (30-second 2-button setup), Local MCP (`stdio`), CLI (`node agent/dist/cli.js`), and A2A HTTP, backed by one persistent 24/7 scheduler.
-- **24/7 Autonomous Drip Scheduler (`autoStagger`)**:
-  - Strict 1-hour staggered slots across batches (`intervalMinutes: 60`), native schedule lead time (`≥ now + 2h5m`), automatic rollover of expired slots on retry/resume.
-  - Platform-aware quota guards: Bilibili 7-slot rolling window, Kuaishou 24h rolling cap, Zhihu/Weibo/LinkedIn/X due-time direct publishing, Certified WeChat Official Account official API publishing.
-  - Durable media staging (APFS copy-on-write clone) that preserves failed-job media and original `sourceMedia` for 1-click auto-restage retries.
-- **Auto First-Comment CTA (`firstComment`)**: Keep external links (GitHub, landing pages, booking URLs) out of main post copy to avoid feed throttling—PostPilot automatically posts your first comment right after publish (or at scheduled go-live time) across web channels and native X reply / YouTube top-level comment / LinkedIn comment APIs, and never fails a succeeded main post if comments are restricted.
-- **Hybrid Global Official APIs + Automatic Browser Fallback (`YouTube`, `LinkedIn`, `X`)**: Optionally store local-only OAuth credentials in `~/.postpilot/official-apis.json` for silent background API publishing, with automatic zero-penalty fallback to your signed-in local browser whenever unconfigured, rate-limited (`429`/`401`), or handling unsupported media formats.
-- **Zero Screen Hijacking & Large-Video Streaming**: Silent `focused: false` worker window, unthrottled MV3 timers, zero profile self-forwarding loop protection, and zero-copy `Blob` / chunked streaming (`media-chunk-v1`) supporting multi-hundred-MB long videos.
-- **Per-Platform Adaptation & Cover Studio**: Native copy/tag rewriting, lossless 16:9 / 3:4 / 4:3 cover generation from real video frames, and pre-flight lint checks.
+- **4 Standard Agent Entrypoints (`v1.1.0`)**: Cloud Remote HTTP MCP (30-second 2-button setup), Local MCP (`52` safety-annotated tools, `stdio`), CLI (`node agent/dist/cli.js` with `--format json|yaml`), and A2A HTTP (`24` synced skills), backed by one persistent 24/7 scheduler.
+- **Visual Publishing Calendar & 24/7 Autonomous Drip Scheduler (`autoStagger`)**:
+  - Month & 2-hour-slot Week views with drag-and-drop safe rescheduling (blocking past slots and preserving `HH:mm`) plus mathematically computed 24 solar terms and creator dates.
+  - Strict 1-hour staggered slots across batches (`intervalMinutes: 60`), native schedule lead time (`≥ now + 2h5m`), At-Most-Once publish checkpointing, and platform-aware quota guards (Bilibili 7-slot rolling window, Kuaishou 24h cap, due-time direct publishing).
+  - Durable APFS copy-on-write media staging preserving failed-job media and `sourceMedia` for 1-click auto-restage retries and 1-click `recoverable-paused` resume after re-login.
+- **2-Tier Material & Media Library + Brand Voice & 90-Day Style Memory**:
+  - Local SHA-256 deduplicated Media Library (auto 2s video cover extraction, tags/favorites) paired with reusable Material Packs (least-used-first auto-pick & `maxUseCount` auto-archive).
+  - Group-scoped Brand Voice presets and editable 90-day style memory (up to 20 concise rules, auto-distilled without one-off promos/dates) injected into AI repurposing, hooks, translation, and strict cross-platform effective limits.
+- **9 Official APIs (8 Global + Certified WeChat MP) + Automatic Browser Fallback**: Optionally store local-only `0600` OAuth credentials (`~/.postpilot/official-apis.json`) for **YouTube, LinkedIn, X, TikTok, Instagram, Threads, Pinterest, and Facebook** plus **Certified WeChat Official Account API** — with proactive 10-minute token health inspection, dynamic platform option discovery, and automatic zero-penalty fallback to your signed-in local browser whenever unconfigured or rate-limited.
+- **Auto First-Comment CTA (`firstComment`) & Multi-Comment Chains**: Keep external links out of main post copy to avoid feed throttling—PostPilot automatically posts first-comment CTAs right after publish or at scheduled go-live time without ever failing a succeeded main post.
+- **Zero Screen Hijacking, Large-Video Streaming & Cover Scrubber/Crop/Watermark Studio**: Silent `focused: false` worker window, zero-copy `Blob` / chunked streaming (`media-chunk-v1`), plus `MM:SS` video frame scrubber, local lossless crop, and Logo/QR watermark compositing in 16:9 / 3:4 / 4:3 ratios.
 
 ## Session Persistence & Platform Lifecycles / 登录态能永久保持吗？
 

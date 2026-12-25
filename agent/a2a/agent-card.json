@@ -19,29 +19,35 @@
     },
     {
       "id": "publish-content",
-      "name": "静默内容发布",
-      "description": "通过本机 bridge 与 WXT v1.0 无焦点后台工作窗执行多平台排期发布",
+      "name": "内容发布",
+      "description": "在本机扩展中创建静默投递（需 bridge）",
       "tags": ["publish", "schedule", "social"],
       "examples": ["把这篇静默排期发到抖音和小红书"]
     },
     {
       "id": "dual-engine-publish",
-      "name": "双引擎直传（CDP / biliup）",
-      "description": "通过 biliup 协议直传或无焦点 CDP 授信输入执行高稳定发布",
+      "name": "双引擎直传",
+      "description": "经 biliup 协议或无焦点 CDP 引擎执行发布",
       "tags": ["biliup", "cdp", "engine"],
       "examples": ["用 biliup 协议引擎定时投稿到 B 站"]
     },
     {
       "id": "get-recipes",
-      "name": "查询签名 DOM 配方",
-      "description": "读取当前经 Ed25519 验签的声明式 JSON DOM Recipes",
+      "name": "查询签名配方",
+      "description": "读取已验签的声明式 DOM Recipes",
       "tags": ["recipes", "ed25519", "dom"]
     },
     {
       "id": "sync-recipes",
-      "name": "云端配方热更新",
-      "description": "从云端拉取最新签名 JSON DOM Recipes 并执行防回滚验签后热推至扩展",
+      "name": "热更新配方",
+      "description": "从云端拉取并验签最新 DOM Recipes",
       "tags": ["recipes", "hot-update", "ed25519"]
+    },
+    {
+      "id": "task-status",
+      "name": "任务状态",
+      "description": "读取发布任务台账",
+      "tags": ["task", "status"]
     },
     {
       "id": "lint-content",
@@ -53,19 +59,105 @@
     {
       "id": "check-accounts",
       "name": "账号检查",
-      "description": "通过本机 bridge 读取扩展缓存的平台账号登录态",
+      "description": "读取扩展缓存的平台账号",
       "tags": ["account", "login", "status"],
       "examples": ["检查哪些平台已登录"]
     },
     {
-      "id": "draft-management",
-      "name": "草稿管理",
-      "description": "通过本机 bridge 列出/读取/保存/恢复/删除草稿"
-    },
-    {
       "id": "list-platforms",
       "name": "平台列表",
-      "description": "列出扩展已支持平台与本地内容画像"
+      "description": "列出扩展平台与本地内容画像",
+      "tags": ["platforms", "profiles"]
+    },
+    {
+      "id": "get-rate-limits",
+      "name": "频率与限流上限",
+      "description": "查询 15 大平台每小时 1 条与单日防限流安全上限策略",
+      "tags": ["rate-limit", "safety", "quota"]
+    },
+    {
+      "id": "rebalance-queue",
+      "name": "重排自主队列",
+      "description": "按跨平台公平轮转与单日安全上限重排在途任务",
+      "tags": ["queue", "rebalance", "scheduler"]
+    },
+    {
+      "id": "queue-management",
+      "name": "自主队列管理",
+      "description": "列出/入队/编辑/自愈/批量取消/清理历史排期任务",
+      "tags": ["queue", "schedule", "drip"]
+    },
+    {
+      "id": "draft-management",
+      "name": "草稿管理",
+      "description": "通过本机 bridge 列出/读取/保存/恢复/删除草稿",
+      "tags": ["draft", "version"]
+    },
+    {
+      "id": "official-api-management",
+      "name": "海外官方 API 混合配置",
+      "description": "读取/保存/删除 8 大海外官方 API（YouTube/LinkedIn/X/TikTok/Instagram/Threads/Pinterest/Facebook）凭据（受限时自动回退本地浏览器）",
+      "tags": ["official-api", "oauth", "global"]
+    },
+    {
+      "id": "post-first-comment",
+      "name": "自动首评 CTA",
+      "description": "在已发布帖子/视频下自动发表第一条评论（支持官方 API 与本地浏览器双轨）",
+      "tags": ["comment", "cta", "thread"]
+    },
+    {
+      "id": "platform-settings-discovery",
+      "name": "平台设置发现与局部更新",
+      "description": "查询平台动态 Schema、防坑规则与发现工具；支持 draft/schedule 切换、settings 局部合并与空槽计算",
+      "tags": ["settings", "schema", "find-slot"]
+    },
+    {
+      "id": "post-analytics-and-release-link",
+      "name": "交付统计与缺失回执补挂",
+      "description": "查询平台/单帖统计（含 missing:true 恢复协议），补挂 releaseId/直链并重武装待发评论链",
+      "tags": ["analytics", "reconcile", "release"]
+    },
+    {
+      "id": "account-groups-and-evergreen",
+      "name": "客户分组与常青防重发",
+      "description": "管理多品牌账号分组（Customer Groups）并维护 30 天 Evergreen 防刷屏冷却台账",
+      "tags": ["groups", "evergreen", "anti-spam"]
+    },
+    {
+      "id": "material-and-media-library",
+      "name": "素材草稿包与本地媒体库",
+      "description": "管理可复用发布素材包与 SHA-256 去重媒体库，支持最少使用优先智能选包与达上限自动归档",
+      "tags": ["materials", "media-library", "cow", "dedup"]
+    },
+    {
+      "id": "brand-voice-and-style-memory",
+      "name": "品牌人设与 90 天风格记忆",
+      "description": "按品牌分组管理口吻人设模板与可编辑 90 天风格规则，自动提炼历史风格并剥离促销价与日期",
+      "tags": ["brand-voice", "style-memory", "persona"]
+    },
+    {
+      "id": "ai-repurpose-and-subtitles",
+      "name": "AI 一稿多发改写与字幕提取",
+      "description": "执行多平台改写、钩子生成、多语翻译、最严交集限流测算与本地 ffmpeg+LLM SRT 字幕提取",
+      "tags": ["ai", "repurpose", "hooks", "subtitles", "limits"]
+    },
+    {
+      "id": "visual-calendar-and-reschedule",
+      "name": "可视化发布日历与安全改期",
+      "description": "构建月/2 小时槽周发布日历（含二十四节气与国内外营销节点），支持安全拖拽改期与发后元数据更新",
+      "tags": ["calendar", "reschedule", "festivals"]
+    },
+    {
+      "id": "performance-analytics-and-official-health",
+      "name": "时序效果分析与官方令牌巡检",
+      "description": "查询账号与作品时序快照趋势（3h 缓存），执行防并发去重与 1h 冷却保护的指标刷新及 OAuth 令牌巡检",
+      "tags": ["analytics", "snapshots", "oauth-health"]
+    },
+    {
+      "id": "dynamic-platform-options",
+      "name": "动态平台选项源与创建",
+      "description": "查询 B 站分区树、YouTube 分类、Pinterest 画板、Threads 地点并支持即时新建画板",
+      "tags": ["options", "categories", "boards", "locations"]
     }
   ]
 }

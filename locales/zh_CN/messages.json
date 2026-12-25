@@ -1227,5 +1227,20 @@
   },
   "ppLangAuto": {
     "message": "跟随浏览器"
+  },
+  "wsCalendarTab": {
+    "message": "发布日历"
+  },
+  "wsMaterialsTab": {
+    "message": "素材库与品牌风格"
+  },
+  "wsSaveAsMaterialPack": {
+    "message": "存为素材包"
+  },
+  "wsEffectiveLimitsHeading": {
+    "message": "当前已选平台共同限制"
+  },
+  "wsAutoResumeRecoverable": {
+    "message": "检测到已重新登录，可一键恢复暂停任务"
   }
 }

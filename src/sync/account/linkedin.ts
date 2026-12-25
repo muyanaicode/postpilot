@@ -1,8 +1,9 @@
 import type { AccountInfo } from "~sync/common";
 import {
+  AccountProbeIndeterminateError,
   type TabExtractedAccount,
-  probeOpenTabAccountFallback,
-  probeSilentTabAccountFallback,
+  probeOpenTabAccountDetailed,
+  probeSilentTabAccountDetailed,
 } from "./tab-probe-helper";
 
 export const LINKEDIN_PUBLISH_URL = "https://www.linkedin.com/feed/?shareActive=true";
@@ -138,17 +139,22 @@ async function extractLinkedinFromPage(): Promise<TabExtractedAccount> {
 }
 
 export async function getLinkedinAccountInfo(): Promise<AccountInfo | null> {
-  // Step 1: Fast logged-out short-circuit + SSR check (0 tabs when logged out or SSR matches)
+  // Step 1: Open-tab first (instant when LinkedIn is already open)
+  const openOutcome = await probeOpenTabAccountDetailed(["https://www.linkedin.com/*"], extractLinkedinFromPage);
+  if (openOutcome.status === "authenticated") return { ...openOutcome.account, provider: "linkedin" };
+  if (openOutcome.status === "logged_out") return null;
+
+  // Step 2: Fast logged-out short-circuit + SSR check (0 tabs when logged out or SSR matches)
   try {
     const response = await fetch("https://www.linkedin.com/feed/", {
       credentials: "include",
       redirect: "follow",
       headers: { Accept: "text/html" },
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(4_500),
     });
     const hostname = new URL(response.url).hostname;
     if (hostname !== "linkedin.com" && !hostname.endsWith(".linkedin.com")) {
-      return null;
+      throw new AccountProbeIndeterminateError("linkedin", "unexpected_redirect_host");
     }
     if (/\/(?:login|uas\/login|authwall|checkpoint|signup)/i.test(response.url)) {
       return null;
@@ -175,22 +181,20 @@ export async function getLinkedinAccountInfo(): Promise<AccountInfo | null> {
         };
       }
     }
-  } catch {
-    // Fall through to tab probes
+  } catch (err) {
+    if (err instanceof AccountProbeIndeterminateError) throw err;
+    // Fall through to silent tab probe
   }
 
-  // Step 2: Existing open LinkedIn tab
-  const fromOpenTab = await probeOpenTabAccountFallback(["https://www.linkedin.com/*"], extractLinkedinFromPage);
-  if (fromOpenTab) return { ...fromOpenTab, provider: "linkedin" };
-
   // Step 3: Silent unfocused background tab probe to query same-origin /voyager/api/me
-  const fromSilentTab = await probeSilentTabAccountFallback("https://www.linkedin.com/feed/", extractLinkedinFromPage, {
+  const silentOutcome = await probeSilentTabAccountDetailed("https://www.linkedin.com/feed/", extractLinkedinFromPage, {
     initialDelayMs: 400,
-    maxAttempts: 5,
+    maxAttempts: 10,
     intervalMs: 500,
-    timeoutMs: 9_500,
+    timeoutMs: 11_000,
+    probeWhileLoading: true,
   });
-  if (fromSilentTab) return { ...fromSilentTab, provider: "linkedin" };
-
-  return null;
+  if (silentOutcome.status === "authenticated") return { ...silentOutcome.account, provider: "linkedin" };
+  if (silentOutcome.status === "logged_out") return null;
+  throw new AccountProbeIndeterminateError("linkedin", silentOutcome.reason);
 }

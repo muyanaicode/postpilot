@@ -2565,3 +2565,194 @@ dialog::backdrop {
     min-width: 44px;
   }
 }
+
+/* Native modal scroll containment (modern-web-guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Masked non-password secret inputs (prevents bogus Chrome Save Password prompts) */
+.pp-secret-input {
+  -webkit-text-security: disc;
+}
+
+/* Sub-tab navigation inside Drafts / Materials / Calendar and Queue List / Calendar */
+.pp-subtabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--canvas);
+  margin-bottom: 14px;
+}
+.pp-subtabs button {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.pp-subtabs button[aria-selected="true"] {
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 650;
+  box-shadow: 0 1px 2px color-mix(in oklch, var(--ink) 8%, transparent);
+}
+
+/* Live multi-platform constraint intersection bar */
+.pp-effective-limits-bar {
+  display: grid;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  font-size: 12px;
+}
+.pp-effective-limits-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pp-effective-limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--canvas);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.pp-effective-limit small {
+  color: var(--muted);
+}
+.pp-effective-incompat {
+  display: grid;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+.pp-effective-incompat-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--amber);
+}
+.pp-effective-incompat-row small {
+  color: var(--muted);
+}
+
+/* Pause-to-fix auto-resume banner in Agent Hub */
+.pp-recoverable-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+/* Cover studio scrubber & watermark compositor drawer */
+.pp-cover-scrubber {
+  margin: 10px 0 6px;
+}
+.pp-cover-scrubber input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.pp-cover-studio-drawer {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.pp-cover-studio-drawer summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.pp-cover-watermark-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.pp-cover-watermark-grid input[type="text"],
+.pp-cover-watermark-grid select {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  width: 100%;
+}
+
+/* Workbench AI Repurpose & Delayed Comments progressive disclosures */
+.pp-ai-repurpose-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.pp-ai-repurpose-bar select {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 6px 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+}
+.pp-followup-chain {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+.pp-followup-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px;
+  align-items: center;
+}
+.pp-followup-row input {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: var(--paper);
+  color: var(--ink);
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .pp-cover-watermark-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pp-followup-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -1,8 +1,9 @@
 import type { AccountInfo } from "~sync/common";
 import {
+  AccountProbeIndeterminateError,
   type TabExtractedAccount,
   probeOpenTabAccountFallback,
-  probeSilentTabAccountFallback,
+  probeSilentTabAccountDetailed,
 } from "./tab-probe-helper";
 
 function extractWeixinChannelFromTab(): TabExtractedAccount {
@@ -104,7 +105,7 @@ export async function getWeixinChannelAccountInfo(): Promise<AccountInfo | null>
   const fromTab = await probeOpenTabAccountFallback(["https://channels.weixin.qq.com/*"], extractWeixinChannelFromTab);
   if (fromTab) return { ...fromTab, provider: "weixinchannel" };
 
-  const silentTab = await probeSilentTabAccountFallback(
+  const silentOutcome = await probeSilentTabAccountDetailed(
     "https://channels.weixin.qq.com/platform",
     extractWeixinChannelFromTab,
     {
@@ -114,5 +115,7 @@ export async function getWeixinChannelAccountInfo(): Promise<AccountInfo | null>
       timeoutMs: 7_500,
     },
   );
-  return silentTab ? { ...silentTab, provider: "weixinchannel" } : null;
+  if (silentOutcome.status === "authenticated") return { ...silentOutcome.account, provider: "weixinchannel" };
+  if (silentOutcome.status === "logged_out") return null;
+  throw new AccountProbeIndeterminateError("weixinchannel", silentOutcome.reason);
 }
