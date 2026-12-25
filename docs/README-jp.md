@@ -1,5 +1,7 @@
 # PostPilot
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-muyanaicode-postpilot-af719316/badge.svg)](https://www.tensorblock.co/mcp/servers/github-muyanaicode-postpilot-af719316)
+
 > ローカル優先のマルチプラットフォーム投稿ブラウザ拡張
 > MultiPost-Extension の個人フォーク（Apache-2.0 ライセンス）
 

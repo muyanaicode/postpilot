@@ -1,5 +1,7 @@
 # PostPilot
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-muyanaicode-postpilot-af719316/badge.svg)](https://www.tensorblock.co/mcp/servers/github-muyanaicode-postpilot-af719316)
+
 > 로컬 우선 멀티 플랫폼 게시 브라우저 확장 프로그램
 > MultiPost-Extension 개인 포크 (Apache-2.0 라이선스)
 

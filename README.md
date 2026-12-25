@@ -4,6 +4,8 @@
 
 [![PostPilot MCP server](https://glama.ai/mcp/servers/@muyanaicode/postpilot/badge.svg)](https://glama.ai/mcp/servers/@muyanaicode/postpilot)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-muyanaicode-postpilot-af719316/badge.svg)](https://www.tensorblock.co/mcp/servers/github-muyanaicode-postpilot-af719316)
+
 > **PostPilot Open Source — 18-Platform Social Publisher & Agent-First 24/7 Scheduler (`PostPilot MCP` / `CLI` / `A2A` / `Skill`)**
 > **开源多平台发布浏览器扩展与智能体 24/7 自主排期引擎（Chrome / Edge, Manifest V3）**
 >

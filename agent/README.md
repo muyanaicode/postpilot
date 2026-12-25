@@ -1,5 +1,7 @@
 # PostPilot Agent
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-muyanaicode-postpilot-af719316/badge.svg)](https://www.tensorblock.co/mcp/servers/github-muyanaicode-postpilot-af719316)
+
 将 PostPilot 的发布能力通过本机 bridge 暴露给 MCP、A2A 与 CLI；不依赖云服务，不把浏览器 cookie 交给外部。
 
 ## 架构
