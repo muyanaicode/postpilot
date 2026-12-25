@@ -17,6 +17,10 @@ import {
   bridgeBrandVoiceSavePreset,
   bridgeCalendarView,
   bridgeCapabilities,
+  bridgeCloudRunnerSaveConfig,
+  bridgeCloudRunnerStart,
+  bridgeCloudRunnerStatus,
+  bridgeCloudRunnerStop,
   bridgeDraft,
   bridgeDraftDelete,
   bridgeDraftRestore,
@@ -69,6 +73,9 @@ import {
   bridgeRecipes,
   bridgeReloadExtension,
   bridgeRemoveConnectedAccount,
+  bridgeResidentialSlotCreate,
+  bridgeResidentialSlotsList,
+  bridgeRoutingPreview,
   bridgeStageDurableUpload,
   bridgeStyleMemoryAdd,
   bridgeStyleMemoryDelete,
@@ -85,6 +92,8 @@ import {
 } from "./bridge/client.js";
 import {
   CloudPullClient,
+  type CloudResidentialProxyProvider,
+  type CloudResidentialSlotRegion,
   type RunnerExecutionResult,
   type RunnerJobLease,
   getCloudRunnerConfigSummary,
@@ -93,7 +102,6 @@ import {
   saveCloudRunnerConfig,
 } from "./bridge/cloud-pull-client.js";
 import { type ContentMedia, lint } from "./core/adapt.js";
-import { type CoreChannelId, isCoreChannel } from "./core/top18-channels.js";
 import {
   type CoverResolutionTier,
   type MediaConstraintMeta,
@@ -137,7 +145,15 @@ import {
   triggerPlatformIntegrationTool,
 } from "./core/platform-settings.js";
 import { getProfile, listPlatforms } from "./core/profiles.js";
-import { isLongTailEnabled, isPlatformAllowed, listCoreChannelIds } from "./core/top18-channels.js";
+import {
+  type CoreChannelId,
+  type ExecutionPreference,
+  isCoreChannel,
+  isLongTailEnabled,
+  isPlatformAllowed,
+  listCoreChannelIds,
+} from "./core/top18-channels.js";
+import { type XUrlLinkMode, routePublishExecution } from "./engines/hybrid-router.js";
 import { checkOfficialApiHealth } from "./engines/official-apis.js";
 
 function formatYamlScalar(value: unknown): string {
@@ -424,6 +440,21 @@ async function main() {
       "runner-id": { type: "string" },
       channels: { type: "string" },
       "lease-seconds": { type: "string" },
+      channel: { type: "string" },
+      preference: { type: "string" },
+      "execution-preference": { type: "string" },
+      "x-url-mode": { type: "string" },
+      "has-residential-slot": { type: "boolean" },
+      offline: { type: "boolean" },
+      "official-api": { type: "boolean" },
+      "wechat-mp": { type: "boolean" },
+      "proxy-provider": { type: "string" },
+      "proxy-host": { type: "string" },
+      "proxy-port": { type: "string" },
+      "proxy-user": { type: "string" },
+      "proxy-pass": { type: "string" },
+      cloud: { type: "boolean" },
+      "no-start": { type: "boolean" },
       delete: { type: "boolean" },
       help: { type: "boolean" },
     },
@@ -441,6 +472,11 @@ async function main() {
         "cloud status",
         "cloud pull-once",
         "cloud pull-start",
+        "cloud:pair",
+        "cloud:status",
+        "cloud:slots",
+        "cloud:slot-create",
+        "routing:preview",
         "platforms",
         "accounts",
         "account-connect",
@@ -659,8 +695,14 @@ async function main() {
     }
     return { loggedIn: true, profile: await meRes.json() };
   }
-  if (command === "cloud") {
-    const sub = (positionals[1] || "").trim().toLowerCase();
+  if (
+    command === "cloud" ||
+    command === "cloud:pair" ||
+    command === "cloud:status" ||
+    command === "cloud:slots" ||
+    command === "cloud:slot-create" ||
+    command === "routing:preview"
+  ) {
     const parseChannelsFlag = (raw?: string): CoreChannelId[] | undefined => {
       if (!raw?.trim()) return undefined;
       return raw
@@ -668,6 +710,114 @@ async function main() {
         .map((s) => s.trim().toLowerCase())
         .filter((s): s is CoreChannelId => isCoreChannel(s) && s !== "linkedin");
     };
+    const localBridgeConfigured = () => {
+      const baseDir = process.env.POSTPILOT_HOME?.trim() || join(homedir(), ".postpilot");
+      return existsSync(join(baseDir, "local-api.json"));
+    };
+
+    if (command === "routing:preview") {
+      const data = await readOptionalInput(values);
+      const platform = (
+        positionals[1] ||
+        values.platform ||
+        values.channel ||
+        (typeof data.platform === "string" ? data.platform : "") ||
+        (typeof data.channel === "string" ? data.channel : "")
+      ).trim();
+      if (!platform) fail("INVALID_INPUT");
+      const rawPref =
+        values["execution-preference"] ||
+        values.preference ||
+        (typeof data.executionPreference === "string" ? data.executionPreference : undefined);
+      const executionPreference: ExecutionPreference | undefined =
+        rawPref === "auto" ||
+        rawPref === "local_extension" ||
+        rawPref === "cloud_residential" ||
+        rawPref === "official_api"
+          ? rawPref
+          : undefined;
+      const rawXMode = values["x-url-mode"] || (typeof data.xUrlMode === "string" ? data.xUrlMode : undefined);
+      const xUrlMode: XUrlLinkMode | undefined =
+        rawXMode === "auto" || rawXMode === "route_browser" || rawXMode === "strip_to_first_comment"
+          ? rawXMode
+          : undefined;
+      const content =
+        (Array.isArray(values.content) && values.content.length > 0 ? values.content[0] : undefined) ??
+        (typeof data.content === "string" ? data.content : undefined);
+      const scheduledAt =
+        values.schedule || values.date || (typeof data.scheduledAt === "string" ? data.scheduledAt : undefined);
+      const scheduledAtMs =
+        typeof data.scheduledAtMs === "number" ? data.scheduledAtMs : scheduledAt ? Date.parse(scheduledAt) : undefined;
+      const payload = {
+        platform,
+        title: values.title || (typeof data.title === "string" ? data.title : undefined),
+        content,
+        firstComment:
+          values["first-comment"] || (typeof data.firstComment === "string" ? data.firstComment : undefined),
+        ...(scheduledAt ? { scheduledAt } : {}),
+        ...(typeof scheduledAtMs === "number" && Number.isFinite(scheduledAtMs) ? { scheduledAtMs } : {}),
+        ...(executionPreference ? { executionPreference } : {}),
+        ...(xUrlMode ? { xUrlMode } : {}),
+        ...(values["has-residential-slot"] === true || data.hasActiveResidentialSlot === true
+          ? { hasActiveResidentialSlot: true }
+          : typeof data.hasActiveResidentialSlot === "boolean"
+            ? { hasActiveResidentialSlot: data.hasActiveResidentialSlot }
+            : {}),
+        ...(values.offline === true
+          ? { localExtensionOnline: false }
+          : typeof data.localExtensionOnline === "boolean"
+            ? { localExtensionOnline: data.localExtensionOnline }
+            : {}),
+        ...(values["official-api"] === true
+          ? { officialApiConfigured: true }
+          : typeof data.officialApiConfigured === "boolean"
+            ? { officialApiConfigured: data.officialApiConfigured }
+            : {}),
+        ...(values["wechat-mp"] === true
+          ? { wechatMpConfigured: true }
+          : typeof data.wechatMpConfigured === "boolean"
+            ? { wechatMpConfigured: data.wechatMpConfigured }
+            : {}),
+        ...(values.cloud === true || data.useCloud === true ? { useCloud: true } : {}),
+      };
+      if (localBridgeConfigured()) {
+        try {
+          return await bridgeRoutingPreview(payload);
+        } catch {
+          // Fall back to deterministic local routing below
+        }
+      }
+      const decision = routePublishExecution(payload);
+      let cloudPreview: Record<string, unknown> | undefined;
+      if (payload.useCloud) {
+        const cfg = await readCloudRunnerConfig();
+        if (cfg) {
+          const client = new CloudPullClient({
+            baseUrl: values.origin ? resolveCloudControlOrigin(values.origin) : cfg.origin,
+            bearerToken: cfg.apiKey,
+            runnerId: cfg.runnerId,
+            channels: cfg.channels,
+          });
+          cloudPreview = await client.previewCloudHybridRouting(payload);
+        }
+      }
+      return {
+        decision,
+        ...(cloudPreview ? { cloudPreview } : {}),
+      };
+    }
+
+    const sub =
+      command === "cloud:pair"
+        ? "pair"
+        : command === "cloud:status"
+          ? "status"
+          : command === "cloud:slots"
+            ? "slots"
+            : command === "cloud:slot-create"
+              ? "slot-create"
+              : (positionals[1] || "").trim().toLowerCase();
+
     const executeCloudJobViaLocalBridge = async (
       job: RunnerJobLease,
       ctx: { signal?: AbortSignal },
@@ -745,23 +895,168 @@ async function main() {
     };
 
     if (sub === "pair") {
+      const data = await readOptionalInput(values);
       const rawKey =
         (typeof values["api-key"] === "string" && values["api-key"].trim()) ||
+        (typeof data.apiKey === "string" && data.apiKey.trim()) ||
         (process.env.CASTWREN_API_KEY || "").trim();
       if (!rawKey) {
         throw new Error("CLOUD_RUNNER_API_KEY_REQUIRED: pass --api-key <key> or set CASTWREN_API_KEY.");
       }
+      const origin = values.origin
+        ? resolveCloudControlOrigin(values.origin)
+        : typeof data.origin === "string" && data.origin.trim()
+          ? resolveCloudControlOrigin(data.origin)
+          : undefined;
+      const runnerId =
+        typeof values["runner-id"] === "string" && values["runner-id"].trim()
+          ? values["runner-id"].trim()
+          : typeof data.runnerId === "string" && data.runnerId.trim()
+            ? data.runnerId.trim()
+            : undefined;
+      const channels =
+        parseChannelsFlag(typeof values.channels === "string" ? values.channels : undefined) ??
+        (Array.isArray(data.channels)
+          ? data.channels
+              .map((c) => String(c).trim().toLowerCase())
+              .filter((c): c is CoreChannelId => isCoreChannel(c) && c !== "linkedin")
+          : undefined);
       const summary = await saveCloudRunnerConfig({
         apiKey: rawKey,
-        origin: values.origin ? resolveCloudControlOrigin(values.origin) : undefined,
-        runnerId: typeof values["runner-id"] === "string" ? values["runner-id"] : undefined,
-        channels: parseChannelsFlag(typeof values.channels === "string" ? values.channels : undefined),
+        origin,
+        runnerId,
+        channels,
       });
+      if (localBridgeConfigured() && values["no-start"] !== true) {
+        try {
+          await bridgeCloudRunnerSaveConfig({
+            apiKey: rawKey,
+            origin,
+            runnerId,
+            channels,
+            autoStart: true,
+          });
+        } catch {
+          // Local config already saved with 0600 permissions
+        }
+      }
       return summary;
     }
 
     if (sub === "status") {
+      if (localBridgeConfigured()) {
+        try {
+          return await bridgeCloudRunnerStatus();
+        } catch {
+          // Fall back to local summary when bridge daemon is stopped
+        }
+      }
       return await getCloudRunnerConfigSummary();
+    }
+
+    if (sub === "start") {
+      return await bridgeCloudRunnerStart();
+    }
+
+    if (sub === "stop") {
+      return await bridgeCloudRunnerStop();
+    }
+
+    if (sub === "slots") {
+      const channel =
+        (values.channel || values.platform || positionals[command === "cloud" ? 2 : 1] || "").trim() || undefined;
+      const status = values.status?.trim() || undefined;
+      if (localBridgeConfigured()) {
+        try {
+          return await bridgeResidentialSlotsList({ channel, status });
+        } catch {
+          // Fall back to direct CloudPullClient below
+        }
+      }
+      const cfg = await readCloudRunnerConfig();
+      if (!cfg) {
+        return {
+          configured: false,
+          origin: resolveCloudControlOrigin(values.origin),
+          slots: [],
+          hint: "Pair with https://cast.pulseagent.io first via `cloud:pair --api-key <key>`.",
+        };
+      }
+      const client = new CloudPullClient({
+        baseUrl: values.origin ? resolveCloudControlOrigin(values.origin) : cfg.origin,
+        bearerToken: cfg.apiKey,
+        runnerId: cfg.runnerId,
+        channels: cfg.channels,
+      });
+      return await client.listCloudResidentialSlots({ channel, status });
+    }
+
+    if (sub === "slot-create") {
+      const data = await readOptionalInput(values);
+      const channel = (
+        values.channel ||
+        values.platform ||
+        positionals[command === "cloud" ? 2 : 1] ||
+        (typeof data.channel === "string" ? data.channel : "") ||
+        (typeof data.platform === "string" ? data.platform : "")
+      ).trim();
+      if (!channel) fail("INVALID_INPUT");
+      const rawRegion = values.region || (typeof data.region === "string" ? data.region : undefined);
+      const region: CloudResidentialSlotRegion | undefined =
+        rawRegion === "us" || rawRegion === "cn" || rawRegion === "eu" || rawRegion === "sg" || rawRegion === "jp"
+          ? rawRegion
+          : undefined;
+      const rawProv =
+        values["proxy-provider"] ||
+        values.provider ||
+        (typeof data.proxyProvider === "string" ? data.proxyProvider : undefined);
+      const proxyProvider: CloudResidentialProxyProvider | undefined =
+        rawProv === "brightdata_isp" || rawProv === "byo_static" || rawProv === "managed_pool" ? rawProv : undefined;
+      const proxyPortRaw = values["proxy-port"] ?? data.proxyPort;
+      const proxyPort =
+        typeof proxyPortRaw === "number" && Number.isFinite(proxyPortRaw)
+          ? Math.floor(proxyPortRaw)
+          : typeof proxyPortRaw === "string" && proxyPortRaw.trim() && Number.isFinite(Number(proxyPortRaw))
+            ? Math.floor(Number(proxyPortRaw))
+            : undefined;
+      const payload = {
+        channel,
+        accountLabel:
+          values.label?.trim() || (typeof data.accountLabel === "string" ? data.accountLabel.trim() : undefined),
+        region,
+        proxyProvider,
+        proxyHost:
+          values["proxy-host"]?.trim() || (typeof data.proxyHost === "string" ? data.proxyHost.trim() : undefined),
+        proxyPort,
+        proxyUsername:
+          values["proxy-user"]?.trim() ||
+          (typeof data.proxyUsername === "string" ? data.proxyUsername.trim() : undefined),
+        proxyPassword:
+          values["proxy-pass"]?.trim() ||
+          (typeof data.proxyPassword === "string" ? data.proxyPassword.trim() : undefined),
+      };
+      if (localBridgeConfigured()) {
+        try {
+          return await bridgeResidentialSlotCreate(payload);
+        } catch (err) {
+          if (err instanceof Error && /LINKEDIN_DOM_BLOCKED|CLOUD_RUNNER_NOT_PAIRED/.test(err.message)) {
+            throw err;
+          }
+        }
+      }
+      const cfg = await readCloudRunnerConfig();
+      if (!cfg) {
+        throw new Error(
+          "CLOUD_RUNNER_NOT_PAIRED: run `cloud:pair --api-key <key> [--origin https://cast.pulseagent.io]` first.",
+        );
+      }
+      const client = new CloudPullClient({
+        baseUrl: values.origin ? resolveCloudControlOrigin(values.origin) : cfg.origin,
+        bearerToken: cfg.apiKey,
+        runnerId: cfg.runnerId,
+        channels: cfg.channels,
+      });
+      return await client.provisionCloudResidentialSlot(payload);
     }
 
     if (sub === "pull-once" || sub === "pull-start") {
@@ -778,7 +1073,10 @@ async function main() {
       const client = new CloudPullClient({
         baseUrl: values.origin ? resolveCloudControlOrigin(values.origin) : cfg.origin,
         bearerToken: cfg.apiKey,
-        runnerId: typeof values["runner-id"] === "string" && values["runner-id"].trim() ? values["runner-id"].trim() : cfg.runnerId,
+        runnerId:
+          typeof values["runner-id"] === "string" && values["runner-id"].trim()
+            ? values["runner-id"].trim()
+            : cfg.runnerId,
         channels: parseChannelsFlag(typeof values.channels === "string" ? values.channels : undefined) ?? cfg.channels,
         leaseSeconds: leaseSec,
         executeJob: executeCloudJobViaLocalBridge,
@@ -788,7 +1086,10 @@ async function main() {
         const res = await client.runOnce();
         return {
           origin: values.origin ? resolveCloudControlOrigin(values.origin) : cfg.origin,
-          runnerId: typeof values["runner-id"] === "string" && values["runner-id"].trim() ? values["runner-id"].trim() : cfg.runnerId,
+          runnerId:
+            typeof values["runner-id"] === "string" && values["runner-id"].trim()
+              ? values["runner-id"].trim()
+              : cfg.runnerId,
           ...res,
         };
       }
@@ -805,7 +1106,9 @@ async function main() {
       return { stopped: true, origin: cfg.origin, runnerId: cfg.runnerId };
     }
 
-    throw new Error("INVALID_CLOUD_SUBCOMMAND: use `cloud pair | status | pull-once | pull-start`.");
+    throw new Error(
+      "INVALID_CLOUD_SUBCOMMAND: use `cloud pair | status | slots | slot-create | start | stop | pull-once | pull-start`.",
+    );
   }
   if (command === "platforms") {
     const longTailEnabled = isLongTailEnabled();
@@ -815,7 +1118,14 @@ async function main() {
       .map((key) => ({ key, ...getProfile(key), publishingVerified: false }));
     try {
       const platforms = await bridgePlatforms();
-      return { source: "extension", coreChannelCount: coreChannels.length, coreChannels, longTailEnabled, platforms, profiles };
+      return {
+        source: "extension",
+        coreChannelCount: coreChannels.length,
+        coreChannels,
+        longTailEnabled,
+        platforms,
+        profiles,
+      };
     } catch (error) {
       return {
         source: "local-profiles",

@@ -6,12 +6,18 @@
 // - GET  /api/v1/recipes/signed
 // Enforces Bearer token auth, graceful exponential backoff, lease renewal, idempotent reporting,
 // Ed25519 signed recipe verification, and LinkedIn DOM ban protection.
-import { createPublicKey, randomBytes, verify as cryptoVerify } from "node:crypto";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { createPublicKey, verify as cryptoVerify, randomBytes } from "node:crypto";
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { type CoreChannelId, isCoreChannel, listCoreChannelIds } from "../core/top18-channels.js";
-import { isLinkedInDomInjectionBlocked } from "../engines/hybrid-router.js";
+import {
+  type CoreChannelId,
+  type ExecutionPreference,
+  isCoreChannel,
+  listCoreChannelIds,
+  resolveCoreChannelId,
+} from "../core/top18-channels.js";
+import { type XUrlLinkMode, isLinkedInDomInjectionBlocked } from "../engines/hybrid-router.js";
 import { resolvePostPilotHome } from "../engines/wechat-mp.js";
 
 export const DEFAULT_CLOUD_CONTROL_ORIGIN = "https://cast.pulseagent.io" as const;
@@ -75,7 +81,11 @@ export async function saveCloudRunnerConfig(input: {
     throw new Error("CLOUD_RUNNER_API_KEY_REQUIRED");
   }
   const origin = resolveCloudControlOrigin(input.origin, input.env);
-  const defaultId = `${hostname().toLowerCase().replace(/[^a-z0-9._-]+/g, "-") || "local"}-companion`;
+  const defaultId = `${
+    hostname()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-") || "local"
+  }-companion`;
   const runnerId = String(input.runnerId || "").trim() || defaultId;
   const filteredChannels = (input.channels?.length ? input.channels : defaultRunnerChannels()).filter(
     (c): c is CoreChannelId => isCoreChannel(c) && c !== "linkedin",
@@ -131,7 +141,18 @@ export async function readCloudRunnerConfig(): Promise<CloudRunnerConfig | null>
   }
 }
 
-export async function getCloudRunnerConfigSummary(env: NodeJS.ProcessEnv = process.env): Promise<CloudRunnerConfigSummary> {
+export async function deleteCloudRunnerConfig(): Promise<boolean> {
+  try {
+    await unlink(cloudRunnerConfigPath());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getCloudRunnerConfigSummary(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<CloudRunnerConfigSummary> {
   const target = cloudRunnerConfigPath();
   const cfg = await readCloudRunnerConfig();
   if (!cfg) {
@@ -233,6 +254,121 @@ export interface SignedRecipeManifestResponse {
   };
   payloadJson: string;
   signature: string;
+}
+
+export type CloudResidentialSlotRegion = "us" | "cn" | "eu" | "sg" | "jp";
+export type CloudResidentialProxyProvider = "brightdata_isp" | "byo_static" | "managed_pool";
+
+export interface CloudResidentialSlotSummary {
+  id: string;
+  workspaceId?: string;
+  channel: CoreChannelId | string;
+  accountLabel: string;
+  region: CloudResidentialSlotRegion | string;
+  proxyProvider: CloudResidentialProxyProvider | string;
+  proxyHostMasked?: string | null;
+  proxyPort?: number | null;
+  stickySessionId?: string | null;
+  exitIpObserved?: string | null;
+  sessionStatus: "unpaired" | "qr_pending" | "connected" | "needs_reauth" | "paused" | string;
+  qrChallengeHint?: string | null;
+  containerId?: string | null;
+  lastHeartbeatAt?: string | null;
+  monthlyUsd?: number;
+  status: "active" | "suspended" | "cancelled" | string;
+  createdAt?: string;
+  updatedAt?: string;
+  [key: string]: unknown;
+}
+
+export interface ListCloudResidentialSlotsResponse {
+  ok: boolean;
+  slots: CloudResidentialSlotSummary[];
+  [key: string]: unknown;
+}
+
+export type CloudResidentialProxyProtocol = "http" | "https" | "socks5";
+
+export interface ProvisionCloudResidentialSlotInput {
+  channel: CoreChannelId | string;
+  accountLabel?: string;
+  region?: CloudResidentialSlotRegion;
+  proxyProvider?: CloudResidentialProxyProvider;
+  proxyProtocol?: CloudResidentialProxyProtocol;
+  proxyHost?: string;
+  proxyPort?: number;
+  proxyUsername?: string;
+  proxyPassword?: string;
+}
+
+export interface ProvisionCloudResidentialSlotResponse {
+  ok: boolean;
+  slot?: CloudResidentialSlotSummary;
+  [key: string]: unknown;
+}
+
+export interface CloudHybridRoutingPreviewInput {
+  platform?: string;
+  channel?: string;
+  title?: string;
+  content?: string;
+  description?: string;
+  firstComment?: string;
+  hasMedia?: boolean;
+  scheduledAt?: string;
+  scheduledAtMs?: number;
+  executionPreference?: ExecutionPreference;
+  xUrlMode?: XUrlLinkMode;
+  hasActiveResidentialSlot?: boolean;
+  localExtensionOnline?: boolean;
+  officialApiConfigured?: boolean;
+  wechatMpConfigured?: boolean;
+}
+
+export interface CloudPullClientRuntimeStatus {
+  running: boolean;
+  origin: string;
+  runnerId: string;
+  channels: CoreChannelId[];
+  startedAt: string | null;
+  lastPollAt: string | null;
+  lastJobId: string | null;
+  lastOutcome: RunnerOutcome | null;
+  lastError: string | null;
+  consecutiveErrors: number;
+  jobsProcessed: number;
+}
+
+const SENSITIVE_CLOUD_FIELD_RE =
+  /(?:password|passwd|secret|proxy_?host_?enc|proxy_?auth(?:_enc)?|storage_?state(?:_enc)?|bearer_?token|api_?key|access_?token|refresh_?token|private_?key)/i;
+const SAFE_MASKED_FIELD_RE =
+  /^(?:has[A-Z_]|is[A-Z_])|(?:masked|configured|hint|status|count|url|mode|provider|region)$/i;
+
+export function redactCloudSecrets<T>(value: T, knownSecrets: readonly string[] = []): T {
+  const secretNeedles = knownSecrets.filter((s) => typeof s === "string" && s.length >= 6);
+  const scrubString = (str: string): string => {
+    let out = str;
+    for (const needle of secretNeedles) {
+      if (out.includes(needle)) out = out.split(needle).join("[REDACTED]");
+    }
+    return out;
+  };
+  const walk = (node: unknown, depth: number): unknown => {
+    if (depth > 12 || node === null || node === undefined) return node;
+    if (typeof node === "string") return scrubString(node);
+    if (typeof node !== "object") return node;
+    if (Array.isArray(node)) return node.map((item) => walk(item, depth + 1));
+    const rec = node as Record<string, unknown>;
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rec)) {
+      if (SENSITIVE_CLOUD_FIELD_RE.test(k) && !SAFE_MASKED_FIELD_RE.test(k)) {
+        continue;
+      }
+      clean[k] = walk(v, depth + 1);
+    }
+    return clean;
+  };
+  return walk(value, 0) as T;
 }
 
 export interface RunnerExecutionResult {
@@ -401,6 +537,12 @@ export class CloudPullClient {
   private consecutiveErrors = 0;
   private abortController: AbortController | null = null;
   private cachedManifest: SignedRecipeManifestResponse | null = null;
+  private startedAt: string | null = null;
+  private lastPollAt: string | null = null;
+  private lastJobId: string | null = null;
+  private lastOutcome: RunnerOutcome | null = null;
+  private lastError: string | null = null;
+  private jobsProcessed = 0;
 
   constructor(options: CloudPullClientOptions) {
     const cleanBase = resolveCloudControlOrigin(options.baseUrl, options.env);
@@ -433,12 +575,7 @@ export class CloudPullClient {
     };
   }
 
-  private async requestJson<T>(
-    method: "GET" | "POST",
-    path: string,
-    body?: unknown,
-    signal?: AbortSignal,
-  ): Promise<T> {
+  private async requestJson<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const timeout = AbortSignal.timeout(this.requestTimeoutMs);
     const combinedSignal = combineSignals(signal, timeout);
     const res = await this.fetchFn(`${this.baseUrl}${path}`, {
@@ -461,9 +598,161 @@ export class CloudPullClient {
         (typeof errObj?.error === "string" ? errObj.error : undefined) ||
         (typeof errObj?.message === "string" ? errObj.message : undefined) ||
         `HTTP_${res.status}`;
-      throw new CloudPullApiError(`Cloud runner API ${method} ${path} failed (${res.status}): ${detail}`, res.status, retryable);
+      const safeDetail = detail.split(this.bearerToken).join("[REDACTED]");
+      throw new CloudPullApiError(
+        `Cloud runner API ${method} ${path} failed (${res.status}): ${safeDetail}`,
+        res.status,
+        retryable,
+      );
     }
     return parsed as T;
+  }
+
+  isRunning(): boolean {
+    return this.abortController !== null && !this.abortController.signal.aborted;
+  }
+
+  getRuntimeStatus(): CloudPullClientRuntimeStatus {
+    return {
+      running: this.isRunning(),
+      origin: this.baseUrl,
+      runnerId: this.runnerId,
+      channels: [...this.channels],
+      startedAt: this.startedAt,
+      lastPollAt: this.lastPollAt,
+      lastJobId: this.lastJobId,
+      lastOutcome: this.lastOutcome,
+      lastError: this.lastError,
+      consecutiveErrors: this.consecutiveErrors,
+      jobsProcessed: this.jobsProcessed,
+    };
+  }
+
+  async listCloudResidentialSlots(opts?: {
+    channel?: string;
+    status?: string;
+    signal?: AbortSignal;
+  }): Promise<ListCloudResidentialSlotsResponse> {
+    const params = new URLSearchParams();
+    if (opts?.channel?.trim()) params.set("channel", opts.channel.trim());
+    if (opts?.status?.trim()) params.set("status", opts.status.trim());
+    const qs = params.toString();
+    const path = qs ? `/api/v1/residential-slots?${qs}` : "/api/v1/residential-slots";
+    const raw = await this.requestJson<Record<string, unknown>>("GET", path, undefined, opts?.signal);
+    const sanitized = redactCloudSecrets(raw, [this.bearerToken]);
+    const slots = Array.isArray(sanitized.slots) ? (sanitized.slots as CloudResidentialSlotSummary[]) : [];
+    return {
+      ...sanitized,
+      ok: sanitized.ok !== false,
+      slots,
+    };
+  }
+
+  async provisionCloudResidentialSlot(
+    input: ProvisionCloudResidentialSlotInput,
+    opts?: { signal?: AbortSignal },
+  ): Promise<ProvisionCloudResidentialSlotResponse> {
+    const channelRaw = String(input.channel || "").trim();
+    if (!channelRaw) {
+      throw new Error("CLOUD_RESIDENTIAL_CHANNEL_REQUIRED");
+    }
+    const coreId = resolveCoreChannelId(channelRaw) ?? channelRaw.toLowerCase();
+    if (isLinkedInDomInjectionBlocked(coreId, this.env)) {
+      throw new Error(
+        "LINKEDIN_DOM_BLOCKED_BAN_PROTECTION: LinkedIn browser/container automation is blocked by default. Connect LinkedIn Official OAuth API instead.",
+      );
+    }
+    const accountLabel = input.accountLabel?.trim() || `${coreId}-residential-slot`;
+    const payload: Record<string, unknown> = {
+      channel: coreId,
+      accountLabel,
+      ...(input.region ? { region: input.region } : {}),
+      ...(input.proxyProvider ? { proxyProvider: input.proxyProvider } : {}),
+      ...(input.proxyProtocol === "http" || input.proxyProtocol === "https" || input.proxyProtocol === "socks5"
+        ? { proxyProtocol: input.proxyProtocol }
+        : {}),
+      ...(input.proxyHost?.trim() ? { proxyHost: input.proxyHost.trim() } : {}),
+      ...(typeof input.proxyPort === "number" && Number.isFinite(input.proxyPort)
+        ? { proxyPort: Math.floor(input.proxyPort) }
+        : {}),
+      ...(input.proxyUsername?.trim() ? { proxyUsername: input.proxyUsername.trim() } : {}),
+      ...(input.proxyPassword?.trim() ? { proxyPassword: input.proxyPassword.trim() } : {}),
+    };
+    const secrets = [this.bearerToken, ...(input.proxyPassword ? [input.proxyPassword] : [])];
+    try {
+      const raw = await this.requestJson<Record<string, unknown>>(
+        "POST",
+        "/api/v1/residential-slots",
+        payload,
+        opts?.signal,
+      );
+      const sanitized = redactCloudSecrets(raw, secrets);
+      return {
+        ...sanitized,
+        ok: sanitized.ok !== false,
+      };
+    } catch (err) {
+      if (err instanceof Error && input.proxyPassword && err.message.includes(input.proxyPassword)) {
+        throw new CloudPullApiError(
+          err.message.split(input.proxyPassword).join("[REDACTED]"),
+          err instanceof CloudPullApiError ? err.status : 500,
+          err instanceof CloudPullApiError ? err.retryable : false,
+        );
+      }
+      throw err;
+    }
+  }
+
+  async previewCloudHybridRouting(
+    input: CloudHybridRoutingPreviewInput,
+    opts?: { signal?: AbortSignal },
+  ): Promise<Record<string, unknown>> {
+    const channelOrPlatform = String(input.channel || input.platform || "").trim();
+    if (!channelOrPlatform) {
+      throw new Error("CLOUD_ROUTING_PLATFORM_REQUIRED");
+    }
+    const coreId = resolveCoreChannelId(channelOrPlatform) ?? channelOrPlatform.toLowerCase();
+    const mappedXLinkMode =
+      input.xUrlMode === "strip_to_first_comment"
+        ? "first_comment_cta"
+        : input.xUrlMode === "route_browser"
+          ? "route_local_extension"
+          : input.xUrlMode === "auto"
+            ? "auto"
+            : undefined;
+    const scheduledAtIso =
+      typeof input.scheduledAt === "string" && input.scheduledAt.trim()
+        ? input.scheduledAt.trim()
+        : typeof input.scheduledAtMs === "number" && Number.isFinite(input.scheduledAtMs)
+          ? new Date(input.scheduledAtMs).toISOString()
+          : undefined;
+    const payload: Record<string, unknown> = {
+      channel: coreId,
+      platform: input.platform || channelOrPlatform,
+      ...(typeof input.title === "string" ? { title: input.title } : {}),
+      ...(typeof input.content === "string" ? { content: input.content } : {}),
+      ...(typeof input.description === "string" ? { description: input.description } : {}),
+      ...(typeof input.firstComment === "string" ? { firstComment: input.firstComment } : {}),
+      ...(typeof input.hasMedia === "boolean" ? { hasMedia: input.hasMedia } : {}),
+      ...(scheduledAtIso ? { scheduledAt: scheduledAtIso } : {}),
+      ...(input.executionPreference ? { executionPreference: input.executionPreference } : {}),
+      ...(mappedXLinkMode ? { xLinkMode: mappedXLinkMode } : {}),
+      ...(typeof input.hasActiveResidentialSlot === "boolean"
+        ? { hasActiveResidentialSlot: input.hasActiveResidentialSlot }
+        : {}),
+      ...(typeof input.localExtensionOnline === "boolean" ? { localCompanionOnline: input.localExtensionOnline } : {}),
+      ...(typeof input.officialApiConfigured === "boolean"
+        ? { officialApiConfigured: input.officialApiConfigured }
+        : {}),
+      ...(typeof input.wechatMpConfigured === "boolean" ? { wechatMpConfigured: input.wechatMpConfigured } : {}),
+    };
+    const raw = await this.requestJson<Record<string, unknown>>(
+      "POST",
+      "/api/v1/routing/preview",
+      payload,
+      opts?.signal,
+    );
+    return redactCloudSecrets(raw, [this.bearerToken]);
   }
 
   async fetchNextJob(opts?: {
@@ -501,12 +790,7 @@ export class CloudPullClient {
       leaseToken,
       extendSeconds: Math.max(30, Math.min(900, Math.floor(extendSeconds ?? this.leaseSeconds))),
     };
-    return this.requestJson(
-      "POST",
-      `/api/v1/runner/jobs/${encodeURIComponent(jobId)}/heartbeat`,
-      payload,
-      signal,
-    );
+    return this.requestJson("POST", `/api/v1/runner/jobs/${encodeURIComponent(jobId)}/heartbeat`, payload, signal);
   }
 
   async reportJob(
@@ -589,16 +873,23 @@ export class CloudPullClient {
     };
   }
 
-  async runOnce(signal?: AbortSignal): Promise<{ processed: boolean; pollAfterMs: number; jobId?: string; outcome?: RunnerOutcome }> {
+  async runOnce(
+    signal?: AbortSignal,
+  ): Promise<{ processed: boolean; pollAfterMs: number; jobId?: string; outcome?: RunnerOutcome }> {
+    this.lastPollAt = new Date().toISOString();
     const next = await this.fetchNextJob({ signal });
     const defaultPoll = Math.max(this.minBackoffMs, next.pollAfterMs || 5_000);
     const job = next.job;
     if (!job) {
+      this.lastError = null;
       return { processed: false, pollAfterMs: defaultPoll };
     }
 
     // Hard safety invariant: refuse any LinkedIn DOM job leased to Channel B unless explicitly opted in.
-    if (isLinkedInDomInjectionBlocked(job.channel, this.env) || isLinkedInDomInjectionBlocked(job.legacyPlatformKey, this.env)) {
+    if (
+      isLinkedInDomInjectionBlocked(job.channel, this.env) ||
+      isLinkedInDomInjectionBlocked(job.legacyPlatformKey, this.env)
+    ) {
       await this.reportJob(
         job.id,
         {
@@ -611,6 +902,9 @@ export class CloudPullClient {
         },
         { signal },
       );
+      this.lastJobId = job.id;
+      this.lastOutcome = "failed";
+      this.jobsProcessed += 1;
       return { processed: true, pollAfterMs: defaultPoll, jobId: job.id, outcome: "failed" };
     }
 
@@ -634,12 +928,17 @@ export class CloudPullClient {
     }
 
     await this.reportJob(job.id, { ...execResult, leaseToken: job.leaseToken }, { signal });
+    this.lastJobId = job.id;
+    this.lastOutcome = execResult.outcome;
+    this.lastError = execResult.outcome === "failed" ? (execResult.errorMessage ?? execResult.errorCode ?? null) : null;
+    this.jobsProcessed += 1;
     return { processed: true, pollAfterMs: defaultPoll, jobId: job.id, outcome: execResult.outcome };
   }
 
   async start(): Promise<void> {
     if (this.abortController) return;
     this.abortController = new AbortController();
+    this.startedAt = new Date().toISOString();
     const signal = this.abortController.signal;
     while (!signal.aborted) {
       let waitMs = this.minBackoffMs;
@@ -648,6 +947,7 @@ export class CloudPullClient {
         waitMs = res.processed ? Math.min(res.pollAfterMs, 2_000) : res.pollAfterMs;
       } catch (err) {
         this.consecutiveErrors += 1;
+        this.lastError = err instanceof Error ? err.message : String(err);
         waitMs = computeBackoffMs(this.consecutiveErrors, this.minBackoffMs, this.maxBackoffMs);
         if (this.onError) {
           this.onError(err instanceof Error ? err : new Error(String(err)));

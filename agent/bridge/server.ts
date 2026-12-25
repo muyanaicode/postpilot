@@ -78,13 +78,16 @@ import {
 } from "../core/platform-settings.js";
 import { listPlatformRateLimits } from "../core/rate-limits.js";
 import {
+  type CoreChannelId,
+  type ExecutionPreference,
   TOP18_ENGINE_CAPABILITY,
+  isCoreChannel,
   isLongTailEnabled,
   listCoreChannelIds,
 } from "../core/top18-channels.js";
-import { isLinkedInDomInjectionBlocked } from "../engines/hybrid-router.js";
 import { type BiliupPublishInput, executeBiliupPublish } from "../engines/biliup.js";
 import { type CdpStepAction, executeCdpActions } from "../engines/cdp.js";
+import { type XUrlLinkMode, isLinkedInDomInjectionBlocked, routePublishExecution } from "../engines/hybrid-router.js";
 import {
   checkOfficialApiHealth,
   deleteLocalOfficialApiConfig,
@@ -113,6 +116,20 @@ import {
   normalizeAccountKey,
   sanitizeProfileId,
 } from "./accounts-registry.js";
+import {
+  CloudPullClient,
+  type CloudResidentialProxyProtocol,
+  type CloudResidentialProxyProvider,
+  type CloudResidentialSlotRegion,
+  type RunnerExecutionResult,
+  type RunnerJobLease,
+  deleteCloudRunnerConfig,
+  getCloudRunnerConfigSummary,
+  readCloudRunnerConfig,
+  redactCloudSecrets,
+  resolveCloudControlOrigin,
+  saveCloudRunnerConfig,
+} from "./cloud-pull-client.js";
 import {
   AutonomousDripScheduler,
   type CancelQueueJobsFilter,
@@ -224,6 +241,10 @@ const pending = new Map<string, Pending>();
 const mediaTokens = new Map<string, MediaTokenEntry>();
 let schedulerTimer: ReturnType<typeof setInterval> | null = null;
 const accountsRegistry = new ConnectedAccountsRegistry();
+let cloudRunnerClient: CloudPullClient | null = null;
+let cloudRunnerRunning = false;
+let cloudRunnerAutoStarted = false;
+let cloudRunnerLastError: string | null = null;
 
 function bridgeKeyTag(key: string): string {
   return createHash("sha256").update(key).digest("hex").slice(0, 12);
@@ -568,6 +589,122 @@ const autonomousScheduler = new AutonomousDripScheduler({
     await accountsRegistry.markAccountNeedsReauth({ platform, accountId, profileId });
   },
 });
+
+async function executeLeasedCloudJob(
+  job: RunnerJobLease,
+  _ctx: { signal?: AbortSignal },
+): Promise<RunnerExecutionResult> {
+  if (isLinkedInDomInjectionBlocked(job.channel) || isLinkedInDomInjectionBlocked(job.legacyPlatformKey)) {
+    return {
+      outcome: "failed",
+      errorCode: "LINKEDIN_DOM_BLOCKED_BAN_PROTECTION",
+      errorMessage:
+        "Refused LinkedIn browser DOM execution on local bridge pull-worker. Connect LinkedIn Official OAuth API instead.",
+      retryable: false,
+    };
+  }
+  const scheduledMs = job.scheduledAt ? Date.parse(job.scheduledAt) : Number.NaN;
+  const syncData: Record<string, unknown> = {
+    platforms: [{ name: job.legacyPlatformKey }],
+    isAutoPublish: true,
+    data: {
+      title: job.title,
+      content: job.content,
+      tags: job.tags,
+      ...(job.firstComment ? { firstComment: job.firstComment } : {}),
+      ...(Number.isFinite(scheduledMs) && job.preferNativeSchedule ? { scheduledPublishTime: scheduledMs } : {}),
+      ...(job.mediaUrls.length > 0 ? { imagePaths: job.mediaUrls } : {}),
+    },
+  };
+  const outcome = await dispatchScheduledJobToExtension({
+    platform: job.legacyPlatformKey,
+    syncData,
+    autoPublish: true,
+  });
+  if (outcome.ok) {
+    return {
+      outcome: job.preferNativeSchedule && job.scheduledAt ? "native_scheduled" : "succeeded",
+      ...(outcome.taskId ? { remoteId: outcome.taskId } : {}),
+      ...(outcome.url ? { remoteUrl: outcome.url } : {}),
+      ...(job.preferNativeSchedule && job.scheduledAt ? { nativeScheduledFor: job.scheduledAt } : {}),
+    };
+  }
+  return {
+    outcome: "failed",
+    errorCode: outcome.reason || "LOCAL_EXTENSION_DISPATCH_FAILED",
+    errorMessage: outcome.error || "Local extension did not confirm publication.",
+    retryable: outcome.reason !== "linkedin_dom_blocked_ban_protection" && outcome.targetStatus !== "needs_review",
+  };
+}
+
+async function getCloudRunnerDaemonStatus() {
+  const summary = await getCloudRunnerConfigSummary();
+  const runtime = cloudRunnerClient?.getRuntimeStatus() ?? null;
+  return {
+    ...summary,
+    running: cloudRunnerRunning && Boolean(cloudRunnerClient?.isRunning()),
+    autoStarted: cloudRunnerAutoStarted,
+    localExtensionOnline: activeSessions().length > 0,
+    runtime,
+    lastError: runtime?.lastError ?? cloudRunnerLastError,
+  };
+}
+
+async function startCloudRunnerDaemon(opts?: { autoStart?: boolean }) {
+  const cfg = await readCloudRunnerConfig();
+  if (!cfg) {
+    cloudRunnerRunning = false;
+    return {
+      started: false,
+      reason: "CLOUD_RUNNER_NOT_PAIRED",
+      status: await getCloudRunnerDaemonStatus(),
+    };
+  }
+  if (cloudRunnerClient) {
+    cloudRunnerClient.stop();
+    cloudRunnerClient = null;
+  }
+  const client = new CloudPullClient({
+    baseUrl: cfg.origin,
+    bearerToken: cfg.apiKey,
+    runnerId: cfg.runnerId,
+    channels: cfg.channels,
+    executeJob: executeLeasedCloudJob,
+    onError: (err) => {
+      cloudRunnerLastError = err.message;
+    },
+  });
+  cloudRunnerClient = client;
+  cloudRunnerRunning = true;
+  cloudRunnerAutoStarted = Boolean(opts?.autoStart);
+  cloudRunnerLastError = null;
+  void client
+    .start()
+    .catch((err) => {
+      cloudRunnerLastError = err instanceof Error ? err.message : String(err);
+    })
+    .finally(() => {
+      if (cloudRunnerClient === client) {
+        cloudRunnerRunning = false;
+      }
+    });
+  return {
+    started: true,
+    status: await getCloudRunnerDaemonStatus(),
+  };
+}
+
+async function stopCloudRunnerDaemon() {
+  if (cloudRunnerClient) {
+    cloudRunnerClient.stop();
+    cloudRunnerClient = null;
+  }
+  cloudRunnerRunning = false;
+  return {
+    stopped: true,
+    status: await getCloudRunnerDaemonStatus(),
+  };
+}
 
 function maybeRemoveStagedFile(filePath: string): void {
   if (filePath.startsWith(`${MEDIA_STAGE_DIR}/`)) {
@@ -948,6 +1085,9 @@ const EXTENSION_PROXY_ALLOWED_PATTERNS: readonly RegExp[] = [
   /^\/v1\/analytics\/(?:snapshots|refresh)$/,
   /^\/v1\/official-apis\/health$/,
   /^\/v1\/platform-options\/(?:sources|values|create)$/,
+  /^\/v1\/cloud-runner\/(?:config|status|start|stop)$/,
+  /^\/v1\/residential-slots$/,
+  /^\/v1\/routing\/preview$/,
 ];
 
 function authorized(req: IncomingMessage): boolean {
@@ -1116,11 +1256,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         "wechat-mp-api",
         "official-apis",
         "hybrid-router",
+        "cloud-residential-hybrid",
         "autonomous-drip-scheduler",
       ],
       coreChannelCount: listCoreChannelIds().length,
       coreChannels: listCoreChannelIds(),
       longTailEnabled: isLongTailEnabled(),
+      cloudRunner: await getCloudRunnerDaemonStatus(),
       queueSummary: autonomousScheduler.getSummary(),
       recipeSummary: recipeInfo,
       entrypoints: {
@@ -3299,6 +3441,334 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
 
+  // ---- 3-Tier Hybrid Engine: Cloud Pull-Worker Daemon, 24/7 Static Residential Slots & Routing Preview ----
+  if (req.method === "GET" && path === "/v1/cloud-runner/config") {
+    json(res, 200, { ok: true, result: await getCloudRunnerConfigSummary() });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/cloud-runner/config") {
+    const body = await readBody(req);
+    if (body.delete === true) {
+      await stopCloudRunnerDaemon();
+      const deleted = await deleteCloudRunnerConfig();
+      json(res, 200, {
+        ok: true,
+        result: {
+          deleted,
+          summary: await getCloudRunnerConfigSummary(),
+          status: await getCloudRunnerDaemonStatus(),
+        },
+      });
+      return;
+    }
+    const existingCfg = await readCloudRunnerConfig();
+    const rawKey =
+      typeof body.apiKey === "string" && body.apiKey.trim() ? body.apiKey.trim() : existingCfg?.apiKey || "";
+    if (!rawKey) {
+      json(res, 400, {
+        ok: false,
+        error: {
+          code: "CLOUD_RUNNER_API_KEY_REQUIRED",
+          message: "apiKey is required to pair with the cloud control plane.",
+        },
+      });
+      return;
+    }
+    const parsedChannels = Array.isArray(body.channels)
+      ? body.channels
+          .map((c) => String(c).trim().toLowerCase())
+          .filter((c): c is CoreChannelId => isCoreChannel(c) && c !== "linkedin")
+      : undefined;
+    const summary = await saveCloudRunnerConfig({
+      apiKey: rawKey,
+      origin:
+        typeof body.origin === "string" && body.origin.trim() ? resolveCloudControlOrigin(body.origin) : undefined,
+      runnerId: typeof body.runnerId === "string" && body.runnerId.trim() ? body.runnerId.trim() : undefined,
+      channels: parsedChannels && parsedChannels.length > 0 ? parsedChannels : undefined,
+    });
+    const autoStart = body.autoStart !== false;
+    const startResult = autoStart ? await startCloudRunnerDaemon({ autoStart: false }) : null;
+    json(res, 200, {
+      ok: true,
+      result: {
+        saved: true,
+        summary,
+        status: startResult ? startResult.status : await getCloudRunnerDaemonStatus(),
+      },
+    });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/cloud-runner/start") {
+    const started = await startCloudRunnerDaemon({ autoStart: false });
+    if (!started.started) {
+      json(res, 400, {
+        ok: false,
+        error: {
+          code: started.reason || "CLOUD_RUNNER_NOT_PAIRED",
+          message: "Cloud runner is not paired yet. Save a cloud API key first via POST /v1/cloud-runner/config.",
+        },
+        result: started,
+      });
+      return;
+    }
+    json(res, 200, { ok: true, result: started });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/cloud-runner/stop") {
+    const stopped = await stopCloudRunnerDaemon();
+    json(res, 200, { ok: true, result: stopped });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/cloud-runner/status") {
+    json(res, 200, { ok: true, result: await getCloudRunnerDaemonStatus() });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/residential-slots") {
+    const cfg = await readCloudRunnerConfig();
+    if (!cfg) {
+      json(res, 200, {
+        ok: true,
+        result: {
+          configured: false,
+          origin: resolveCloudControlOrigin(),
+          slots: [],
+          hint: "Pair with https://cast.pulseagent.io to view or provision 24/7 Static Residential IP containers.",
+        },
+      });
+      return;
+    }
+    const client = new CloudPullClient({
+      baseUrl: cfg.origin,
+      bearerToken: cfg.apiKey,
+      runnerId: cfg.runnerId,
+      channels: cfg.channels,
+    });
+    const channel = url.searchParams.get("channel") || undefined;
+    const status = url.searchParams.get("status") || undefined;
+    try {
+      const listed = await client.listCloudResidentialSlots({ channel, status });
+      json(res, 200, {
+        ok: true,
+        result: redactCloudSecrets({ configured: true, origin: cfg.origin, ...listed }, [cfg.apiKey]),
+      });
+    } catch (err) {
+      const msg = (err instanceof Error ? err.message : String(err)).split(cfg.apiKey).join("[REDACTED]");
+      json(res, 502, {
+        ok: false,
+        error: { code: "CLOUD_RESIDENTIAL_SLOTS_FETCH_FAILED", message: msg },
+      });
+    }
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/residential-slots") {
+    const body = await readBody(req);
+    const channel =
+      typeof body.channel === "string"
+        ? body.channel.trim()
+        : typeof body.platform === "string"
+          ? body.platform.trim()
+          : "";
+    if (!channel) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "channel is required." } });
+      return;
+    }
+    if (isLinkedInDomInjectionBlocked(channel)) {
+      json(res, 400, {
+        ok: false,
+        error: {
+          code: "LINKEDIN_DOM_BLOCKED_BAN_PROTECTION",
+          message:
+            "LinkedIn container/DOM automation is blocked by default to prevent account bans. Connect LinkedIn Official OAuth API instead.",
+        },
+      });
+      return;
+    }
+    const cfg = await readCloudRunnerConfig();
+    if (!cfg) {
+      json(res, 400, {
+        ok: false,
+        error: {
+          code: "CLOUD_RUNNER_NOT_PAIRED",
+          message: "Pair with https://cast.pulseagent.io first before provisioning a Cloud Static Residential IP slot.",
+        },
+      });
+      return;
+    }
+    const client = new CloudPullClient({
+      baseUrl: cfg.origin,
+      bearerToken: cfg.apiKey,
+      runnerId: cfg.runnerId,
+      channels: cfg.channels,
+    });
+    const region =
+      body.region === "us" ||
+      body.region === "cn" ||
+      body.region === "eu" ||
+      body.region === "sg" ||
+      body.region === "jp"
+        ? (body.region as CloudResidentialSlotRegion)
+        : undefined;
+    const proxyProvider =
+      body.proxyProvider === "brightdata_isp" ||
+      body.proxyProvider === "byo_static" ||
+      body.proxyProvider === "managed_pool"
+        ? (body.proxyProvider as CloudResidentialProxyProvider)
+        : undefined;
+    const proxyProtocol =
+      body.proxyProtocol === "http" || body.proxyProtocol === "https" || body.proxyProtocol === "socks5"
+        ? (body.proxyProtocol as CloudResidentialProxyProtocol)
+        : undefined;
+    const rawProxyPassword = typeof body.proxyPassword === "string" ? body.proxyPassword : undefined;
+    try {
+      const created = await client.provisionCloudResidentialSlot({
+        channel,
+        accountLabel: typeof body.accountLabel === "string" ? body.accountLabel : undefined,
+        region,
+        proxyProvider,
+        proxyProtocol,
+        proxyHost: typeof body.proxyHost === "string" ? body.proxyHost : undefined,
+        proxyPort: typeof body.proxyPort === "number" ? body.proxyPort : undefined,
+        proxyUsername: typeof body.proxyUsername === "string" ? body.proxyUsername : undefined,
+        proxyPassword: rawProxyPassword,
+      });
+      json(res, 200, {
+        ok: true,
+        result: redactCloudSecrets({ configured: true, origin: cfg.origin, ...created }, [
+          cfg.apiKey,
+          ...(rawProxyPassword ? [rawProxyPassword] : []),
+        ]),
+      });
+    } catch (err) {
+      let msg = err instanceof Error ? err.message : String(err);
+      msg = msg.split(cfg.apiKey).join("[REDACTED]");
+      if (rawProxyPassword) msg = msg.split(rawProxyPassword).join("[REDACTED]");
+      json(res, 502, {
+        ok: false,
+        error: { code: "CLOUD_RESIDENTIAL_SLOT_PROVISION_FAILED", message: msg },
+      });
+    }
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/routing/preview") {
+    const body = await readBody(req);
+    const platform =
+      typeof body.platform === "string" && body.platform.trim()
+        ? body.platform.trim()
+        : typeof body.channel === "string" && body.channel.trim()
+          ? body.channel.trim()
+          : "";
+    if (!platform) {
+      json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "platform or channel is required." } });
+      return;
+    }
+    const localExtensionOnline =
+      typeof body.localExtensionOnline === "boolean"
+        ? body.localExtensionOnline
+        : typeof body.localCompanionOnline === "boolean"
+          ? body.localCompanionOnline
+          : activeSessions().length > 0;
+    const officialApiConfigured =
+      typeof body.officialApiConfigured === "boolean"
+        ? body.officialApiConfigured
+        : await isLocalOfficialApiConfiguredForPlatform(platform).catch(() => false);
+    const wechatMpConfigured =
+      typeof body.wechatMpConfigured === "boolean"
+        ? body.wechatMpConfigured
+        : await getLocalWeChatMpConfigSummary()
+            .then((s) => Boolean(s.configured))
+            .catch(() => false);
+    const executionPreference: ExecutionPreference | undefined =
+      body.executionPreference === "auto" ||
+      body.executionPreference === "local_extension" ||
+      body.executionPreference === "cloud_residential" ||
+      body.executionPreference === "official_api"
+        ? body.executionPreference
+        : undefined;
+    const xUrlMode: XUrlLinkMode | undefined =
+      body.xUrlMode === "auto" || body.xUrlMode === "route_browser" || body.xUrlMode === "strip_to_first_comment"
+        ? body.xUrlMode
+        : body.xLinkMode === "first_comment_cta"
+          ? "strip_to_first_comment"
+          : body.xLinkMode === "route_local_extension"
+            ? "route_browser"
+            : body.xLinkMode === "auto"
+              ? "auto"
+              : undefined;
+    const scheduledAtMs =
+      typeof body.scheduledAtMs === "number"
+        ? body.scheduledAtMs
+        : typeof body.scheduledAt === "string"
+          ? parseScheduledPublishTimeMs(body.scheduledAt)
+          : undefined;
+    const decision = routePublishExecution({
+      platform,
+      title: typeof body.title === "string" ? body.title : undefined,
+      content: typeof body.content === "string" ? body.content : undefined,
+      description: typeof body.description === "string" ? body.description : undefined,
+      firstComment: typeof body.firstComment === "string" ? body.firstComment : undefined,
+      hasMedia: typeof body.hasMedia === "boolean" ? body.hasMedia : undefined,
+      scheduledAtMs,
+      officialApiConfigured,
+      wechatMpConfigured,
+      xUrlMode,
+      executionPreference,
+      hasActiveResidentialSlot:
+        typeof body.hasActiveResidentialSlot === "boolean" ? body.hasActiveResidentialSlot : undefined,
+      localExtensionOnline,
+    });
+
+    let cloudPreview: Record<string, unknown> | null = null;
+    if (body.useCloud === true) {
+      const cfg = await readCloudRunnerConfig();
+      if (cfg) {
+        const client = new CloudPullClient({
+          baseUrl: cfg.origin,
+          bearerToken: cfg.apiKey,
+          runnerId: cfg.runnerId,
+          channels: cfg.channels,
+        });
+        cloudPreview = await client
+          .previewCloudHybridRouting({
+            platform,
+            title: typeof body.title === "string" ? body.title : undefined,
+            content: typeof body.content === "string" ? body.content : undefined,
+            description: typeof body.description === "string" ? body.description : undefined,
+            firstComment: typeof body.firstComment === "string" ? body.firstComment : undefined,
+            hasMedia: typeof body.hasMedia === "boolean" ? body.hasMedia : undefined,
+            scheduledAt: typeof body.scheduledAt === "string" ? body.scheduledAt : undefined,
+            scheduledAtMs,
+            executionPreference,
+            xUrlMode,
+            hasActiveResidentialSlot:
+              typeof body.hasActiveResidentialSlot === "boolean" ? body.hasActiveResidentialSlot : undefined,
+            localExtensionOnline,
+            officialApiConfigured,
+            wechatMpConfigured,
+          })
+          .catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+      }
+    }
+
+    json(res, 200, {
+      ok: true,
+      result: {
+        decision,
+        localExtensionOnline,
+        officialApiConfigured,
+        wechatMpConfigured,
+        ...(cloudPreview ? { cloudPreview } : {}),
+      },
+    });
+    return;
+  }
+
   // ---- Existing Extension Bridge Endpoints (Backwards-Compatible with v0.3.0 & v1.0) ----
   if (req.method === "GET" && path === "/v1/platforms") {
     json(res, 200, { ok: true, result: await callExtension("platforms", undefined, 30_000, targetExt, targetProfile) });
@@ -3531,6 +4001,13 @@ export async function startBridge(): Promise<{ port: number; configPath: string 
       });
     }, 20_000);
     schedulerTimer.unref();
+  }
+  if (process.env.POSTPILOT_DISABLE_CLOUD_RUNNER_AUTOSTART !== "1") {
+    void readCloudRunnerConfig()
+      .then((cfg) => (cfg ? startCloudRunnerDaemon({ autoStart: true }) : undefined))
+      .catch((err) => {
+        cloudRunnerLastError = err instanceof Error ? err.message : String(err);
+      });
   }
   const server = createServer((req, res) => {
     handle(req, res).catch((error) => {

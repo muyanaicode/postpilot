@@ -1365,3 +1365,92 @@ export async function bridgePlatformOptionCreate(payload: {
     body: JSON.stringify(payload),
   });
 }
+
+// ---- 3-Tier Hybrid Engine: Cloud Pull-Worker Daemon, 24/7 Residential Slots & Routing Preview ----
+
+export async function bridgeCloudRunnerGetConfig(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/cloud-runner/config");
+}
+
+export async function bridgeCloudRunnerSaveConfig(payload: {
+  apiKey?: string;
+  origin?: string;
+  runnerId?: string;
+  channels?: string[];
+  autoStart?: boolean;
+  delete?: boolean;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/cloud-runner/config", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeCloudRunnerStart(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/cloud-runner/start", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function bridgeCloudRunnerStop(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/cloud-runner/stop", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function bridgeCloudRunnerStatus(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/cloud-runner/status");
+}
+
+export async function bridgeResidentialSlotsList(filter?: {
+  channel?: string;
+  status?: string;
+}): Promise<Record<string, unknown>> {
+  const qs = new URLSearchParams();
+  if (filter?.channel) qs.set("channel", filter.channel);
+  if (filter?.status) qs.set("status", filter.status);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/residential-slots${suffix}`);
+}
+
+export async function bridgeResidentialSlotCreate(payload: {
+  channel: string;
+  accountLabel?: string;
+  region?: "us" | "cn" | "eu" | "sg" | "jp";
+  proxyProvider?: "brightdata_isp" | "byo_static" | "managed_pool";
+  proxyProtocol?: "http" | "https" | "socks5";
+  proxyHost?: string;
+  proxyPort?: number;
+  proxyUsername?: string;
+  proxyPassword?: string;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/residential-slots", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeRoutingPreview(payload: {
+  platform: string;
+  title?: string;
+  content?: string;
+  description?: string;
+  firstComment?: string;
+  hasMedia?: boolean;
+  scheduledAt?: string;
+  scheduledAtMs?: number;
+  executionPreference?: "auto" | "local_extension" | "cloud_residential" | "official_api";
+  xUrlMode?: "auto" | "route_browser" | "strip_to_first_comment";
+  hasActiveResidentialSlot?: boolean;
+  localExtensionOnline?: boolean;
+  officialApiConfigured?: boolean;
+  wechatMpConfigured?: boolean;
+  useCloud?: boolean;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/routing/preview", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}

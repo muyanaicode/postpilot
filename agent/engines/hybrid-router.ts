@@ -1,16 +1,21 @@
-// Hard Hybrid Execution Router for PostPilot.
-// Single deterministic policy layer shared by scheduler, official-apis, and local bridge:
+// Hard 3-Tier Hybrid Execution Router for PostPilot.
+// Single deterministic policy layer shared by scheduler, official-apis, cloud runner, and local bridge:
 // 1. Canonical Top-18 Core Channels allowlist (long-tail isolated behind POSTPILOT_ENABLE_LONG_TAIL=1).
 // 2. LinkedIn Ban Protection: forces DYNAMIC_LINKEDIN to Channel A Official API, fallbackToBrowser=false,
-//    and blocks DOM extension injection unless POSTPILOT_ALLOW_UNSAFE_LINKEDIN_DOM=1 is explicitly set.
-// 3. X URL Link-Tax Dodger: detects external URLs in DYNAMIC_X payloads and either routes to Channel B
-//    (local extension) OR strips URLs into firstComment CTA so users pay $0 instead of X's $0.200/post URL API fee.
-// 4. CN Native-Schedule Preference: prefers native server-side scheduled publish on weixinchannel, bilibili,
+//    and blocks BOTH local DOM extension injection AND Channel C residential containers unless
+//    POSTPILOT_ALLOW_UNSAFE_LINKEDIN_DOM=1 is explicitly set.
+// 3. X URL Link-Tax Dodger: detects external URLs in DYNAMIC_X payloads and saves $0.200/post via
+//    first_comment_cta, Channel B (local extension), OR Channel C (24/7 cloud static residential IP container).
+// 4. Channel C 24/7 Cloud Static Residential IP Container: routes CN 6 + Reddit + Substack + X URL posts
+//    to channel_c_cloud_residential when requested OR automatically on offline failover
+//    (hasActiveResidentialSlot && !localExtensionOnline).
+// 5. CN Native-Schedule Preference: prefers native server-side scheduled publish on weixinchannel, bilibili,
 //    rednote, and douyin when scheduled >2h out.
 import {
   CN_NATIVE_SCHEDULE_CHANNEL_IDS,
   CN_NATIVE_SCHEDULE_THRESHOLD_MS,
   type CoreChannelId,
+  type ExecutionPreference,
   type ExecutionTier,
   UNSAFE_LINKEDIN_DOM_ENV_FLAG,
   X_URL_TAX_USD_PER_POST,
@@ -20,15 +25,20 @@ import {
   resolveCoreChannelId,
 } from "../core/top18-channels.js";
 
+export type { ExecutionPreference };
+
 export type HybridStrategy =
   | "cloud_wechat_mp_api"
   | "official_api"
+  | "cloud_residential"
   | "native_schedule"
   | "due_time_direct"
   | "blocked_requires_official_api"
   | "blocked_long_tail";
 
 export type XUrlLinkMode = "auto" | "route_browser" | "strip_to_first_comment";
+
+export type LinkHandlingMode = "keep" | "route_local_extension" | "route_cloud_residential" | "first_comment_cta";
 
 export interface HybridRouteInput {
   platform: string;
@@ -42,6 +52,9 @@ export interface HybridRouteInput {
   officialApiConfigured?: boolean;
   wechatMpConfigured?: boolean;
   xUrlMode?: XUrlLinkMode;
+  executionPreference?: ExecutionPreference;
+  hasActiveResidentialSlot?: boolean;
+  localExtensionOnline?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -57,8 +70,9 @@ export interface HybridRouteDecision {
   linkedinProtected: boolean;
   linkDetected: boolean;
   detectedUrls: string[];
-  linkHandlingMode: "keep" | "route_local_extension" | "first_comment_cta";
+  linkHandlingMode: LinkHandlingMode;
   estimatedTaxSavedUsd: number;
+  offlineFailoverUsed?: boolean;
   transformedContent?: string;
   transformedFirstComment?: string;
   reason: string;
@@ -147,9 +161,7 @@ export function stripUrlsToFirstComment(input: {
 
   const cta = (input.ctaHint || "Link in first reply ↓").trim();
   const contentWithCta =
-    cleaned && cta && cleaned.length + cta.length + 1 <= 280
-      ? `${cleaned}\n${cta}`
-      : cleaned || cta;
+    cleaned && cta && cleaned.length + cta.length + 1 <= 280 ? `${cleaned}\n${cta}` : cleaned || cta;
 
   const existingComment = (input.firstComment || "").trim();
   const missingUrls = extractedUrls.filter((u) => !existingComment.toLowerCase().includes(u.toLowerCase()));
@@ -171,10 +183,7 @@ export function isLinkedInPlatform(platform: string): boolean {
   return resolveCoreChannelId(platform) === "linkedin";
 }
 
-export function isLinkedInDomInjectionBlocked(
-  platform: string,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
+export function isLinkedInDomInjectionBlocked(platform: string, env: NodeJS.ProcessEnv = process.env): boolean {
   return isLinkedInPlatform(platform) && !isUnsafeLinkedInDomOptIn(env);
 }
 
@@ -201,6 +210,14 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
     typeof scheduledAtMs === "number" &&
     Number.isFinite(scheduledAtMs) &&
     scheduledAtMs - nowMs > CN_NATIVE_SCHEDULE_THRESHOLD_MS;
+  const pref: ExecutionPreference = input.executionPreference ?? "auto";
+  const wantsCloudResidential = pref === "cloud_residential";
+  const autoOfflineFailover =
+    pref !== "local_extension" &&
+    pref !== "official_api" &&
+    input.hasActiveResidentialSlot === true &&
+    input.localExtensionOnline === false;
+  const useCloudResidential = wantsCloudResidential || autoOfflineFailover;
 
   // 1) Top-18 Core Channels allowlist gate
   if (!coreChannel || !channelDef) {
@@ -242,7 +259,7 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
     };
   }
 
-  // 2) LinkedIn Ban Protection (HARD RULE: Channel A Official API only; DOM injection blocked by default)
+  // 2) LinkedIn Ban Protection (HARD RULE: Channel A Official API only; BOTH local DOM and Channel C blocked by default)
   if (coreChannel === "linkedin") {
     const unsafeOptIn = isUnsafeLinkedInDomOptIn(env);
     if (!unsafeOptIn) {
@@ -260,13 +277,11 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
         detectedUrls: [],
         linkHandlingMode: "keep",
         estimatedTaxSavedUsd: 0,
-        reason: input.officialApiConfigured
-          ? "linkedin_forced_official_api"
-          : "linkedin_dom_blocked_ban_protection",
+        reason: input.officialApiConfigured ? "linkedin_forced_official_api" : "linkedin_dom_blocked_ban_protection",
         ...(input.officialApiConfigured
           ? {}
           : {
-              message: `LinkedIn browser DOM injection is blocked by default to prevent account fingerprint bans. Connect LinkedIn Official OAuth API (or explicitly set ${UNSAFE_LINKEDIN_DOM_ENV_FLAG}=1 at your own risk).`,
+              message: `LinkedIn browser/container DOM injection is blocked by default to prevent account fingerprint bans. Connect LinkedIn Official OAuth API (or explicitly set ${UNSAFE_LINKEDIN_DOM_ENV_FLAG}=1 at your own risk).`,
             }),
       };
     }
@@ -288,24 +303,91 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
     };
   }
 
-  // 3) X URL Link-Tax Dodger (save $0.200/post X URL API fee!)
+  // 3) X URL Link-Tax Dodger (save $0.200/post via first_comment_cta, Channel B, OR Channel C!)
   if (coreChannel === "x") {
     const detectedUrls = detectExternalUrls(input.title, input.content, input.description);
     const linkDetected = detectedUrls.length > 0;
     if (linkDetected) {
       const requestedMode = input.xUrlMode ?? "auto";
-      if (requestedMode === "strip_to_first_comment") {
+      const stripMode =
+        requestedMode === "strip_to_first_comment" ||
+        (requestedMode === "auto" && pref === "official_api" && Boolean(input.officialApiConfigured));
+      if (stripMode) {
         const stripped = stripUrlsToFirstComment({
           content: input.content || "",
           firstComment: input.firstComment,
         });
-        const useOfficialApi = Boolean(input.officialApiConfigured);
+        if (wantsCloudResidential) {
+          return {
+            allowed: true,
+            platform,
+            coreChannel,
+            tier: "channel_c_cloud_residential",
+            strategy: "cloud_residential",
+            allowDomInjection: true,
+            fallbackToBrowser: true,
+            preferNativeSchedule: false,
+            linkedinProtected: false,
+            linkDetected: true,
+            detectedUrls,
+            linkHandlingMode: "first_comment_cta",
+            estimatedTaxSavedUsd: X_URL_TAX_USD_PER_POST,
+            transformedContent: stripped.content,
+            transformedFirstComment: stripped.firstComment,
+            reason: "x_url_link_tax_stripped_cloud_residential",
+            message: `Stripped ${detectedUrls.length} URL(s) into firstComment CTA on Channel C residential container to avoid X's $${X_URL_TAX_USD_PER_POST.toFixed(2)}/post URL API fee.`,
+          };
+        }
+        const useOfficialApi = Boolean(input.officialApiConfigured) && pref !== "local_extension";
+        if (useOfficialApi) {
+          return {
+            allowed: true,
+            platform,
+            coreChannel,
+            tier: "channel_a_cloud_oauth",
+            strategy: "official_api",
+            allowDomInjection: true,
+            fallbackToBrowser: true,
+            preferNativeSchedule: false,
+            linkedinProtected: false,
+            linkDetected: true,
+            detectedUrls,
+            linkHandlingMode: "first_comment_cta",
+            estimatedTaxSavedUsd: X_URL_TAX_USD_PER_POST,
+            transformedContent: stripped.content,
+            transformedFirstComment: stripped.firstComment,
+            reason: "x_url_link_tax_stripped_to_first_comment",
+            message: `Stripped ${detectedUrls.length} URL(s) into firstComment CTA to avoid X's $${X_URL_TAX_USD_PER_POST.toFixed(2)}/post URL API fee.`,
+          };
+        }
+        if (autoOfflineFailover) {
+          return {
+            allowed: true,
+            platform,
+            coreChannel,
+            tier: "channel_c_cloud_residential",
+            strategy: "cloud_residential",
+            allowDomInjection: true,
+            fallbackToBrowser: true,
+            preferNativeSchedule: false,
+            linkedinProtected: false,
+            linkDetected: true,
+            detectedUrls,
+            linkHandlingMode: "first_comment_cta",
+            estimatedTaxSavedUsd: X_URL_TAX_USD_PER_POST,
+            offlineFailoverUsed: true,
+            transformedContent: stripped.content,
+            transformedFirstComment: stripped.firstComment,
+            reason: "x_url_link_tax_stripped_offline_failover",
+            message: `Local extension offline: routed stripped URL X post to 24/7 Cloud Static Residential container saving $${X_URL_TAX_USD_PER_POST.toFixed(2)}/post.`,
+          };
+        }
         return {
           allowed: true,
           platform,
           coreChannel,
-          tier: useOfficialApi ? "channel_a_cloud_oauth" : "channel_b_local_extension",
-          strategy: useOfficialApi ? "official_api" : "due_time_direct",
+          tier: "channel_b_local_extension",
+          strategy: "due_time_direct",
           allowDomInjection: true,
           fallbackToBrowser: true,
           preferNativeSchedule: false,
@@ -318,6 +400,28 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
           transformedFirstComment: stripped.firstComment,
           reason: "x_url_link_tax_stripped_to_first_comment",
           message: `Stripped ${detectedUrls.length} URL(s) into firstComment CTA to avoid X's $${X_URL_TAX_USD_PER_POST.toFixed(2)}/post URL API fee.`,
+        };
+      }
+      if (useCloudResidential) {
+        return {
+          allowed: true,
+          platform,
+          coreChannel,
+          tier: "channel_c_cloud_residential",
+          strategy: "cloud_residential",
+          allowDomInjection: true,
+          fallbackToBrowser: true,
+          preferNativeSchedule: false,
+          linkedinProtected: false,
+          linkDetected: true,
+          detectedUrls,
+          linkHandlingMode: "route_cloud_residential",
+          estimatedTaxSavedUsd: X_URL_TAX_USD_PER_POST,
+          offlineFailoverUsed: autoOfflineFailover && !wantsCloudResidential,
+          reason: wantsCloudResidential
+            ? "x_url_link_tax_routed_to_cloud_residential"
+            : "x_url_link_tax_offline_failover_cloud_residential",
+          message: `Routed URL-bearing X post to 24/7 Cloud Static Residential container to save $${X_URL_TAX_USD_PER_POST.toFixed(2)}/post in X API URL fees.`,
         };
       }
       return {
@@ -338,12 +442,85 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
         message: `Routed URL-bearing X post to local browser extension to save $${X_URL_TAX_USD_PER_POST.toFixed(2)}/post in X API URL fees.`,
       };
     }
+    if (wantsCloudResidential) {
+      return {
+        allowed: true,
+        platform,
+        coreChannel,
+        tier: "channel_c_cloud_residential",
+        strategy: "cloud_residential",
+        allowDomInjection: true,
+        fallbackToBrowser: true,
+        preferNativeSchedule: false,
+        linkedinProtected: false,
+        linkDetected: false,
+        detectedUrls: [],
+        linkHandlingMode: "keep",
+        estimatedTaxSavedUsd: 0,
+        reason: "x_cloud_residential_requested",
+      };
+    }
+    if (pref === "local_extension") {
+      return {
+        allowed: true,
+        platform,
+        coreChannel,
+        tier: "channel_b_local_extension",
+        strategy: "due_time_direct",
+        allowDomInjection: true,
+        fallbackToBrowser: true,
+        preferNativeSchedule: false,
+        linkedinProtected: false,
+        linkDetected: false,
+        detectedUrls: [],
+        linkHandlingMode: "keep",
+        estimatedTaxSavedUsd: 0,
+        reason: "x_clean_local_extension",
+      };
+    }
+    if (input.officialApiConfigured) {
+      return {
+        allowed: true,
+        platform,
+        coreChannel,
+        tier: "channel_a_cloud_oauth",
+        strategy: "official_api",
+        allowDomInjection: true,
+        fallbackToBrowser: true,
+        preferNativeSchedule: false,
+        linkedinProtected: false,
+        linkDetected: false,
+        detectedUrls: [],
+        linkHandlingMode: "keep",
+        estimatedTaxSavedUsd: 0,
+        reason: "x_clean_official_api",
+      };
+    }
+    if (autoOfflineFailover) {
+      return {
+        allowed: true,
+        platform,
+        coreChannel,
+        tier: "channel_c_cloud_residential",
+        strategy: "cloud_residential",
+        allowDomInjection: true,
+        fallbackToBrowser: true,
+        preferNativeSchedule: false,
+        linkedinProtected: false,
+        linkDetected: false,
+        detectedUrls: [],
+        linkHandlingMode: "keep",
+        estimatedTaxSavedUsd: 0,
+        offlineFailoverUsed: true,
+        reason: "x_offline_failover_cloud_residential",
+      };
+    }
     return {
       allowed: true,
       platform,
       coreChannel,
-      tier: input.officialApiConfigured ? "channel_a_cloud_oauth" : "channel_b_local_extension",
-      strategy: input.officialApiConfigured ? "official_api" : "due_time_direct",
+      tier: "channel_b_local_extension",
+      strategy: "due_time_direct",
       allowDomInjection: true,
       fallbackToBrowser: true,
       preferNativeSchedule: false,
@@ -352,19 +529,56 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
       detectedUrls: [],
       linkHandlingMode: "keep",
       estimatedTaxSavedUsd: 0,
-      reason: input.officialApiConfigured ? "x_clean_official_api" : "x_clean_local_extension",
+      reason: "x_clean_local_extension",
     };
   }
 
-  // 4) Certified WeChat MP (Official API when configured, else local browser draft)
+  // 4) Certified WeChat MP (Official API when configured, else local browser or Channel C failover)
   if (coreChannel === "weixin_mp") {
-    const useApi = Boolean(input.wechatMpConfigured);
+    const useApi = Boolean(input.wechatMpConfigured) && pref !== "local_extension" && !wantsCloudResidential;
+    if (useApi) {
+      return {
+        allowed: true,
+        platform,
+        coreChannel,
+        tier: "channel_a_cloud_oauth",
+        strategy: "cloud_wechat_mp_api",
+        allowDomInjection: true,
+        fallbackToBrowser: true,
+        preferNativeSchedule: false,
+        linkedinProtected: false,
+        linkDetected: false,
+        detectedUrls: [],
+        linkHandlingMode: "keep",
+        estimatedTaxSavedUsd: 0,
+        reason: "weixin_mp_official_api",
+      };
+    }
+    if (useCloudResidential) {
+      return {
+        allowed: true,
+        platform,
+        coreChannel,
+        tier: "channel_c_cloud_residential",
+        strategy: "cloud_residential",
+        allowDomInjection: true,
+        fallbackToBrowser: true,
+        preferNativeSchedule: false,
+        linkedinProtected: false,
+        linkDetected: false,
+        detectedUrls: [],
+        linkHandlingMode: "keep",
+        estimatedTaxSavedUsd: 0,
+        offlineFailoverUsed: autoOfflineFailover && !wantsCloudResidential,
+        reason: wantsCloudResidential ? "weixin_mp_cloud_residential_requested" : "offline_failover_cloud_residential",
+      };
+    }
     return {
       allowed: true,
       platform,
       coreChannel,
-      tier: useApi ? "channel_a_cloud_oauth" : "channel_b_local_extension",
-      strategy: useApi ? "cloud_wechat_mp_api" : "due_time_direct",
+      tier: "channel_b_local_extension",
+      strategy: "due_time_direct",
       allowDomInjection: true,
       fallbackToBrowser: true,
       preferNativeSchedule: false,
@@ -373,12 +587,35 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
       detectedUrls: [],
       linkHandlingMode: "keep",
       estimatedTaxSavedUsd: 0,
-      reason: useApi ? "weixin_mp_official_api" : "weixin_mp_browser_fallback",
+      reason: "weixin_mp_browser_fallback",
     };
   }
 
-  // 5) CN Native-Schedule Preference (weixinchannel, bilibili, rednote, douyin when >2h out)
+  // 5) CN Native-Schedule Channels (weixinchannel, bilibili, rednote, douyin) + Channel C 24/7 failover
   if (CN_NATIVE_SCHEDULE_CHANNEL_IDS.has(coreChannel)) {
+    if (useCloudResidential) {
+      return {
+        allowed: true,
+        platform,
+        coreChannel,
+        tier: "channel_c_cloud_residential",
+        strategy: "cloud_residential",
+        allowDomInjection: true,
+        fallbackToBrowser: true,
+        preferNativeSchedule: isBeyondTwoHours,
+        linkedinProtected: false,
+        linkDetected: false,
+        detectedUrls: [],
+        linkHandlingMode: "keep",
+        estimatedTaxSavedUsd: 0,
+        offlineFailoverUsed: autoOfflineFailover && !wantsCloudResidential,
+        reason: wantsCloudResidential
+          ? isBeyondTwoHours
+            ? "cn_native_schedule_cloud_residential"
+            : "cn_cloud_residential_requested"
+          : "cn_offline_failover_cloud_residential",
+      };
+    }
     const preferNative = isBeyondTwoHours || platform.startsWith("VIDEO_");
     return {
       allowed: true,
@@ -400,14 +637,87 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
 
   // 6) Remaining Global Official API channels (youtube, instagram, facebook, threads, pinterest, tiktok, bluesky)
   if (channelDef.officialApiAvailable) {
-    const useOfficialApi = Boolean(input.officialApiConfigured);
     const nativeFallback = NATIVE_SCHEDULE_NON_CN_PLATFORMS.has(platform);
+    if (wantsCloudResidential) {
+      return {
+        allowed: true,
+        platform,
+        coreChannel,
+        tier: "channel_c_cloud_residential",
+        strategy: "cloud_residential",
+        allowDomInjection: true,
+        fallbackToBrowser: true,
+        preferNativeSchedule: nativeFallback && isBeyondTwoHours,
+        linkedinProtected: false,
+        linkDetected: false,
+        detectedUrls: [],
+        linkHandlingMode: "keep",
+        estimatedTaxSavedUsd: 0,
+        reason: "cloud_residential_requested",
+      };
+    }
+    if (pref === "local_extension") {
+      return {
+        allowed: true,
+        platform,
+        coreChannel,
+        tier: "channel_b_local_extension",
+        strategy: nativeFallback ? "native_schedule" : "due_time_direct",
+        allowDomInjection: true,
+        fallbackToBrowser: true,
+        preferNativeSchedule: nativeFallback && isBeyondTwoHours,
+        linkedinProtected: false,
+        linkDetected: false,
+        detectedUrls: [],
+        linkHandlingMode: "keep",
+        estimatedTaxSavedUsd: 0,
+        reason: "local_extension_requested",
+      };
+    }
+    const useOfficialApi = Boolean(input.officialApiConfigured);
+    if (useOfficialApi) {
+      return {
+        allowed: true,
+        platform,
+        coreChannel,
+        tier: "channel_a_cloud_oauth",
+        strategy: "official_api",
+        allowDomInjection: true,
+        fallbackToBrowser: true,
+        preferNativeSchedule: nativeFallback && isBeyondTwoHours,
+        linkedinProtected: false,
+        linkDetected: false,
+        detectedUrls: [],
+        linkHandlingMode: "keep",
+        estimatedTaxSavedUsd: 0,
+        reason: "official_api_configured",
+      };
+    }
+    if (autoOfflineFailover) {
+      return {
+        allowed: true,
+        platform,
+        coreChannel,
+        tier: "channel_c_cloud_residential",
+        strategy: "cloud_residential",
+        allowDomInjection: true,
+        fallbackToBrowser: true,
+        preferNativeSchedule: nativeFallback && isBeyondTwoHours,
+        linkedinProtected: false,
+        linkDetected: false,
+        detectedUrls: [],
+        linkHandlingMode: "keep",
+        estimatedTaxSavedUsd: 0,
+        offlineFailoverUsed: true,
+        reason: "offline_failover_cloud_residential",
+      };
+    }
     return {
       allowed: true,
       platform,
       coreChannel,
-      tier: useOfficialApi ? "channel_a_cloud_oauth" : "channel_b_local_extension",
-      strategy: useOfficialApi ? "official_api" : nativeFallback ? "native_schedule" : "due_time_direct",
+      tier: "channel_b_local_extension",
+      strategy: nativeFallback ? "native_schedule" : "due_time_direct",
       allowDomInjection: true,
       fallbackToBrowser: true,
       preferNativeSchedule: nativeFallback && isBeyondTwoHours,
@@ -416,11 +726,31 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
       detectedUrls: [],
       linkHandlingMode: "keep",
       estimatedTaxSavedUsd: 0,
-      reason: useOfficialApi ? "official_api_configured" : "local_extension_fallback",
+      reason: "local_extension_fallback",
     };
   }
 
-  // 7) Local browser Top-18 channels (zhihu, weibo, reddit, substack)
+  // 7) Browser-first Top-18 channels (zhihu, weibo, reddit, substack) + Channel C 24/7 failover
+  if (useCloudResidential) {
+    return {
+      allowed: true,
+      platform,
+      coreChannel,
+      tier: "channel_c_cloud_residential",
+      strategy: "cloud_residential",
+      allowDomInjection: true,
+      fallbackToBrowser: true,
+      preferNativeSchedule: false,
+      linkedinProtected: false,
+      linkDetected: false,
+      detectedUrls: [],
+      linkHandlingMode: "keep",
+      estimatedTaxSavedUsd: 0,
+      offlineFailoverUsed: autoOfflineFailover && !wantsCloudResidential,
+      reason: wantsCloudResidential ? "cloud_residential_requested" : "offline_failover_cloud_residential",
+    };
+  }
+
   return {
     allowed: true,
     platform,

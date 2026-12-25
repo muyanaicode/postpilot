@@ -158,6 +158,13 @@
       "name": "动态平台选项源与创建",
       "description": "查询 B 站分区树、YouTube 分类、Pinterest 画板、Threads 地点并支持即时新建画板",
       "tags": ["options", "categories", "boards", "locations"]
+    },
+    {
+      "id": "hybrid-cloud-residential-routing",
+      "name": "三层混合路由与云端 24/7 住宅 IP 容器",
+      "description": "预览三层混合发布路由（官方 API A / 本地浏览器 B / 24/7 云端静态住宅 IP 容器 C）、查询云端拉取器状态及管理住宅 IP 槽位（含 LinkedIn 防封锁、X 外链省 $0.20 与离线自动切换）",
+      "tags": ["hybrid", "routing", "cloud-residential", "cloud-runner", "channel-c"],
+      "examples": ["预览这条带外链的 X 帖子走哪一层执行", "查看云端 24/7 静态住宅 IP 容器槽位状态"]
     }
   ]
 }

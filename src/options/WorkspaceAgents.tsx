@@ -61,6 +61,30 @@ import PlatformLogo from "./PlatformLogo";
 import WorkspaceCalendar, { type CalendarJob } from "./WorkspaceCalendar";
 
 const DEFAULT_STUDIO_ENDPOINT = "https://studio.pulseagent.io";
+const DEFAULT_HYBRID_CLOUD_ORIGIN = "https://cast.pulseagent.io";
+
+interface CloudRunnerStatusView {
+  configured: boolean;
+  running: boolean;
+  origin: string;
+  runnerId: string | null;
+  apiKeyMasked: string | null;
+  channels: string[];
+  localExtensionOnline: boolean;
+  lastError: string | null;
+}
+
+interface CloudResidentialSlotView {
+  id: string;
+  channel: string;
+  accountLabel: string;
+  region: string;
+  proxyProvider: string;
+  exitIpObserved?: string | null;
+  sessionStatus: string;
+  status: string;
+  monthlyUsd?: number;
+}
 
 interface AgentAuditEntry {
   id: string;
@@ -511,6 +535,17 @@ export default function WorkspaceAgents({
   const officialClientIdInputRef = useRef<HTMLInputElement | null>(null);
   const officialAuthorUrnInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [cloudRunnerStatus, setCloudRunnerStatus] = useState<CloudRunnerStatusView | null>(null);
+  const [cloudResidentialSlots, setCloudResidentialSlots] = useState<CloudResidentialSlotView[]>([]);
+  const [cloudPairOrigin, setCloudPairOrigin] = useState<string>(DEFAULT_HYBRID_CLOUD_ORIGIN);
+  const [cloudPairKeyInput, setCloudPairKeyInput] = useState<string>("");
+  const [cloudPairKeyError, setCloudPairKeyError] = useState<string>("");
+  const [cloudPairKeyTouched, setCloudPairKeyTouched] = useState<boolean>(false);
+  const [savingCloudRunner, setSavingCloudRunner] = useState<boolean>(false);
+  const [loadingCloudSlots, setLoadingCloudSlots] = useState<boolean>(false);
+  const [cloudRunnerNotice, setCloudRunnerNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const cloudPairKeyInputRef = useRef<HTMLInputElement | null>(null);
+
   const [accountsSnapshot, setAccountsSnapshot] = useState<ConnectedAccountsSnapshot | null>(null);
   const [probingAccounts, setProbingAccounts] = useState(false);
   const [accountFilter, setAccountFilter] = useState<"connected" | "needs_reauth" | "all">("connected");
@@ -576,25 +611,31 @@ export default function WorkspaceAgents({
       const base = imgCfg.url?.trim() ? imgCfg.url.trim().replace(/\/+$/, "") : DEFAULT_STUDIO_ENDPOINT;
       setStudioUrl(base);
 
-      const [extRes, relayInfo, nextCatalog, autoStatus, wxCfg, officialCfg, acctRes, recRes] = await Promise.all([
-        sendRuntimeMessage<ExtensionAgentStatus>({ action: "POSTPILOT_AGENT_STATUS" }),
-        sendRuntimeMessage<CloudRelayResponse>({ action: "POSTPILOT_CLOUD_AGENT_INFO" }),
-        fetchCommercialCatalog(activeBrand, lang),
-        sendRuntimeMessage<AutonomousStatusResponse>({ action: "POSTPILOT_AUTONOMOUS_STATUS" }),
-        sendRuntimeMessage<WeChatMpConfigResponse>({
-          action: "POSTPILOT_WECHAT_MP_GET_CONFIG",
-          preferredOrigin: activeOrigin,
-        }),
-        sendRuntimeMessage<OfficialApiConfigResponse>({ action: "POSTPILOT_OFFICIAL_API_GET_CONFIG" }),
-        sendRuntimeMessage<{ ok?: boolean; snapshot?: ConnectedAccountsSnapshot }>({
-          action: "POSTPILOT_GET_CONNECTED_ACCOUNTS",
-        }),
-        sendRuntimeMessage<{ ok?: boolean; offline?: boolean; result?: unknown }>({
-          action: "POSTPILOT_BRIDGE_REQUEST",
-          method: "GET",
-          path: "/v1/queue/recoverable-paused",
-        }),
-      ]);
+      const [extRes, relayInfo, nextCatalog, autoStatus, wxCfg, officialCfg, acctRes, recRes, runnerRes] =
+        await Promise.all([
+          sendRuntimeMessage<ExtensionAgentStatus>({ action: "POSTPILOT_AGENT_STATUS" }),
+          sendRuntimeMessage<CloudRelayResponse>({ action: "POSTPILOT_CLOUD_AGENT_INFO" }),
+          fetchCommercialCatalog(activeBrand, lang),
+          sendRuntimeMessage<AutonomousStatusResponse>({ action: "POSTPILOT_AUTONOMOUS_STATUS" }),
+          sendRuntimeMessage<WeChatMpConfigResponse>({
+            action: "POSTPILOT_WECHAT_MP_GET_CONFIG",
+            preferredOrigin: activeOrigin,
+          }),
+          sendRuntimeMessage<OfficialApiConfigResponse>({ action: "POSTPILOT_OFFICIAL_API_GET_CONFIG" }),
+          sendRuntimeMessage<{ ok?: boolean; snapshot?: ConnectedAccountsSnapshot }>({
+            action: "POSTPILOT_GET_CONNECTED_ACCOUNTS",
+          }),
+          sendRuntimeMessage<{ ok?: boolean; offline?: boolean; result?: unknown }>({
+            action: "POSTPILOT_BRIDGE_REQUEST",
+            method: "GET",
+            path: "/v1/queue/recoverable-paused",
+          }),
+          sendRuntimeMessage<{ ok?: boolean; offline?: boolean; result?: CloudRunnerStatusView }>({
+            action: "POSTPILOT_BRIDGE_REQUEST",
+            method: "GET",
+            path: "/v1/cloud-runner/status",
+          }),
+        ]);
 
       setExtStatus(extRes);
       if (relayInfo?.pairKey) setCloudRelayKey(relayInfo.pairKey);
@@ -614,6 +655,25 @@ export default function WorkspaceAgents({
       }
       if (acctRes?.ok && acctRes.snapshot) {
         setAccountsSnapshot(acctRes.snapshot);
+      }
+      if (runnerRes?.ok && runnerRes.result) {
+        setCloudRunnerStatus(runnerRes.result);
+        if (runnerRes.result.origin) setCloudPairOrigin(runnerRes.result.origin);
+        if (runnerRes.result.configured) {
+          const slotsRes = await sendRuntimeMessage<{
+            ok?: boolean;
+            result?: { slots?: CloudResidentialSlotView[] };
+          }>({
+            action: "POSTPILOT_BRIDGE_REQUEST",
+            method: "GET",
+            path: "/v1/residential-slots",
+          });
+          if (slotsRes?.ok && Array.isArray(slotsRes.result?.slots)) {
+            setCloudResidentialSlots(slotsRes.result.slots);
+          }
+        } else {
+          setCloudResidentialSlots([]);
+        }
       }
       const parsedRecoverable = recRes?.ok ? parseRecoverablePausedPayload(recRes.result) : null;
       if (parsedRecoverable) {
@@ -2157,6 +2217,191 @@ export default function WorkspaceAgents({
       });
     } finally {
       setSavingOfficialApi(false);
+    }
+  }
+
+  async function handleRefreshCloudResidentialSlots() {
+    setLoadingCloudSlots(true);
+    setCloudRunnerNotice(null);
+    try {
+      const [statusRes, slotsRes] = await Promise.all([
+        sendRuntimeMessage<{ ok?: boolean; offline?: boolean; result?: CloudRunnerStatusView }>({
+          action: "POSTPILOT_BRIDGE_REQUEST",
+          method: "GET",
+          path: "/v1/cloud-runner/status",
+        }),
+        sendRuntimeMessage<{
+          ok?: boolean;
+          offline?: boolean;
+          error?: string;
+          result?: { slots?: CloudResidentialSlotView[]; configured?: boolean };
+        }>({
+          action: "POSTPILOT_BRIDGE_REQUEST",
+          method: "GET",
+          path: "/v1/residential-slots",
+        }),
+      ]);
+      if (statusRes?.ok && statusRes.result) {
+        setCloudRunnerStatus(statusRes.result);
+      }
+      if (slotsRes?.ok && Array.isArray(slotsRes.result?.slots)) {
+        setCloudResidentialSlots(slotsRes.result.slots);
+        setCloudRunnerNotice({
+          ok: true,
+          text: isZh
+            ? `已同步云端混合排期与 ${slotsRes.result.slots.length} 个静态住宅 IP 槽位状态。`
+            : `Synced hybrid cloud control & ${slotsRes.result.slots.length} static residential IP slot(s).`,
+        });
+      } else if (statusRes?.offline || slotsRes?.offline) {
+        setCloudRunnerNotice({
+          ok: false,
+          text: isZh
+            ? "未检测到本机后台排期服务，请确认后台守护已启动后重试。"
+            : "Local background service is offline. Start the local companion and retry.",
+        });
+      } else {
+        setCloudRunnerNotice({
+          ok: false,
+          text:
+            slotsRes?.error ||
+            (isZh
+              ? "暂时无法获取云端静态 IP 槽位，请确认配对密钥有效后重试。"
+              : "Could not load cloud slots. Check your pairing key and retry."),
+        });
+      }
+    } finally {
+      setLoadingCloudSlots(false);
+    }
+  }
+
+  async function handleSaveCloudRunnerPairing(event: React.FormEvent) {
+    event.preventDefault();
+    const trimmedKey = cloudPairKeyInput.trim();
+    if (!trimmedKey) {
+      setCloudPairKeyTouched(true);
+      setCloudPairKeyError(
+        isZh ? "请先粘贴云端配对密钥（保存后加密存储且永不回显）。" : "Enter your cloud pairing key before saving.",
+      );
+      cloudPairKeyInputRef.current?.focus();
+      return;
+    }
+    setSavingCloudRunner(true);
+    setCloudPairKeyError("");
+    setCloudRunnerNotice(null);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        offline?: boolean;
+        error?: string;
+        result?: { status?: CloudRunnerStatusView };
+      }>({
+        action: "POSTPILOT_BRIDGE_REQUEST",
+        method: "POST",
+        path: "/v1/cloud-runner/config",
+        body: {
+          apiKey: trimmedKey,
+          origin: cloudPairOrigin.trim() || DEFAULT_HYBRID_CLOUD_ORIGIN,
+          autoStart: true,
+        },
+      });
+      if (resp?.ok) {
+        setCloudPairKeyInput("");
+        setCloudPairKeyTouched(false);
+        if (resp.result?.status) setCloudRunnerStatus(resp.result.status);
+        setCloudRunnerNotice({
+          ok: true,
+          text: isZh
+            ? "已完成云端混合排期配对并启动后台同步（密钥仅存本机，绝不回显明文）。"
+            : "Paired with Hybrid Cloud Control and started background sync (key stays local and is never echoed).",
+        });
+        const slotsRes = await sendRuntimeMessage<{
+          ok?: boolean;
+          result?: { slots?: CloudResidentialSlotView[] };
+        }>({
+          action: "POSTPILOT_BRIDGE_REQUEST",
+          method: "GET",
+          path: "/v1/residential-slots",
+        });
+        if (slotsRes?.ok && Array.isArray(slotsRes.result?.slots)) {
+          setCloudResidentialSlots(slotsRes.result.slots);
+        }
+      } else {
+        setCloudRunnerNotice({
+          ok: false,
+          text: resp?.offline
+            ? isZh
+              ? "未检测到本机后台排期服务，请先确认后台守护已启动再重试。"
+              : "Local background service is offline. Start the local companion and retry."
+            : resp?.error ||
+              (isZh ? "配对失败，请检查密钥与地址后重试。" : "Pairing failed. Verify the key and URL, then retry."),
+        });
+      }
+    } finally {
+      setSavingCloudRunner(false);
+    }
+  }
+
+  async function handleToggleCloudRunnerDaemon(nextRunning: boolean) {
+    setSavingCloudRunner(true);
+    setCloudRunnerNotice(null);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        error?: string;
+        result?: { status?: CloudRunnerStatusView };
+      }>({
+        action: "POSTPILOT_BRIDGE_REQUEST",
+        method: "POST",
+        path: nextRunning ? "/v1/cloud-runner/start" : "/v1/cloud-runner/stop",
+        body: {},
+      });
+      if (resp?.ok && resp.result?.status) {
+        setCloudRunnerStatus(resp.result.status);
+        setCloudRunnerNotice({
+          ok: true,
+          text: nextRunning
+            ? isZh
+              ? "已启动云端任务协同拉取。"
+              : "Started cloud task sync."
+            : isZh
+              ? "已暂停云端任务协同拉取。"
+              : "Paused cloud task sync.",
+        });
+      } else {
+        setCloudRunnerNotice({
+          ok: false,
+          text: resp?.error || (isZh ? "切换运行状态失败，请重试。" : "Could not update sync status. Please retry."),
+        });
+      }
+    } finally {
+      setSavingCloudRunner(false);
+    }
+  }
+
+  async function handleUnpairCloudRunner() {
+    setSavingCloudRunner(true);
+    setCloudRunnerNotice(null);
+    try {
+      const resp = await sendRuntimeMessage<{
+        ok?: boolean;
+        result?: { status?: CloudRunnerStatusView };
+      }>({
+        action: "POSTPILOT_BRIDGE_REQUEST",
+        method: "POST",
+        path: "/v1/cloud-runner/config",
+        body: { delete: true },
+      });
+      if (resp?.ok) {
+        if (resp.result?.status) setCloudRunnerStatus(resp.result.status);
+        setCloudResidentialSlots([]);
+        setCloudPairKeyInput("");
+        setCloudRunnerNotice({
+          ok: true,
+          text: isZh ? "已解除云端混合排期配对。" : "Unpaired from Hybrid Cloud Control.",
+        });
+      }
+    } finally {
+      setSavingCloudRunner(false);
     }
   }
 
@@ -4488,6 +4733,275 @@ export default function WorkspaceAgents({
             </form>
           </details>
         </div>
+
+        {/* Panel 3d: Hybrid Cloud Control & 24/7 Static Residential IP Container */}
+        <details className="pp-panel pp-settings-panel" data-panel="hybrid-cloud-residential" style={{ marginTop: 12 }}>
+          <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+            <span>{isZh ? "云端混合排期与 24/7 静态住宅 IP 容器" : "Hybrid Cloud Control & 24/7 Static IP"}</span>{" "}
+            <span
+              className={`pp-pill-badge ${
+                cloudRunnerStatus?.configured && cloudRunnerStatus.running
+                  ? "pp-pill-ok"
+                  : cloudRunnerStatus?.configured
+                    ? "pp-pill-warn"
+                    : "pp-pill-warn"
+              }`}>
+              {cloudRunnerStatus?.configured
+                ? cloudRunnerStatus.running
+                  ? isZh
+                    ? `已配对 · 运行中${cloudRunnerStatus.apiKeyMasked ? ` (${cloudRunnerStatus.apiKeyMasked})` : ""}`
+                    : `Paired · Running${cloudRunnerStatus.apiKeyMasked ? ` (${cloudRunnerStatus.apiKeyMasked})` : ""}`
+                  : isZh
+                    ? "已配对 · 已暂停"
+                    : "Paired · Paused"
+                : isZh
+                  ? "未配对（可选 24/7 托管）"
+                  : "Not Paired (Optional 24/7)"}
+            </span>
+          </summary>
+
+          <p className="pp-muted" style={{ marginTop: 10 }}>
+            {isZh
+              ? "按渠道自动选择三层执行通道：官方直连优先、电脑开机免费走本机浏览器，合盖离线时自动由 24/7 云端静态住宅 IP 接管排期。"
+              : "Routes each channel across 3 tiers: Cloud OAuth A first, free Local Browser B while online, and 24/7 Cloud Static IP C failover while asleep."}
+          </p>
+
+          <ul className="pp-auto-matrix" style={{ marginBottom: 12 }} data-hybrid-tier-status>
+            <li>
+              <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                <span
+                  className={`pp-dot ${officialApiConfig?.configured || wechatConfig?.configured ? "pp-dot-ok" : "pp-dot-warn"}`}
+                  aria-hidden="true"
+                />
+                <strong>{isZh ? "通道 A · 云端官方直连（Cloud OAuth A）" : "Tier A · Cloud OAuth A"}</strong>
+              </div>
+              <span className="pp-account-meta">
+                {officialApiConfig?.configured || wechatConfig?.configured
+                  ? isZh
+                    ? `已接入 ${(officialApiConfig?.connectors?.length ?? 0) + (wechatConfig?.configured ? 1 : 0)} 个官方渠道（LinkedIn 强制安全直连）`
+                    : `${(officialApiConfig?.connectors?.length ?? 0) + (wechatConfig?.configured ? 1 : 0)} connected (LinkedIn always protected)`
+                  : isZh
+                    ? "可按需在上方开启"
+                    : "Optional above"}
+              </span>
+            </li>
+            <li>
+              <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                <span className={`pp-dot ${extStatus?.paired ? "pp-dot-ok" : "pp-dot-warn"}`} aria-hidden="true" />
+                <strong>{isZh ? "通道 B · 本机浏览器（Local Browser B）" : "Tier B · Local Browser B"}</strong>
+              </div>
+              <span className="pp-account-meta">
+                {extStatus?.paired
+                  ? isZh
+                    ? "本机在线 · 免费执行"
+                    : "Online · Free execution"
+                  : isZh
+                    ? "待连接本机排期服务"
+                    : "Standby"}
+              </span>
+            </li>
+            <li>
+              <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                <span
+                  className={`pp-dot ${cloudResidentialSlots.some((s) => s.status === "active") ? "pp-dot-ok" : "pp-dot-warn"}`}
+                  aria-hidden="true"
+                />
+                <strong>
+                  {isZh ? "通道 C · 24/7 云端静态住宅 IP（24/7 Cloud Static IP C）" : "Tier C · 24/7 Cloud Static IP C"}
+                </strong>
+              </div>
+              <span className="pp-account-meta">
+                {cloudResidentialSlots.length > 0
+                  ? isZh
+                    ? `已开通 ${cloudResidentialSlots.filter((s) => s.status === "active").length}/${cloudResidentialSlots.length} 个住宅 IP 槽位`
+                    : `${cloudResidentialSlots.filter((s) => s.status === "active").length}/${cloudResidentialSlots.length} active slot(s)`
+                  : cloudRunnerStatus?.configured
+                    ? isZh
+                      ? "已配对 · 暂无开通槽位"
+                      : "Paired · 0 slots provisioned"
+                    : isZh
+                      ? "未配对 · 支持小红书/视频号/抖音/B站/Reddit/X 外链"
+                      : "Not paired · CN 6, Reddit, Substack & X links"}
+              </span>
+            </li>
+          </ul>
+
+          <h3 id="pp-hybrid-cloud-pair-heading" style={{ fontSize: 14, fontWeight: 600, marginBottom: 6 }}>
+            {isZh ? "一键配对云端混合控制中心（cast.pulseagent.io）" : "1-Click Pair with cast.pulseagent.io"}
+          </h3>
+
+          <form
+            aria-labelledby="pp-hybrid-cloud-pair-heading"
+            noValidate
+            onSubmit={(e) => void handleSaveCloudRunnerPairing(e)}
+            className="pp-settings-fields">
+            <div className="pp-field">
+              <label htmlFor="pp-cloud-runner-origin">{isZh ? "云端控制中心地址" : "Cloud Control URL"}</label>
+              <input
+                id="pp-cloud-runner-origin"
+                name="cloudOrigin"
+                type="url"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                data-field="cloud-runner-origin"
+                style={{ fontSize: 16 }}
+                value={cloudPairOrigin}
+                onChange={(e) => setCloudPairOrigin(e.target.value)}
+                placeholder={DEFAULT_HYBRID_CLOUD_ORIGIN}
+              />
+            </div>
+            <div className="pp-field">
+              <label htmlFor="pp-cloud-runner-api-key">
+                {isZh
+                  ? "云端配对密钥（掩码输入，仅存本机不回显）"
+                  : "Cloud Pairing Key (Masked, Local Only, Never Echoed)"}
+              </label>
+              <span id="pp-cloud-runner-key-hint" className="pp-muted" style={{ fontSize: 12 }}>
+                {cloudRunnerStatus?.apiKeyMasked
+                  ? isZh
+                    ? `当前已保存：${cloudRunnerStatus.apiKeyMasked}；粘贴新密钥即可覆盖更新。`
+                    : `Saved key: ${cloudRunnerStatus.apiKeyMasked}. Paste a new key to rotate.`
+                  : isZh
+                    ? "在 cast.pulseagent.io 控制台生成后粘贴于此。"
+                    : "Generate a workspace key in cast.pulseagent.io and paste it here."}
+              </span>
+              <input
+                ref={cloudPairKeyInputRef}
+                id="pp-cloud-runner-api-key"
+                name="cloudApiKey"
+                type="text"
+                className="pp-secret-input"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                data-field="cloud-runner-api-key"
+                style={{ fontSize: 16 }}
+                value={cloudPairKeyInput}
+                aria-invalid={Boolean(cloudPairKeyError)}
+                aria-describedby={
+                  cloudPairKeyError ? "pp-cloud-runner-key-hint pp-cloud-runner-key-error" : "pp-cloud-runner-key-hint"
+                }
+                onBlur={() => {
+                  if (cloudPairKeyTouched && !cloudPairKeyInput.trim()) {
+                    setCloudPairKeyError(isZh ? "请先粘贴云端配对密钥。" : "Enter your cloud pairing key.");
+                  }
+                }}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCloudPairKeyInput(val);
+                  setCloudPairKeyTouched(true);
+                  if (val.trim()) setCloudPairKeyError("");
+                }}
+                placeholder={cloudRunnerStatus?.configured ? "••••••••••••••••" : "Paste workspace pairing key"}
+              />
+              {cloudPairKeyError && (
+                <p id="pp-cloud-runner-key-error" className="pp-field-error" role="alert">
+                  {cloudPairKeyError}
+                </p>
+              )}
+            </div>
+            <div className="pp-backup-actions" style={{ flexWrap: "wrap", gap: 8 }}>
+              <button
+                type="submit"
+                className="pp-primary"
+                data-action="save-cloud-runner-pairing"
+                disabled={savingCloudRunner}>
+                {savingCloudRunner
+                  ? isZh
+                    ? "正在配对并启动…"
+                    : "Pairing…"
+                  : isZh
+                    ? "一键配对并启动协同"
+                    : "Pair & Start Sync"}
+              </button>
+              {cloudRunnerStatus?.configured && (
+                <button
+                  type="button"
+                  data-action="toggle-cloud-runner-daemon"
+                  disabled={savingCloudRunner}
+                  onClick={() => void handleToggleCloudRunnerDaemon(!cloudRunnerStatus.running)}>
+                  {cloudRunnerStatus.running
+                    ? isZh
+                      ? "暂停云端同步"
+                      : "Pause Sync"
+                    : isZh
+                      ? "启动云端同步"
+                      : "Start Sync"}
+                </button>
+              )}
+              <button
+                type="button"
+                data-action="refresh-cloud-residential-slots"
+                disabled={loadingCloudSlots}
+                onClick={() => void handleRefreshCloudResidentialSlots()}>
+                <RefreshCw size={12} aria-hidden="true" />
+                {loadingCloudSlots ? (isZh ? "刷新中…" : "Refreshing…") : isZh ? "刷新住宅 IP 槽位" : "Refresh Slots"}
+              </button>
+              {cloudRunnerStatus?.configured && (
+                <button
+                  type="button"
+                  data-action="unpair-cloud-runner"
+                  disabled={savingCloudRunner}
+                  onClick={() => void handleUnpairCloudRunner()}>
+                  {isZh ? "解绑" : "Unpair"}
+                </button>
+              )}
+              <a
+                href={cloudPairOrigin.startsWith("https://") ? cloudPairOrigin : DEFAULT_HYBRID_CLOUD_ORIGIN}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-action="open-hybrid-cloud-console">
+                <ExternalLink size={12} aria-hidden="true" />
+                {isZh ? "管理 24/7 静态住宅 IP 槽位 ↗" : "Manage 24/7 Static IP Slots ↗"}
+              </a>
+            </div>
+            {cloudRunnerNotice && (
+              <output className={cloudRunnerNotice.ok ? "pp-check-ok" : "pp-check-error"} data-cloud-runner-notice>
+                {cloudRunnerNotice.text}
+              </output>
+            )}
+          </form>
+
+          {cloudResidentialSlots.length > 0 && (
+            <ul className="pp-auto-matrix" style={{ marginTop: 12 }} data-cloud-residential-slots>
+              {cloudResidentialSlots.map((slot) => (
+                <li key={slot.id}>
+                  <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                    <span
+                      className={`pp-dot ${slot.sessionStatus === "connected" ? "pp-dot-ok" : "pp-dot-warn"}`}
+                      aria-hidden="true"
+                    />
+                    <strong>{slot.accountLabel || slot.channel}</strong>
+                    <span className="pp-account-meta">{slot.channel}</span>
+                    <span className="pp-account-meta">{slot.region.toUpperCase()}</span>
+                    {slot.exitIpObserved && <span className="pp-account-meta">{slot.exitIpObserved}</span>}
+                  </div>
+                  <span
+                    className={`pp-pill-badge ${slot.sessionStatus === "connected" ? "pp-pill-ok" : "pp-pill-warn"}`}>
+                    {slot.sessionStatus === "connected"
+                      ? isZh
+                        ? "已连线 24/7"
+                        : "Connected 24/7"
+                      : slot.sessionStatus === "qr_pending"
+                        ? isZh
+                          ? "待扫码"
+                          : "QR Pending"
+                        : slot.sessionStatus === "needs_reauth"
+                          ? isZh
+                            ? "需重登"
+                            : "Needs Re-auth"
+                          : isZh
+                            ? "待绑定"
+                            : "Unpaired"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </details>
       </details>
 
       {/* Panel 4: Open-Core Local Free vs Cloud Managed Plans (Dynamic Single-Source Catalog) */}

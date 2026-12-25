@@ -1,0 +1,24 @@
+# Smithery configuration for PostPilot MCP Server
+# Local stdio + Hybrid 3-Tier Cloud Control Plane (https://cast.pulseagent.io/mcp)
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      bridgePort:
+        type: number
+        default: 8797
+        description: Optional local PostPilot bridge port (127.0.0.1).
+      cloudOrigin:
+        type: string
+        default: https://cast.pulseagent.io
+        description: Optional Hybrid Cloud Control Plane origin for 24/7 Static Residential IP containers.
+  commandFunction: |-
+    (config) => ({
+      command: "node",
+      args: ["agent/dist/mcp/server.js"],
+      env: {
+        POSTPILOT_BRIDGE_PORT: String(config.bridgePort ?? 8797),
+        POSTPILOT_CLOUD_ORIGIN: config.cloudOrigin || "https://cast.pulseagent.io"
+      }
+    })

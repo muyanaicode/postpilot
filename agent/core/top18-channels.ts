@@ -35,7 +35,12 @@ export const TOP_18_CHANNEL_IDS = [
 
 export type CoreChannelId = (typeof TOP_18_CHANNEL_IDS)[number];
 export type ChannelRegion = "cn" | "global";
-export type ExecutionTier = "channel_a_cloud_oauth" | "channel_b_local_extension" | "channel_c_waitlist";
+export type ExecutionTier =
+  | "channel_a_cloud_oauth"
+  | "channel_b_local_extension"
+  | "channel_c_cloud_residential"
+  | "channel_c_waitlist";
+export type ExecutionPreference = "auto" | "local_extension" | "cloud_residential" | "official_api";
 
 export interface CoreChannelDefinition {
   readonly id: CoreChannelId;
@@ -433,6 +438,23 @@ export const CN_NATIVE_SCHEDULE_PLATFORM_IDS: ReadonlySet<string> = new Set([
   "VIDEO_REDNOTE",
   "VIDEO_DOUYIN",
 ]);
+
+export const CLOUD_RESIDENTIAL_PREFERRED_CHANNEL_IDS: ReadonlySet<CoreChannelId> = new Set([
+  "rednote",
+  "weixinchannel",
+  "douyin",
+  "bilibili",
+  "zhihu",
+  "weibo",
+  "reddit",
+  "substack",
+  "x",
+]);
+
+export function isCloudResidentialEligible(platformOrKey: string): boolean {
+  const id = resolveCoreChannelId(platformOrKey);
+  return Boolean(id && CLOUD_RESIDENTIAL_PREFERRED_CHANNEL_IDS.has(id));
+}
 
 const PLATFORM_KEY_TO_CHANNEL_ID = new Map<string, CoreChannelId>();
 for (const def of TOP_18_CORE_CHANNELS) {

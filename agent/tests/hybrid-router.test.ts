@@ -21,6 +21,7 @@ import {
   TOP_18_CHANNEL_IDS,
   TOP_18_CORE_CHANNELS,
   assertCorePlatformAllowed,
+  isCloudResidentialEligible,
   isPlatformAllowed,
   resolveCoreChannelId,
 } from "../core/top18-channels.js";
@@ -48,8 +49,8 @@ before(async () => {
 });
 
 after(async () => {
-  delete process.env.POSTPILOT_ALLOW_UNSAFE_LINKEDIN_DOM;
-  delete process.env.POSTPILOT_ENABLE_LONG_TAIL;
+  Reflect.deleteProperty(process.env, "POSTPILOT_ALLOW_UNSAFE_LINKEDIN_DOM");
+  Reflect.deleteProperty(process.env, "POSTPILOT_ENABLE_LONG_TAIL");
   if (tempHome) await rm(tempHome, { recursive: true, force: true });
 });
 
@@ -113,7 +114,7 @@ describe("LinkedIn Ban Protection", () => {
   });
 
   it("returns fallbackToBrowser=false from executeLocalOfficialApiPublish for unconfigured LinkedIn", async () => {
-    delete process.env.POSTPILOT_ALLOW_UNSAFE_LINKEDIN_DOM;
+    Reflect.deleteProperty(process.env, "POSTPILOT_ALLOW_UNSAFE_LINKEDIN_DOM");
     const receipt = await executeLocalOfficialApiPublish({
       platform: "DYNAMIC_LINKEDIN",
       content: "Safe Official API only",
@@ -554,5 +555,300 @@ describe("Cloud Control Plane Pull-Worker Client Contract", () => {
 
     const cliFileStat = await stat(cloudRunnerConfigPath());
     assert.equal(cliFileStat.mode & 0o777, 0o600, "CLI cloud pair must keep 0600 permissions");
+  });
+});
+
+describe("3-Tier Hybrid Router & Channel C Cloud Static Residential IP Container", () => {
+  it("keeps LinkedIn 100% locked to Channel A even when Channel C cloud_residential is requested or local extension is offline", () => {
+    const forcedCloudRes = routePublishExecution({
+      platform: "DYNAMIC_LINKEDIN",
+      content: "Executive note",
+      executionPreference: "cloud_residential",
+      hasActiveResidentialSlot: true,
+      localExtensionOnline: false,
+      officialApiConfigured: false,
+      env: {},
+    });
+    assert.equal(forcedCloudRes.tier, "channel_a_cloud_oauth");
+    assert.equal(forcedCloudRes.strategy, "blocked_requires_official_api");
+    assert.equal(forcedCloudRes.allowDomInjection, false);
+    assert.equal(forcedCloudRes.fallbackToBrowser, false);
+    assert.equal(forcedCloudRes.linkedinProtected, true);
+
+    const configuredCloudRes = routePublishExecution({
+      platform: "DYNAMIC_LINKEDIN",
+      content: "Executive note",
+      executionPreference: "cloud_residential",
+      hasActiveResidentialSlot: true,
+      localExtensionOnline: false,
+      officialApiConfigured: true,
+      env: {},
+    });
+    assert.equal(configuredCloudRes.tier, "channel_a_cloud_oauth");
+    assert.equal(configuredCloudRes.strategy, "official_api");
+    assert.equal(configuredCloudRes.allowDomInjection, false);
+  });
+
+  it("saves $0.20/post on X URL posts via Channel B, first_comment_cta, AND Channel C (requested or offline failover)", () => {
+    const channelCExplicit = routePublishExecution({
+      platform: "DYNAMIC_X",
+      content: "Ship faster with https://pulseagent.io/docs",
+      executionPreference: "cloud_residential",
+      officialApiConfigured: true,
+    });
+    assert.equal(channelCExplicit.tier, "channel_c_cloud_residential");
+    assert.equal(channelCExplicit.strategy, "cloud_residential");
+    assert.equal(channelCExplicit.linkHandlingMode, "route_cloud_residential");
+    assert.equal(channelCExplicit.estimatedTaxSavedUsd, 0.2);
+
+    const channelCOfflineFailover = routePublishExecution({
+      platform: "DYNAMIC_X",
+      content: "3 AM launch post https://cast.pulseagent.io",
+      executionPreference: "auto",
+      hasActiveResidentialSlot: true,
+      localExtensionOnline: false,
+      officialApiConfigured: true,
+    });
+    assert.equal(channelCOfflineFailover.tier, "channel_c_cloud_residential");
+    assert.equal(channelCOfflineFailover.strategy, "cloud_residential");
+    assert.equal(channelCOfflineFailover.linkHandlingMode, "route_cloud_residential");
+    assert.equal(channelCOfflineFailover.estimatedTaxSavedUsd, 0.2);
+    assert.equal(channelCOfflineFailover.offlineFailoverUsed, true);
+
+    const channelBOnline = routePublishExecution({
+      platform: "DYNAMIC_X",
+      content: "Daytime launch post https://cast.pulseagent.io",
+      executionPreference: "auto",
+      hasActiveResidentialSlot: true,
+      localExtensionOnline: true,
+      officialApiConfigured: true,
+    });
+    assert.equal(channelBOnline.tier, "channel_b_local_extension");
+    assert.equal(channelBOnline.linkHandlingMode, "route_local_extension");
+    assert.equal(channelBOnline.estimatedTaxSavedUsd, 0.2);
+  });
+
+  it("routes CN 6 + Reddit + Substack to Channel C when requested OR automatically on offline failover", () => {
+    const nowMs = Date.parse("2026-12-25T10:00:00Z");
+    const overTwoHours = nowMs + 3 * 60 * 60_000;
+    const targets = [
+      "VIDEO_REDNOTE",
+      "VIDEO_WEIXINCHANNEL",
+      "VIDEO_DOUYIN",
+      "VIDEO_BILIBILI",
+      "VIDEO_ZHIHU",
+      "VIDEO_WEIBO",
+      "DYNAMIC_REDDIT",
+      "DYNAMIC_SUBSTACK",
+    ];
+    for (const plat of targets) {
+      const explicitC = routePublishExecution({
+        platform: plat,
+        content: "24/7 static residential post",
+        scheduledAtMs: overTwoHours,
+        nowMs,
+        executionPreference: "cloud_residential",
+      });
+      assert.equal(explicitC.tier, "channel_c_cloud_residential", `${plat} explicit cloud_residential`);
+      assert.equal(explicitC.strategy, "cloud_residential");
+
+      const offlineFailover = routePublishExecution({
+        platform: plat,
+        content: "3 AM unattended post",
+        scheduledAtMs: overTwoHours,
+        nowMs,
+        executionPreference: "auto",
+        hasActiveResidentialSlot: true,
+        localExtensionOnline: false,
+      });
+      assert.equal(offlineFailover.tier, "channel_c_cloud_residential", `${plat} offline failover to Channel C`);
+      assert.equal(offlineFailover.offlineFailoverUsed, true);
+
+      const onlineLocal = routePublishExecution({
+        platform: plat,
+        content: "Local laptop online",
+        scheduledAtMs: overTwoHours,
+        nowMs,
+        executionPreference: "auto",
+        hasActiveResidentialSlot: true,
+        localExtensionOnline: true,
+      });
+      assert.equal(onlineLocal.tier, "channel_b_local_extension", `${plat} prefers local extension while online`);
+
+      const forcedLocal = routePublishExecution({
+        platform: plat,
+        content: "Local only",
+        scheduledAtMs: overTwoHours,
+        nowMs,
+        executionPreference: "local_extension",
+        hasActiveResidentialSlot: true,
+        localExtensionOnline: false,
+      });
+      assert.equal(forcedLocal.tier, "channel_b_local_extension", `${plat} honors explicit local_extension`);
+    }
+  });
+
+  it("calls /api/v1/residential-slots & /api/v1/routing/preview with exact wire contract, zero secret echo, and LinkedIn block", async () => {
+    // Channel C eligibility matches cast.pulseagent.io (CN 6 + reddit + substack + x only)
+    assert.equal(isCloudResidentialEligible("rednote"), true);
+    assert.equal(isCloudResidentialEligible("reddit"), true);
+    assert.equal(isCloudResidentialEligible("substack"), true);
+    assert.equal(isCloudResidentialEligible("x"), true);
+    assert.equal(isCloudResidentialEligible("linkedin"), false);
+    assert.equal(isCloudResidentialEligible("youtube"), false);
+    assert.equal(isCloudResidentialEligible("instagram"), false);
+    assert.equal(isCloudResidentialEligible("weixin_mp"), false);
+
+    const secretPass = "proxy_super_secret_pw_9988";
+    const bearerTok = "cwn_live_secret_token_5566";
+    const seen: Array<{ method: string; path: string; auth: string | null; body?: Record<string, unknown> }> = [];
+    const client = new CloudPullClient({
+      baseUrl: "https://cast.pulseagent.io",
+      bearerToken: bearerTok,
+      runnerId: "runner-slots-test",
+      fetchFn: async (input, init) => {
+        const u = new URL(typeof input === "string" ? input : "href" in input ? input.href : input.url);
+        const h = new Headers(init?.headers);
+        const body =
+          typeof init?.body === "string" && init.body.trim()
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : undefined;
+        seen.push({ method: init?.method || "GET", path: u.pathname + u.search, auth: h.get("authorization"), body });
+        if (u.pathname === "/api/v1/residential-slots" && (init?.method || "GET") === "GET") {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              slots: [
+                {
+                  id: "slot_xhs_01",
+                  channel: "rednote",
+                  accountLabel: "Brand Main",
+                  region: "cn",
+                  proxyProvider: "brightdata_isp",
+                  proxyPassword: secretPass,
+                  proxy_host_enc: "enc_host_hidden",
+                  storage_state_enc: "enc_blob_hidden",
+                  hasProxyAuth: true,
+                  hasStorageState: true,
+                  hasCustomProxy: false,
+                  sessionStatus: "connected",
+                  status: "active",
+                  monthlyUsd: 9,
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.pathname === "/api/v1/residential-slots" && init?.method === "POST") {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              slot: {
+                id: "slot_rd_02",
+                channel: "reddit",
+                accountLabel: body?.accountLabel ?? "reddit-residential-slot",
+                region: "us",
+                proxyProvider: "byo_static",
+                proxy_host_enc: "enc_host_hidden",
+                proxy_auth_enc: "enc_auth_hidden",
+                proxyPassword: secretPass,
+                hasProxyAuth: true,
+                hasCustomProxy: true,
+                sessionStatus: "unpaired",
+                status: "active",
+              },
+            }),
+            { status: 201, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.pathname === "/api/v1/routing/preview" && init?.method === "POST") {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              decision: {
+                tier: "channel_c_cloud_residential",
+                estimatedTaxSavedUsd: 0.2,
+                bearerToken: bearerTok,
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("{}", { status: 404 });
+      },
+    });
+
+    const listed = await client.listCloudResidentialSlots({ channel: "rednote" });
+    assert.equal(listed.ok, true);
+    assert.equal(listed.slots.length, 1);
+    assert.equal(listed.slots[0]?.hasProxyAuth, true);
+    assert.equal(listed.slots[0]?.hasStorageState, true);
+    assert.equal(listed.slots[0]?.hasCustomProxy, false);
+    assert.equal(JSON.stringify(listed).includes(secretPass), false);
+    assert.equal(JSON.stringify(listed).includes("enc_blob_hidden"), false);
+    assert.equal(JSON.stringify(listed).includes("enc_host_hidden"), false);
+
+    // Blank accountLabel must default to "<channel>-residential-slot" and forward proxyProtocol
+    const created = await client.provisionCloudResidentialSlot({
+      channel: "reddit",
+      region: "us",
+      proxyProvider: "byo_static",
+      proxyProtocol: "socks5",
+      proxyHost: "isp.example.net",
+      proxyPort: 8000,
+      proxyUsername: "u1",
+      proxyPassword: secretPass,
+    });
+    assert.equal(created.ok, true);
+    assert.equal(created.slot?.id, "slot_rd_02");
+    assert.equal(created.slot?.hasProxyAuth, true);
+    assert.equal(created.slot?.hasCustomProxy, true);
+    assert.equal(JSON.stringify(created).includes(secretPass), false);
+    assert.equal(JSON.stringify(created).includes("enc_auth_hidden"), false);
+    assert.equal(JSON.stringify(created).includes("enc_host_hidden"), false);
+    const slotPost = seen.find((r) => r.method === "POST" && r.path === "/api/v1/residential-slots");
+    assert.equal(slotPost?.body?.accountLabel, "reddit-residential-slot");
+    assert.equal(slotPost?.body?.proxyProtocol, "socks5");
+
+    await assert.rejects(
+      () => client.provisionCloudResidentialSlot({ channel: "linkedin", accountLabel: "Should Fail" }),
+      /LINKEDIN_DOM_BLOCKED_BAN_PROTECTION/,
+    );
+
+    const scheduledMs = Date.parse("2026-12-26T03:00:00.000Z");
+    const preview = await client.previewCloudHybridRouting({
+      platform: "DYNAMIC_X",
+      content: "Check https://pulseagent.io",
+      scheduledAtMs: scheduledMs,
+      executionPreference: "cloud_residential",
+      xUrlMode: "strip_to_first_comment",
+      hasActiveResidentialSlot: true,
+      localExtensionOnline: false,
+    });
+    assert.equal(preview.ok, true);
+    assert.equal(JSON.stringify(preview).includes(bearerTok), false);
+    const previewPost = seen.find((r) => r.method === "POST" && r.path === "/api/v1/routing/preview");
+    assert.equal(previewPost?.body?.localCompanionOnline, false);
+    assert.equal(previewPost?.body?.xLinkMode, "first_comment_cta");
+    assert.equal(previewPost?.body?.scheduledAt, "2026-12-26T03:00:00.000Z");
+    assert.equal("localExtensionOnline" in (previewPost?.body ?? {}), false);
+    assert.equal("xUrlMode" in (previewPost?.body ?? {}), false);
+
+    // Also verify route_browser -> route_local_extension mapping
+    await client.previewCloudHybridRouting({
+      platform: "DYNAMIC_X",
+      content: "Check https://pulseagent.io",
+      xUrlMode: "route_browser",
+      localExtensionOnline: true,
+    });
+    const previewPosts = seen.filter((r) => r.method === "POST" && r.path === "/api/v1/routing/preview");
+    assert.equal(previewPosts[1]?.body?.xLinkMode, "route_local_extension");
+    assert.equal(previewPosts[1]?.body?.localCompanionOnline, true);
+
+    assert.ok(seen.every((r) => r.auth === `Bearer ${bearerTok}`));
+    assert.ok(seen.some((r) => r.method === "GET" && r.path === "/api/v1/residential-slots?channel=rednote"));
+    assert.ok(seen.some((r) => r.method === "POST" && r.path === "/api/v1/residential-slots"));
+    assert.ok(seen.some((r) => r.method === "POST" && r.path === "/api/v1/routing/preview"));
   });
 });

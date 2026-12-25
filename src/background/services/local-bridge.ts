@@ -31,6 +31,9 @@ const BRIDGE_UI_PROXY_PATTERNS: readonly RegExp[] = [
   /^\/v1\/analytics\/(?:snapshots|refresh)(?:\?.*)?$/,
   /^\/v1\/official-apis\/health(?:\?.*)?$/,
   /^\/v1\/platform-options\/(?:sources|values|create)(?:\?.*)?$/,
+  /^\/v1\/cloud-runner\/(?:config|status|start|stop)(?:\?.*)?$/,
+  /^\/v1\/residential-slots(?:\?.*)?$/,
+  /^\/v1\/routing\/preview(?:\?.*)?$/,
 ];
 
 const BRIDGE_UI_PROXY_METHODS = new Set(["GET", "POST", "PATCH", "DELETE"]);

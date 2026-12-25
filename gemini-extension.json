@@ -1,0 +1,14 @@
+{
+  "name": "postpilot",
+  "version": "1.1.0",
+  "description": "Publish and schedule content across 18 core Global & China platforms via PostPilot local stdio MCP (55 tools) or Castwren 24/7 Hybrid Cloud Remote MCP.",
+  "mcpServers": {
+    "postpilot-cloud": {
+      "httpUrl": "https://cast.pulseagent.io/mcp"
+    },
+    "postpilot-local": {
+      "command": "npx",
+      "args": ["-y", "postpilot-mcp"]
+    }
+  }
+}

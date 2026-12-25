@@ -18,7 +18,11 @@ PostPilot lets AI assistants (Claude Code, Cursor, Codex, OpenClaw, Antigravity)
   pnpm agent:daemon install-launchd   # Starts local Bridge + A2A daemon
   pnpm agent:daemon status
   ```
-- **4-Entry Parity**: Every capability is shared cleanly across **CLI** (`agent/dist/cli.js`, supports `--format json|yaml`), **MCP** (`agent/dist/mcp/server.js`, with `readOnlyHint`/`destructiveHint`/`idempotentHint` safety annotations & optional `format: "yaml"`), **A2A** (`24` skills synced in `agent/a2a/agent-card.json`), and **Skill** (`agent/skills/publish-skill.json`).
+- **4-Entry Parity**: Every capability is shared cleanly across **CLI** (`agent/dist/cli.js`, supports `--format json|yaml`), **MCP** (`agent/dist/mcp/server.js`, **55 annotated tools** with `readOnlyHint`/`destructiveHint`/`idempotentHint` safety annotations & optional `format: "yaml"`), **A2A** (**25** skills synced in `agent/a2a/agent-card.json`), and **Skill** (`agent/skills/publish-skill.json`).
+- **3-Tier Hybrid Execution Engine**:
+  - **Channel A (Official Cloud API)**: 8 global Official APIs + Certified WeChat Official Account API. LinkedIn is strictly locked to Channel A to prevent account fingerprint bans.
+  - **Channel B (Local Browser Extension Pull-Worker)**: Free local signed-in browser companion (`CloudPullClient` auto-starts inside Bridge daemon when `~/.postpilot/cloud-runner.json` is paired with `https://cast.pulseagent.io`).
+  - **Channel C (24/7 Cloud Static Residential IP Container)**: Always-on sticky residential IP slots for CN 6 (RedNote, WeChat Channels, Douyin, Bilibili, Zhihu, Weibo) + Reddit + Substack + X URL posts (saving `$0.20/post` X URL API tax), with automatic offline failover when your laptop is asleep (`hasActiveResidentialSlot && !localExtensionOnline`).
 
 ## 2. Core Studio Capabilities (Clean-Room Local-First)
 
@@ -81,6 +85,13 @@ node agent/dist/cli.js platform-options:sources VIDEO_BILIBILI
 node agent/dist/cli.js platform-options:values VIDEO_BILIBILI partitions --query 科技
 node agent/dist/cli.js analytics:snapshots --days 30 --format yaml
 node agent/dist/cli.js analytics:refresh VIDEO_YOUTUBE --work-id <videoId>
+
+# 3-Tier Hybrid Cloud Control Plane & 24/7 Static Residential IP Containers
+node agent/dist/cli.js cloud:pair --api-key <key> --origin https://cast.pulseagent.io
+node agent/dist/cli.js cloud:status
+node agent/dist/cli.js cloud:slots
+node agent/dist/cli.js cloud:slot-create --channel rednote --label "Brand Main" --region cn --proxy-provider brightdata_isp
+node agent/dist/cli.js routing:preview DYNAMIC_X -c "Launch https://pulseagent.io" --has-residential-slot --offline
 
 # Discovery, Multi-Comment Chains, Draft/Schedule Toggle, Groups & 30-Day Evergreen Guard
 node agent/dist/cli.js auth:status

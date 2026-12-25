@@ -19,6 +19,7 @@ import {
   bridgeBrandVoiceSavePreset,
   bridgeCalendarView,
   bridgeCapabilities,
+  bridgeCloudRunnerStatus,
   bridgeDraft,
   bridgeDraftDelete,
   bridgeDraftRestore,
@@ -68,6 +69,9 @@ import {
   bridgeRateLimits,
   bridgeRecipes,
   bridgeRemoveConnectedAccount,
+  bridgeResidentialSlotCreate,
+  bridgeResidentialSlotsList,
+  bridgeRoutingPreview,
   bridgeStyleMemoryAdd,
   bridgeStyleMemoryDelete,
   bridgeStyleMemoryDistill,
@@ -77,6 +81,14 @@ import {
   bridgeUpdateConnectedAccount,
   bridgeWeChatMpPublish,
 } from "../bridge/client.js";
+import {
+  CloudPullClient,
+  type CloudResidentialProxyProvider,
+  type CloudResidentialSlotRegion,
+  getCloudRunnerConfigSummary,
+  readCloudRunnerConfig,
+  resolveCloudControlOrigin,
+} from "../bridge/cloud-pull-client.js";
 import { lint } from "../core/adapt.js";
 import {
   type CoverResolutionTier,
@@ -125,7 +137,13 @@ import {
   triggerPlatformIntegrationTool,
 } from "../core/platform-settings.js";
 import { getProfile, listPlatforms } from "../core/profiles.js";
-import { isLongTailEnabled, isPlatformAllowed, listCoreChannelIds } from "../core/top18-channels.js";
+import {
+  type ExecutionPreference,
+  isLongTailEnabled,
+  isPlatformAllowed,
+  listCoreChannelIds,
+} from "../core/top18-channels.js";
+import { type XUrlLinkMode, routePublishExecution } from "../engines/hybrid-router.js";
 import { checkOfficialApiHealth } from "../engines/official-apis.js";
 
 function formatYamlScalar(value: unknown): string {
@@ -1104,6 +1122,86 @@ const TOOLS = [
       required: ["platform"],
     },
   },
+  {
+    name: "postpilot_hybrid_route_preview",
+    description:
+      "预览三层混合发布执行路由（Channel A 官方云端 API / Channel B 本机浏览器拉取器 / Channel C 24/7 云端静态住宅 IP 容器），含 LinkedIn 防封锁拦截、X 外链省 $0.20/条策略与离线自动切换。Side Effect: no.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        platform: {
+          type: "string",
+          description: "目标平台 ID 或核心渠道名，如 VIDEO_REDNOTE / DYNAMIC_X / DYNAMIC_LINKEDIN / reddit",
+        },
+        title: { type: "string" },
+        content: { type: "string" },
+        description: { type: "string" },
+        firstComment: { type: "string" },
+        scheduledAt: { type: "string", description: "可选：ISO 8601 排期时间" },
+        executionPreference: {
+          type: "string",
+          enum: ["auto", "local_extension", "cloud_residential", "official_api"],
+          default: "auto",
+          description: "执行层偏好",
+        },
+        xUrlMode: {
+          type: "string",
+          enum: ["auto", "route_browser", "strip_to_first_comment"],
+          default: "auto",
+        },
+        hasActiveResidentialSlot: { type: "boolean", description: "是否已开通 24/7 静态住宅 IP 容器槽位" },
+        localExtensionOnline: { type: "boolean", description: "可选：本机扩展是否在线（省略时自动探测）" },
+        officialApiConfigured: { type: "boolean" },
+        wechatMpConfigured: { type: "boolean" },
+        useCloud: { type: "boolean", default: false, description: "可选：同时请求 cast.pulseagent.io 云端路由预览" },
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+      required: ["platform"],
+    },
+  },
+  {
+    name: "postpilot_cloud_runner_status",
+    description:
+      "查询本机云端混合控制面（cast.pulseagent.io）配对状态、Channel B 本地拉取守护运行态与在线扩展状态（永不回显明文密钥）。Side Effect: no.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+    },
+  },
+  {
+    name: "postpilot_cloud_residential_slots",
+    description:
+      "查询或开通 Channel C 24/7 云端静态住宅 IP 容器槽位（cast.pulseagent.io），支持 CN 6 + Reddit + Substack + X 外链免税发布，严格拦截 LinkedIn DOM 且零明文代理密码回显。Side Effect: yes.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        action: { type: "string", enum: ["list", "provision"], default: "list" },
+        channel: {
+          type: "string",
+          description:
+            "渠道名（如 rednote / weixinchannel / douyin / bilibili / reddit / substack / x；禁止 linkedin）",
+        },
+        status: { type: "string", description: "action=list 可选状态过滤" },
+        accountLabel: { type: "string", description: "action=provision 账号备注名" },
+        region: { type: "string", enum: ["us", "cn", "eu", "sg", "jp"], description: "静态住宅 IP 区域" },
+        proxyProvider: {
+          type: "string",
+          enum: ["brightdata_isp", "byo_static", "managed_pool"],
+          description: "代理提供商",
+        },
+        proxyHost: { type: "string" },
+        proxyPort: { type: "integer" },
+        proxyUsername: { type: "string" },
+        proxyPassword: { type: "string" },
+        format: { type: "string", enum: ["json", "yaml"], default: "json" },
+      },
+    },
+  },
 ];
 
 const READ_ONLY_TOOLS = new Set([
@@ -1126,6 +1224,8 @@ const READ_ONLY_TOOLS = new Set([
   "postpilot_effective_limits",
   "postpilot_calendar",
   "postpilot_official_api_health",
+  "postpilot_hybrid_route_preview",
+  "postpilot_cloud_runner_status",
 ]);
 
 const DESTRUCTIVE_TOOLS = new Set([
@@ -2335,6 +2435,140 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           live: a.live === true,
         };
         return jsonResult(await getDynamicOptionValues(platform, source, params), a.format);
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_hybrid_route_preview": {
+      const platform = typeof a.platform === "string" ? a.platform.trim() : "";
+      if (!platform) return bridgeFailure(new Error("INVALID_INPUT"));
+      const executionPreference: ExecutionPreference | undefined =
+        a.executionPreference === "auto" ||
+        a.executionPreference === "local_extension" ||
+        a.executionPreference === "cloud_residential" ||
+        a.executionPreference === "official_api"
+          ? a.executionPreference
+          : undefined;
+      const xUrlMode: XUrlLinkMode | undefined =
+        a.xUrlMode === "auto" || a.xUrlMode === "route_browser" || a.xUrlMode === "strip_to_first_comment"
+          ? a.xUrlMode
+          : undefined;
+      const payload = {
+        platform,
+        ...(typeof a.title === "string" ? { title: a.title } : {}),
+        ...(typeof a.content === "string" ? { content: a.content } : {}),
+        ...(typeof a.description === "string" ? { description: a.description } : {}),
+        ...(typeof a.firstComment === "string" ? { firstComment: a.firstComment } : {}),
+        ...(typeof a.scheduledAt === "string" ? { scheduledAt: a.scheduledAt } : {}),
+        ...(executionPreference ? { executionPreference } : {}),
+        ...(xUrlMode ? { xUrlMode } : {}),
+        ...(typeof a.hasActiveResidentialSlot === "boolean"
+          ? { hasActiveResidentialSlot: a.hasActiveResidentialSlot }
+          : {}),
+        ...(typeof a.localExtensionOnline === "boolean" ? { localExtensionOnline: a.localExtensionOnline } : {}),
+        ...(typeof a.officialApiConfigured === "boolean" ? { officialApiConfigured: a.officialApiConfigured } : {}),
+        ...(typeof a.wechatMpConfigured === "boolean" ? { wechatMpConfigured: a.wechatMpConfigured } : {}),
+        ...(a.useCloud === true ? { useCloud: true } : {}),
+      };
+      try {
+        return jsonResult(await bridgeRoutingPreview(payload), a.format);
+      } catch {
+        const scheduledAtMs = typeof a.scheduledAt === "string" ? Date.parse(a.scheduledAt) : undefined;
+        return jsonResult(
+          {
+            decision: routePublishExecution({
+              ...payload,
+              ...(typeof scheduledAtMs === "number" && Number.isFinite(scheduledAtMs) ? { scheduledAtMs } : {}),
+            }),
+          },
+          a.format,
+        );
+      }
+    }
+
+    case "postpilot_cloud_runner_status": {
+      try {
+        return jsonResult(await bridgeCloudRunnerStatus(), a.format);
+      } catch {
+        return jsonResult(
+          {
+            ...(await getCloudRunnerConfigSummary()),
+            running: false,
+            localExtensionOnline: false,
+          },
+          a.format,
+        );
+      }
+    }
+
+    case "postpilot_cloud_residential_slots": {
+      const op = a.action === "provision" ? "provision" : "list";
+      try {
+        if (op === "provision") {
+          const channel = typeof a.channel === "string" ? a.channel.trim() : "";
+          if (!channel) return bridgeFailure(new Error("INVALID_INPUT"));
+          const region: CloudResidentialSlotRegion | undefined =
+            a.region === "us" || a.region === "cn" || a.region === "eu" || a.region === "sg" || a.region === "jp"
+              ? a.region
+              : undefined;
+          const proxyProvider: CloudResidentialProxyProvider | undefined =
+            a.proxyProvider === "brightdata_isp" ||
+            a.proxyProvider === "byo_static" ||
+            a.proxyProvider === "managed_pool"
+              ? a.proxyProvider
+              : undefined;
+          const payload = {
+            channel,
+            ...(typeof a.accountLabel === "string" ? { accountLabel: a.accountLabel } : {}),
+            ...(region ? { region } : {}),
+            ...(proxyProvider ? { proxyProvider } : {}),
+            ...(typeof a.proxyHost === "string" ? { proxyHost: a.proxyHost } : {}),
+            ...(typeof a.proxyPort === "number" ? { proxyPort: a.proxyPort } : {}),
+            ...(typeof a.proxyUsername === "string" ? { proxyUsername: a.proxyUsername } : {}),
+            ...(typeof a.proxyPassword === "string" ? { proxyPassword: a.proxyPassword } : {}),
+          };
+          try {
+            return jsonResult(await bridgeResidentialSlotCreate(payload), a.format);
+          } catch (bridgeErr) {
+            const cfg = await readCloudRunnerConfig();
+            if (!cfg) return bridgeFailure(bridgeErr);
+            const client = new CloudPullClient({
+              baseUrl: cfg.origin,
+              bearerToken: cfg.apiKey,
+              runnerId: cfg.runnerId,
+              channels: cfg.channels,
+            });
+            return jsonResult(await client.provisionCloudResidentialSlot(payload), a.format);
+          }
+        }
+        const filter = {
+          ...(typeof a.channel === "string" && a.channel.trim() ? { channel: a.channel.trim() } : {}),
+          ...(typeof a.status === "string" && a.status.trim() ? { status: a.status.trim() } : {}),
+        };
+        try {
+          return jsonResult(await bridgeResidentialSlotsList(filter), a.format);
+        } catch {
+          const cfg = await readCloudRunnerConfig();
+          if (!cfg) {
+            return jsonResult(
+              {
+                configured: false,
+                origin: resolveCloudControlOrigin(),
+                slots: [],
+                hint: "Pair with https://cast.pulseagent.io via `postpilot cloud:pair` or Agent Hub Panel 3d.",
+              },
+              a.format,
+            );
+          }
+          const client = new CloudPullClient({
+            baseUrl: cfg.origin,
+            bearerToken: cfg.apiKey,
+            runnerId: cfg.runnerId,
+            channels: cfg.channels,
+          });
+          return jsonResult(await client.listCloudResidentialSlots(filter), a.format);
+        }
       } catch (error) {
         return bridgeFailure(error);
       }

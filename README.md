@@ -2,6 +2,8 @@
 
 # PostPilot
 
+[![PostPilot MCP server](https://glama.ai/mcp/servers/@muyanaicode/postpilot/badge.svg)](https://glama.ai/mcp/servers/@muyanaicode/postpilot)
+
 > **PostPilot Open Source — 18-Platform Social Publisher & Agent-First 24/7 Scheduler (`PostPilot MCP` / `CLI` / `A2A` / `Skill`)**
 > **开源多平台发布浏览器扩展与智能体 24/7 自主排期引擎（Chrome / Edge, Manifest V3）**
 >
@@ -30,7 +32,11 @@
 
 ## Key Capabilities / 核心能力
 
-- **PostPilot MCP & 4 Standard Agent Entrypoints (`v1.1.0`)**: Remote HTTP MCP (`cloud pair` / `status` / `pull-once` / `pull-start`), Local **PostPilot MCP** (`52` safety-annotated tools, `stdio`), CLI (`node agent/dist/cli.js --format json|yaml`), and A2A HTTP (`24` synced skills), backed by one persistent 24/7 scheduler.
+- **PostPilot MCP & 4 Standard Agent Entrypoints (`v1.1.0`)**: Remote HTTP MCP (`https://cast.pulseagent.io/mcp`, plus `cloud:pair` / `cloud:status` / `cloud:slots` / `cloud:slot-create` / `routing:preview`), Local **PostPilot MCP** (`55` safety-annotated tools, `stdio`), CLI (`node agent/dist/cli.js --format json|yaml`), and A2A HTTP (`25` synced skills), backed by one persistent 24/7 scheduler.
+- **3-Tier Hybrid Execution Router (Channel A / B / C)**:
+  - **Channel A · Official Cloud API**: LinkedIn Official OAuth enforced (`fallbackToBrowser: false` by default for account safety) plus 8 global Official APIs & Certified WeChat MP API.
+  - **Channel B · Local Browser Extension Pull-Worker**: Free signed-in local Chrome companion (`CloudPullClient` auto-starts inside Bridge daemon when paired).
+  - **Channel C · 24/7 Cloud Static Residential IP Container**: Optional unattended cloud residential IP containers for CN 6 + Reddit + Substack + X URL posts (saving `$0.200/post` X URL API tax) with automatic offline failover when your laptop is asleep.
 - **Visual Publishing Calendar & 24/7 Autonomous Drip Scheduler (`autoStagger`)**:
   - Month & 2-hour-slot Week views with drag-and-drop safe rescheduling (blocking past slots and preserving `HH:mm`) plus mathematically computed 24 solar terms and creator dates.
   - Strict 1-hour staggered slots across batches (`intervalMinutes: 60`), native schedule lead time (`≥ now + 2h5m`), At-Most-Once publish checkpointing, and platform-aware quota guards (Bilibili 7-slot rolling window, due-time direct publishing).
@@ -72,19 +78,27 @@ pnpm build                  # Output: build/chrome-mv3-prod
    pnpm agent:daemon install-launchd
    pnpm agent:daemon status
    ```
-3. Optional Cloud Companion pairing (Channel B execution hand):
+3. Optional 3-Tier Hybrid Cloud Control pairing (Channel B Pull-Worker + Channel C 24/7 Static Residential IP):
    ```bash
-   node agent/dist/cli.js cloud pair --api-key <your-key>
-   node agent/dist/cli.js cloud status
-   node agent/dist/cli.js cloud pull-once
+   node agent/dist/cli.js cloud:pair --api-key <your-key>
+   node agent/dist/cli.js cloud:status
+   node agent/dist/cli.js cloud:slots
+   node agent/dist/cli.js routing:preview DYNAMIC_X -c "Launch https://pulseagent.io" --has-residential-slot --offline
    ```
 4. Verification suites:
    ```bash
    node --test agent/dist/tests/hybrid-router.test.js
+   node scripts/verify-hybrid-cloud-residential.mjs
    node scripts/verify-top18-dom-health.mjs
    node scripts/verify-zero-internal-jargon.mjs
    pnpm e2e:options
    ```
+
+## Glama MCP Server
+
+[![PostPilot MCP server](https://glama.ai/mcp/servers/@muyanaicode/postpilot/badge.svg)](https://glama.ai/mcp/servers/@muyanaicode/postpilot)
+
+Explore PostPilot's **55 safety-annotated MCP tools**, inspect schemas, and check Tool Definition Quality Score online via [Glama MCP](https://glama.ai/mcp/servers/@muyanaicode/postpilot), or install directly via Official MCP Registry (`io.github.muyanaicode/postpilot`), `server.json`, `smithery.yaml`, or `gemini-extension.json`.
 
 ## Layout / 目录结构
 

@@ -18,6 +18,9 @@ import {
   bridgeBrandVoiceGet,
   bridgeBrandVoiceSavePreset,
   bridgeCalendarView,
+  bridgeCloudRunnerStart,
+  bridgeCloudRunnerStatus,
+  bridgeCloudRunnerStop,
   bridgeDraft,
   bridgeDraftDelete,
   bridgeDraftRestore,
@@ -69,6 +72,9 @@ import {
   bridgeQueueUpdatePublished,
   bridgeRateLimits,
   bridgeRecipes,
+  bridgeResidentialSlotCreate,
+  bridgeResidentialSlotsList,
+  bridgeRoutingPreview,
   bridgeStyleMemoryAdd,
   bridgeStyleMemoryDelete,
   bridgeStyleMemoryDistill,
@@ -76,6 +82,14 @@ import {
   bridgeSyncRecipes,
   bridgeTask,
 } from "../bridge/client.js";
+import {
+  CloudPullClient,
+  type CloudResidentialProxyProvider,
+  type CloudResidentialSlotRegion,
+  getCloudRunnerConfigSummary,
+  readCloudRunnerConfig,
+  resolveCloudControlOrigin,
+} from "../bridge/cloud-pull-client.js";
 import { lint } from "../core/adapt.js";
 import {
   type CoverResolutionTier,
@@ -121,7 +135,13 @@ import {
   triggerPlatformIntegrationTool,
 } from "../core/platform-settings.js";
 import { getProfile, listPlatforms } from "../core/profiles.js";
-import { isLongTailEnabled, isPlatformAllowed, listCoreChannelIds } from "../core/top18-channels.js";
+import {
+  type ExecutionPreference,
+  isLongTailEnabled,
+  isPlatformAllowed,
+  listCoreChannelIds,
+} from "../core/top18-channels.js";
+import { type XUrlLinkMode, routePublishExecution } from "../engines/hybrid-router.js";
 import { checkOfficialApiHealth } from "../engines/official-apis.js";
 
 const A2A_PORT = Number(process.env.POSTPILOT_A2A_PORT || 8796);
@@ -216,6 +236,12 @@ const AGENT_CARD = {
       id: "dynamic-platform-options",
       name: "动态平台选项源与创建",
       description: "查询 B 站分区树、YouTube 分类、Pinterest 画板、Threads 地点并支持即时新建画板",
+    },
+    {
+      id: "hybrid-cloud-residential-routing",
+      name: "三层混合路由与云端 24/7 住宅 IP 容器",
+      description:
+        "预览三层混合发布路由（官方 API A / 本地浏览器 B / 24/7 云端静态住宅 IP 容器 C）、查询云端拉取器状态及管理住宅 IP 槽位（含 LinkedIn 防封锁、X 外链省 $0.20 与离线自动切换）",
     },
   ],
 };
@@ -320,7 +346,14 @@ async function handleTask(task: any): Promise<any> {
         .map((key) => ({ key, ...getProfile(key) }));
       try {
         const platforms = await bridgePlatforms();
-        return { source: "extension", coreChannelCount: coreChannels.length, coreChannels, longTailEnabled, platforms, profiles };
+        return {
+          source: "extension",
+          coreChannelCount: coreChannels.length,
+          coreChannels,
+          longTailEnabled,
+          platforms,
+          profiles,
+        };
       } catch (error) {
         return {
           source: "local-profiles",
@@ -1054,6 +1087,125 @@ async function handleTask(task: any): Promise<any> {
       }
     }
 
+    case "hybrid-cloud-residential-routing": {
+      try {
+        const op =
+          typeof data.action === "string"
+            ? data.action
+            : typeof data.platform === "string" || typeof data.channel === "string"
+              ? "preview"
+              : "runner_status";
+        if (op === "runner_start") {
+          return await bridgeCloudRunnerStart();
+        }
+        if (op === "runner_stop") {
+          return await bridgeCloudRunnerStop();
+        }
+        if (op === "runner_status") {
+          try {
+            return await bridgeCloudRunnerStatus();
+          } catch {
+            return { ...(await getCloudRunnerConfigSummary()), running: false };
+          }
+        }
+        if (op === "slots") {
+          const filter = {
+            ...(typeof data.channel === "string" ? { channel: data.channel } : {}),
+            ...(typeof data.status === "string" ? { status: data.status } : {}),
+          };
+          try {
+            return await bridgeResidentialSlotsList(filter);
+          } catch {
+            const cfg = await readCloudRunnerConfig();
+            if (!cfg) {
+              return { configured: false, origin: resolveCloudControlOrigin(), slots: [] };
+            }
+            const client = new CloudPullClient({
+              baseUrl: cfg.origin,
+              bearerToken: cfg.apiKey,
+              runnerId: cfg.runnerId,
+              channels: cfg.channels,
+            });
+            return await client.listCloudResidentialSlots(filter);
+          }
+        }
+        if (op === "slot_create") {
+          const channel = typeof data.channel === "string" ? data.channel.trim() : "";
+          if (!channel) return { error: "channel is required" };
+          const region: CloudResidentialSlotRegion | undefined =
+            data.region === "us" ||
+            data.region === "cn" ||
+            data.region === "eu" ||
+            data.region === "sg" ||
+            data.region === "jp"
+              ? data.region
+              : undefined;
+          const proxyProvider: CloudResidentialProxyProvider | undefined =
+            data.proxyProvider === "brightdata_isp" ||
+            data.proxyProvider === "byo_static" ||
+            data.proxyProvider === "managed_pool"
+              ? data.proxyProvider
+              : undefined;
+          const payload = {
+            channel,
+            ...(typeof data.accountLabel === "string" ? { accountLabel: data.accountLabel } : {}),
+            ...(region ? { region } : {}),
+            ...(proxyProvider ? { proxyProvider } : {}),
+            ...(typeof data.proxyHost === "string" ? { proxyHost: data.proxyHost } : {}),
+            ...(typeof data.proxyPort === "number" ? { proxyPort: data.proxyPort } : {}),
+            ...(typeof data.proxyUsername === "string" ? { proxyUsername: data.proxyUsername } : {}),
+            ...(typeof data.proxyPassword === "string" ? { proxyPassword: data.proxyPassword } : {}),
+          };
+          return await bridgeResidentialSlotCreate(payload);
+        }
+        const platform =
+          typeof data.platform === "string" && data.platform.trim()
+            ? data.platform.trim()
+            : typeof data.channel === "string" && data.channel.trim()
+              ? data.channel.trim()
+              : "";
+        if (!platform) return { error: "platform is required" };
+        const executionPreference: ExecutionPreference | undefined =
+          data.executionPreference === "auto" ||
+          data.executionPreference === "local_extension" ||
+          data.executionPreference === "cloud_residential" ||
+          data.executionPreference === "official_api"
+            ? data.executionPreference
+            : undefined;
+        const xUrlMode: XUrlLinkMode | undefined =
+          data.xUrlMode === "auto" || data.xUrlMode === "route_browser" || data.xUrlMode === "strip_to_first_comment"
+            ? data.xUrlMode
+            : undefined;
+        const payload = {
+          platform,
+          ...(typeof data.title === "string" ? { title: data.title } : {}),
+          ...(typeof data.content === "string" ? { content: data.content } : {}),
+          ...(typeof data.firstComment === "string" ? { firstComment: data.firstComment } : {}),
+          ...(typeof data.scheduledAt === "string" ? { scheduledAt: data.scheduledAt } : {}),
+          ...(executionPreference ? { executionPreference } : {}),
+          ...(xUrlMode ? { xUrlMode } : {}),
+          ...(typeof data.hasActiveResidentialSlot === "boolean"
+            ? { hasActiveResidentialSlot: data.hasActiveResidentialSlot }
+            : {}),
+          ...(typeof data.localExtensionOnline === "boolean"
+            ? { localExtensionOnline: data.localExtensionOnline }
+            : {}),
+          ...(typeof data.officialApiConfigured === "boolean"
+            ? { officialApiConfigured: data.officialApiConfigured }
+            : {}),
+          ...(typeof data.wechatMpConfigured === "boolean" ? { wechatMpConfigured: data.wechatMpConfigured } : {}),
+          ...(data.useCloud === true ? { useCloud: true } : {}),
+        };
+        try {
+          return await bridgeRoutingPreview(payload);
+        } catch {
+          return { decision: routePublishExecution(payload) };
+        }
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
     default:
       return { error: `Unknown skill: ${skill}` };
   }
@@ -1061,6 +1213,16 @@ async function handleTask(task: any): Promise<any> {
 
 function detectSkill(message: string): string {
   const lower = message.toLowerCase();
+  if (
+    lower.includes("住宅 ip") ||
+    lower.includes("住宅ip") ||
+    lower.includes("residential") ||
+    lower.includes("hybrid route") ||
+    lower.includes("混合路由") ||
+    lower.includes("cloud runner") ||
+    lower.includes("channel c")
+  )
+    return "hybrid-cloud-residential-routing";
   if (
     lower.includes("素材") ||
     lower.includes("媒体库") ||

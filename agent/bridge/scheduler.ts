@@ -18,6 +18,8 @@ import {
   validateAndMergePlatformSettings,
 } from "../core/platform-settings.js";
 import { getPlatformRateLimitPolicy } from "../core/rate-limits.js";
+import { type ExecutionTier, UNSAFE_LINKEDIN_DOM_ENV_FLAG } from "../core/top18-channels.js";
+import { type XUrlLinkMode, isLinkedInDomInjectionBlocked, routePublishExecution } from "../engines/hybrid-router.js";
 import {
   type OfficialApiPublishParams,
   type OfficialApiPublishReceipt,
@@ -28,15 +30,6 @@ import {
   updatePinterestPin,
   updateYouTubeVideoMetadata,
 } from "../engines/official-apis.js";
-import {
-  type ExecutionTier,
-  UNSAFE_LINKEDIN_DOM_ENV_FLAG,
-} from "../core/top18-channels.js";
-import {
-  type XUrlLinkMode,
-  isLinkedInDomInjectionBlocked,
-  routePublishExecution,
-} from "../engines/hybrid-router.js";
 import {
   type WeChatMpPublishParams,
   type WeChatMpPublishReceipt,
@@ -126,7 +119,7 @@ export interface AutonomousQueueJob {
   officialApiProvider?: string;
   officialApiRemoteId?: string;
   executionTier?: ExecutionTier;
-  linkHandlingMode?: "keep" | "route_local_extension" | "first_comment_cta";
+  linkHandlingMode?: "keep" | "route_local_extension" | "route_cloud_residential" | "first_comment_cta";
   estimatedTaxSavedUsd?: number;
   preferNativeSchedule?: boolean;
   routeReason?: string;
@@ -1456,7 +1449,7 @@ export class AutonomousDripScheduler {
             variant?.xUrlMode === "strip_to_first_comment" ||
             variant?.xUrlMode === "auto"
               ? variant.xUrlMode
-              : item.xUrlMode ?? request.xUrlMode ?? "auto";
+              : (item.xUrlMode ?? request.xUrlMode ?? "auto");
           const routeDecision = routePublishExecution({
             platform,
             title: jobTitle,
@@ -1487,8 +1480,7 @@ export class AutonomousDripScheduler {
           const strategy: AutonomousJobStrategy =
             routeDecision.strategy === "cloud_wechat_mp_api"
               ? "cloud_wechat_mp_api"
-              : routeDecision.strategy === "official_api" ||
-                  routeDecision.strategy === "blocked_requires_official_api"
+              : routeDecision.strategy === "official_api" || routeDecision.strategy === "blocked_requires_official_api"
                 ? "official_api"
                 : routeDecision.strategy === "native_schedule"
                   ? "native_schedule"
@@ -3872,9 +3864,7 @@ export class AutonomousDripScheduler {
           job.status = "paused_human_action";
           job.humanActionReason = "linkedin_official_api_required";
           job.lastReason = "linkedin_dom_blocked_ban_protection";
-          job.lastError =
-            "LinkedIn browser DOM injection is blocked by default to prevent account fingerprint bans. " +
-            `Connect LinkedIn Official OAuth API (or set ${UNSAFE_LINKEDIN_DOM_ENV_FLAG}=1 at your own risk).`;
+          job.lastError = `LinkedIn browser DOM injection is blocked by default to prevent account fingerprint bans. Connect LinkedIn Official OAuth API (or set ${UNSAFE_LINKEDIN_DOM_ENV_FLAG}=1 at your own risk).`;
           job.updatedAt = new Date(now).toISOString();
           await this.save();
           return {
