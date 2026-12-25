@@ -1,5 +1,7 @@
 # PostPilot 中文说明
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-muyanaicode-postpilot-af719316/badge.svg)](https://www.tensorblock.co/mcp/servers/github-muyanaicode-postpilot-af719316)
+
 > **面向智能体的多平台发布浏览器扩展与 24/7 自主错峰排期引擎**
 > 基于 [MultiPost-Extension](https://github.com/leaper-one/MultiPost-Extension)（Apache-2.0 许可）
 

@@ -1,5 +1,7 @@
 # PostPilot
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-muyanaicode-postpilot-af719316/badge.svg)](https://www.tensorblock.co/mcp/servers/github-muyanaicode-postpilot-af719316)
+
 > Extension de navigateur pour publier sur plusieurs plateformes, locale d'abord
 > Fork personnel de MultiPost-Extension (licence Apache-2.0)
 
