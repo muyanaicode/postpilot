@@ -6,7 +6,7 @@
 // routes certified 微信公众号 articles through official API with automatic browser fallback,
 // and auto-pauses on human gates (login/QR/CAPTCHA) with 1-click resume.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { constants as fsConstants } from "node:fs";
+import { createReadStream, constants as fsConstants } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -609,6 +609,24 @@ function resolveLocalPath(raw: unknown): string | null {
   return isAbsolute(trimmed) ? trimmed : null;
 }
 
+export async function computeFileMd5Hex(filePath: string): Promise<string> {
+  const localPath = resolveLocalPath(filePath) ?? String(filePath || "").trim();
+  if (!localPath) {
+    throw new Error("FILE_PATH_REQUIRED");
+  }
+  const info = await stat(localPath);
+  if (!info.isFile()) {
+    throw new Error(`NOT_A_REGULAR_FILE: ${localPath}`);
+  }
+  return await new Promise<string>((resolveHash, rejectHash) => {
+    const hash = createHash("md5");
+    const stream = createReadStream(localPath);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", rejectHash);
+    stream.on("end", () => resolveHash(hash.digest("hex")));
+  });
+}
+
 function isQuotaLimitFailure(outcome: SchedulerDispatchOutcome): boolean {
   const reason = (outcome.reason || "").toLowerCase();
   const err = (outcome.error || "").toLowerCase();
@@ -786,6 +804,46 @@ export class AutonomousDripScheduler {
       ...(audioPath ? { audioPath } : {}),
       ...(imagePaths?.length ? { imagePaths } : {}),
     };
+  }
+
+  private async attachWeixinChannelLinkMeta(
+    job: AutonomousQueueJob,
+    opts?: { forceRehash?: boolean },
+  ): Promise<boolean> {
+    if (job.platform !== "VIDEO_WEIXINCHANNEL") return false;
+    if (isDirectPublicPostUrlForScheduler(job.resultUrl)) {
+      if (job.linkStatus !== "ready") {
+        job.linkStatus = "ready";
+        return true;
+      }
+      return false;
+    }
+
+    const candidatePath =
+      job.media?.videoPath ||
+      job.sourceMedia?.videoPath ||
+      job.media?.imagePaths?.[0] ||
+      job.sourceMedia?.imagePaths?.[0];
+    const existingMd5 =
+      typeof job.linkMeta?.mediaMd5sum === "string" && /^[0-9a-f]{32}$/i.test(job.linkMeta.mediaMd5sum)
+        ? job.linkMeta.mediaMd5sum.toLowerCase()
+        : undefined;
+    let mediaMd5sum = existingMd5;
+    if (candidatePath && (!mediaMd5sum || opts?.forceRehash)) {
+      mediaMd5sum = await computeFileMd5Hex(candidatePath).catch(() => existingMd5);
+    }
+
+    const prevStatus = job.linkStatus;
+    const prevMd5 = job.linkMeta?.mediaMd5sum;
+    const prevScheduled = job.linkMeta?.scheduledTime;
+    const nextMeta: Record<string, unknown> = {
+      ...(job.linkMeta ?? {}),
+      ...(mediaMd5sum ? { mediaMd5sum } : {}),
+      scheduledTime: job.scheduledAt,
+    };
+    job.linkStatus = "pending";
+    job.linkMeta = nextMeta;
+    return prevStatus !== "pending" || prevMd5 !== nextMeta.mediaMd5sum || prevScheduled !== nextMeta.scheduledTime;
   }
 
   private async ensureJobMediaStaged(job: AutonomousQueueJob): Promise<boolean> {
@@ -1450,6 +1508,9 @@ export class AutonomousDripScheduler {
             updatedAt: new Date(now).toISOString(),
             lastUpdatedAt: new Date(now).toISOString(),
           };
+          if (job.platform === "VIDEO_WEIXINCHANNEL" && (platMedia || platSourceMedia)) {
+            await this.attachWeixinChannelLinkMeta(job);
+          }
           this.state.jobs.push(job);
           createdJobs.push(job);
           if (fingerprint && !recentFingerprints.has(fingerprint)) {
@@ -2141,6 +2202,10 @@ export class AutonomousDripScheduler {
       return { updated: false, error: "NO_CHANGES", summary: this.getSummary() };
     }
 
+    if (target.platform === "VIDEO_WEIXINCHANNEL" && (parsedScheduleMs !== undefined || mediaChanged)) {
+      await this.attachWeixinChannelLinkMeta(target, { forceRehash: mediaChanged });
+    }
+
     target.updatedAt = new Date(now).toISOString();
     target.lastUpdatedAt = target.updatedAt;
     await this.save();
@@ -2458,6 +2523,9 @@ export class AutonomousDripScheduler {
       if (target.status === "waiting_quota_window" && target.nextAttemptAtMs <= now + 60_000) {
         target.status = "pending";
       }
+    }
+    if (target.platform === "VIDEO_WEIXINCHANNEL") {
+      await this.attachWeixinChannelLinkMeta(target);
     }
     target.updatedAt = nowIso;
     target.lastUpdatedAt = nowIso;
@@ -3842,6 +3910,9 @@ export class AutonomousDripScheduler {
         }
 
         // Dispatch this browser job (single-flight!)
+        if (job.platform === "VIDEO_WEIXINCHANNEL") {
+          await this.attachWeixinChannelLinkMeta(job);
+        }
         job.status = "running";
         job.attempts += 1;
         job.updatedAt = new Date(now).toISOString();
@@ -3883,6 +3954,9 @@ export class AutonomousDripScheduler {
             job.platformWorkId = extractedWorkId;
           }
           job.linkStatus = isDirectPublicPostUrlForScheduler(outcome.url) ? "ready" : "pending";
+          if (job.platform === "VIDEO_WEIXINCHANNEL" && !isDirectPublicPostUrlForScheduler(outcome.url)) {
+            await this.attachWeixinChannelLinkMeta(job);
+          }
           job.completedAt = new Date(finishedNow).toISOString();
           job.updatedAt = job.completedAt;
           job.lastUpdatedAt = job.completedAt;

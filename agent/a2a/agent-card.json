@@ -1,7 +1,7 @@
 {
   "name": "PostPilot Agent",
-  "description": "PostPilot v1.0 多渠道适配、Ed25519 云端签名 DOM Recipes 热更新、静默排期发布与 CDP/biliup 双引擎调度",
-  "version": "1.0.0",
+  "description": "PostPilot v1.1 多渠道适配、Ed25519 云端签名 DOM Recipes 热更新、静默排期发布与 CDP/biliup 双引擎调度",
+  "version": "1.1.0",
   "url": "http://127.0.0.1:8796",
   "capabilities": {
     "streaming": false,

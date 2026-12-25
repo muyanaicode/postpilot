@@ -1,7 +1,7 @@
 // AI Content Repurposing, Strict Multi-Platform Limits, Decoupled Visual/Caption Prompts,
 // Exact 16px-Aligned Cover Solver, Redacted BYOK LLM Config, and Safe SRT Subtitle Generator.
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -14,12 +14,12 @@ import {
 } from "node:fs";
 import { mkdir, readFile, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { type Issue, type Master, type Variant, lint, ruleAdapt, sanitizeWeixinChannelShortTitle } from "./adapt.js";
 import { buildVoiceSystemAddendum, resolveVoiceContext } from "./brand-voice.js";
 import { SYSTEM_PROMPT, callLLM } from "./llm.js";
-import { PLATFORM_VIDEO_MAX_DURATION_SEC } from "./media-preflight.js";
+import { type MediaKind, PLATFORM_VIDEO_MAX_DURATION_SEC, preflightMediaFile } from "./media-preflight.js";
 import { getPlatformIntegrationSettings, resolvePlatformSettingsKey } from "./platform-settings.js";
 import { FALLBACK_PROFILE, type PlatformProfile, getProfile } from "./profiles.js";
 
@@ -147,7 +147,7 @@ export type RepurposeMode = "adapt" | "repurpose" | "hooks" | "translate" | "pla
 export interface RepurposeWithAIInput {
   mode: RepurposeMode;
   title?: string;
-  content: string;
+  content?: string;
   tags?: string[];
   platforms?: string[];
   kind?: "dynamic" | "article" | "video" | "podcast";
@@ -159,6 +159,10 @@ export interface RepurposeWithAIInput {
   coverAspectRatio?: string;
   coverTier?: CoverResolutionTier;
   mediaMeta?: MediaConstraintMeta;
+  sourceUrl?: string;
+  mediaPath?: string;
+  extractThumbnail?: boolean;
+  thumbnailOutputPath?: string;
   hookCount?: number;
   llmConfigOverride?: { baseUrl: string; apiKey: string; model: string } | null;
 }
@@ -171,12 +175,58 @@ export interface RepurposedPlatformVariant extends Variant {
   lintIssues: Issue[];
 }
 
+export interface DraftPlanSourceUrlMeta {
+  url: string;
+  hostname: string;
+  pathSegments: string[];
+  inferredTitle: string;
+  inferredTags: string[];
+}
+
+export interface DraftPlanMediaMetadata {
+  mediaPath: string;
+  mediaKind: MediaKind;
+  ok: boolean;
+  mimeType?: string;
+  sizeBytes?: number;
+  width?: number;
+  height?: number;
+  aspectRatio?: number;
+  durationSec?: number;
+  probeSource?: "header" | "ffprobe";
+  thumbnailPath?: string;
+  thumbnailSeekSec?: number;
+  thumbnailStatus?: "extracted" | "unavailable" | "skipped";
+  errors?: string[];
+}
+
+export interface DraftPlanStructuredDraft {
+  title: string;
+  body: string;
+  tags: string[];
+  firstComment: string;
+  visualPrompt: string;
+  negativePrompt: string;
+  captionPrompt: string;
+}
+
 export interface DraftPlanOutline {
   headline: string;
   angle: string;
   sections: string[];
   recommendedIntervalMinutes: number;
   suggestedCta: string;
+  title: string;
+  body: string;
+  tags: string[];
+  firstComment: string;
+  compatiblePlatforms: string[];
+  coverDimensions: Record<string, CoverDimensionSolution>;
+  visualPrompt: string;
+  captionPrompt: string;
+  sourceUrlMeta?: DraftPlanSourceUrlMeta;
+  mediaMetadata?: DraftPlanMediaMetadata;
+  draft: DraftPlanStructuredDraft;
 }
 
 export interface RepurposeWithAIResult {
@@ -894,6 +944,233 @@ export function solveCoverDimensions(aspectRatio: string, tier: CoverResolutionT
   };
 }
 
+// ---------- Deterministic URL / Video Metadata Structuring for plan_draft ----------
+
+const URL_STOPWORDS = new Set([
+  "www",
+  "com",
+  "org",
+  "net",
+  "io",
+  "co",
+  "cn",
+  "app",
+  "dev",
+  "ai",
+  "blog",
+  "post",
+  "posts",
+  "article",
+  "articles",
+  "watch",
+  "video",
+  "videos",
+  "index",
+  "html",
+  "htm",
+  "php",
+  "docs",
+  "doc",
+  "guide",
+  "guides",
+  "page",
+  "pages",
+  "p",
+  "s",
+  "v",
+  "v1",
+  "v2",
+  "en",
+  "zh",
+  "zh-cn",
+]);
+
+function inferMediaKindFromPath(filePath: string): MediaKind {
+  const ext = extname(filePath).toLowerCase();
+  if ([".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"].includes(ext)) return "image";
+  if ([".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac"].includes(ext)) return "audio";
+  return "video";
+}
+
+function humanizeSlugToken(raw: string): string {
+  const cleaned = raw
+    .replace(/\.(?:html?|php|md|mdx|mp4|mov|m4v|webm|mkv|jpe?g|png|webp)$/i, "")
+    .replace(/[-_+]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  if (/[\u4e00-\u9fff]/.test(cleaned)) return cleaned;
+  return cleaned
+    .split(" ")
+    .map((w) => (w.length <= 2 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)))
+    .join(" ");
+}
+
+export function parseSourceUrlMetadata(rawUrl?: string): DraftPlanSourceUrlMeta | undefined {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+  const hostname = parsed.hostname.replace(/^www\./i, "").toLowerCase();
+  const pathSegments = parsed.pathname
+    .split("/")
+    .map((seg) => {
+      try {
+        return decodeURIComponent(seg).trim();
+      } catch {
+        return seg.trim();
+      }
+    })
+    .filter(Boolean);
+
+  const meaningfulSegments = pathSegments.filter((seg) => {
+    const base = seg.replace(/\.(?:html?|php|md|mdx)$/i, "").toLowerCase();
+    return base.length >= 2 && !URL_STOPWORDS.has(base) && !/^\d{4}$/.test(base);
+  });
+  const titleSeed = meaningfulSegments[meaningfulSegments.length - 1] ?? hostname.split(".")[0] ?? hostname;
+  const inferredTitle = humanizeSlugToken(titleSeed) || hostname;
+
+  const tagSet = new Set<string>();
+  const hostPrimary = hostname.split(".")[0] ?? "";
+  if (hostPrimary && hostPrimary.length >= 2 && !URL_STOPWORDS.has(hostPrimary)) {
+    tagSet.add(hostPrimary);
+  }
+  for (const seg of meaningfulSegments) {
+    const tokens = seg
+      .replace(/\.(?:html?|php|md|mdx)$/i, "")
+      .split(/[-_+.\s]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2 && !URL_STOPWORDS.has(t.toLowerCase()) && !/^\d+$/.test(t));
+    for (const tok of tokens) {
+      if (tagSet.size >= 6) break;
+      tagSet.add(tok);
+    }
+  }
+
+  return {
+    url: parsed.toString(),
+    hostname,
+    pathSegments,
+    inferredTitle,
+    inferredTags: [...tagSet].slice(0, 6),
+  };
+}
+
+function resolveRecommendedCoverRatioForPlatform(
+  platform: string,
+  mediaMeta?: MediaConstraintMeta,
+  overrideRatio?: string,
+): string {
+  if (overrideRatio?.trim()) return overrideRatio.trim();
+  const key = resolvePlatformSettingsKey(platform);
+  if (key === "rednote") return "3:4";
+  if (key === "pinterest") return "2:3";
+  if (key === "douyin" || key === "tiktok" || key === "kuaishou" || key === "weixinchannel") {
+    return mediaMeta?.aspectRatio && mediaMeta.aspectRatio >= 1.25 ? "16:9" : "9:16";
+  }
+  if (key === "instagram") {
+    return mediaMeta?.isVideo ? "9:16" : "4:5";
+  }
+  if (mediaMeta?.isVideo && mediaMeta.aspectRatio && mediaMeta.aspectRatio < 0.8) {
+    return "9:16";
+  }
+  return "16:9";
+}
+
+function solveCoverDimensionsByPlatform(
+  platforms: string[],
+  mediaMeta?: MediaConstraintMeta,
+  tier: CoverResolutionTier = "1K",
+  overrideRatio?: string,
+): Record<string, CoverDimensionSolution> {
+  const out: Record<string, CoverDimensionSolution> = {};
+  for (const platform of platforms) {
+    const ratio = resolveRecommendedCoverRatioForPlatform(platform, mediaMeta, overrideRatio);
+    out[platform] = solveCoverDimensions(ratio, tier);
+  }
+  return out;
+}
+
+async function extractPlanDraftMediaMetadata(
+  rawMediaPath: string,
+  opts?: { extractThumbnail?: boolean; thumbnailOutputPath?: string },
+): Promise<DraftPlanMediaMetadata> {
+  const trimmed = rawMediaPath.trim();
+  const isRemote = /^(?:https?:|data:|blob:)/i.test(trimmed);
+  const resolvedPath = isRemote ? trimmed : isAbsolute(trimmed) ? resolve(trimmed) : resolve(process.cwd(), trimmed);
+  const mediaKind = inferMediaKindFromPath(resolvedPath);
+  const pf = await preflightMediaFile(resolvedPath, mediaKind, "mediaPath", { probeFfprobe: true });
+  const aspectRatio =
+    typeof pf.width === "number" && typeof pf.height === "number" && pf.width > 0 && pf.height > 0
+      ? Number((pf.width / pf.height).toFixed(4))
+      : undefined;
+
+  let thumbnailPath: string | undefined;
+  let thumbnailSeekSec: number | undefined;
+  let thumbnailStatus: DraftPlanMediaMetadata["thumbnailStatus"] = "skipped";
+
+  if (!isRemote && mediaKind === "video" && pf.ok && opts?.extractThumbnail !== false) {
+    const hasFfmpeg = await isFfmpegAvailable();
+    if (!hasFfmpeg) {
+      thumbnailStatus = "unavailable";
+    } else {
+      const seekSec =
+        typeof pf.durationSec === "number" && pf.durationSec > 0 && pf.durationSec < 2.2
+          ? Number((pf.durationSec / 2).toFixed(2))
+          : 2;
+      thumbnailSeekSec = seekSec;
+      const targetThumb = opts?.thumbnailOutputPath?.trim()
+        ? isAbsolute(opts.thumbnailOutputPath.trim())
+          ? resolve(opts.thumbnailOutputPath.trim())
+          : resolve(process.cwd(), opts.thumbnailOutputPath.trim())
+        : join(
+            resolvePostPilotHome(),
+            "tmp-thumbs",
+            `thumb_${createHash("sha1").update(resolvedPath).digest("hex").slice(0, 12)}_${Math.round(seekSec * 10)}.jpg`,
+          );
+      try {
+        await mkdir(dirname(targetThumb), { recursive: true, mode: 0o700 });
+        await execFileAsync(
+          "ffmpeg",
+          ["-y", "-ss", String(seekSec), "-i", resolvedPath, "-frames:v", "1", "-q:v", "2", targetThumb],
+          { timeout: 15_000, maxBuffer: 256 * 1024 },
+        );
+        if (existsSync(targetThumb) && statSync(targetThumb).size > 0) {
+          chmodSync(targetThumb, 0o600);
+          thumbnailPath = targetThumb;
+          thumbnailStatus = "extracted";
+        } else {
+          thumbnailStatus = "unavailable";
+        }
+      } catch {
+        thumbnailStatus = "unavailable";
+      }
+    }
+  }
+
+  return {
+    mediaPath: resolvedPath,
+    mediaKind,
+    ok: pf.ok,
+    ...(pf.mimeType ? { mimeType: pf.mimeType } : {}),
+    ...(typeof pf.sizeBytes === "number" ? { sizeBytes: pf.sizeBytes } : {}),
+    ...(typeof pf.width === "number" ? { width: pf.width } : {}),
+    ...(typeof pf.height === "number" ? { height: pf.height } : {}),
+    ...(aspectRatio !== undefined ? { aspectRatio } : {}),
+    ...(typeof pf.durationSec === "number" ? { durationSec: pf.durationSec } : {}),
+    ...(pf.probeSource ? { probeSource: pf.probeSource } : {}),
+    ...(thumbnailPath ? { thumbnailPath } : {}),
+    ...(thumbnailSeekSec !== undefined ? { thumbnailSeekSec } : {}),
+    thumbnailStatus,
+    ...(pf.errors.length > 0 ? { errors: pf.errors.map((e) => e.message) } : {}),
+  };
+}
+
 // ---------- AI Repurposing with Deterministic Rule Fallback ----------
 
 function removeForbiddenWords(text: string, forbiddenWords: string[]): string {
@@ -975,21 +1252,73 @@ function splitThreadChunks(content: string, maxLen: number): string[] {
   return chunks;
 }
 
+interface PlanDraftEnrichmentContext {
+  effectiveLimits: EffectiveLimitsDetailed;
+  prompts: SplitPromptResult;
+  coverDimensions: Record<string, CoverDimensionSolution>;
+  sourceUrlMeta?: DraftPlanSourceUrlMeta;
+  mediaMetadata?: DraftPlanMediaMetadata;
+}
+
 function buildDeterministicVariants(
   input: RepurposeWithAIInput,
   platforms: string[],
   voice: ReturnType<typeof resolveVoiceContext>,
+  enrichment?: PlanDraftEnrichmentContext,
 ): {
   variants: Record<string, RepurposedPlatformVariant>;
   hooks?: string[];
   plan?: DraftPlanOutline;
   translationNote?: string;
 } {
-  const cleanTitle = removeForbiddenWords(String(input.title || "").trim(), voice.forbiddenWords);
-  const cleanContent = removeForbiddenWords(String(input.content || "").trim(), voice.forbiddenWords);
-  const cleanTags = (input.tags ?? []).map((t) => t.replace(/^#+|#+$/g, "").trim()).filter(Boolean);
+  const sourceUrlMeta = enrichment?.sourceUrlMeta;
+  const mediaMetaInfo = enrichment?.mediaMetadata;
+  const mediaFallbackTitle = mediaMetaInfo
+    ? humanizeSlugToken(basename(mediaMetaInfo.mediaPath, extname(mediaMetaInfo.mediaPath)))
+    : "";
+  const cleanTitle = removeForbiddenWords(
+    String(input.title || sourceUrlMeta?.inferredTitle || mediaFallbackTitle || "").trim(),
+    voice.forbiddenWords,
+  );
+  const rawContentStr = String(input.content || "").trim();
+  const synthesizedBodyParts: string[] = [];
+  if (!rawContentStr) {
+    if (cleanTitle) synthesizedBodyParts.push(cleanTitle);
+    if (mediaMetaInfo?.ok) {
+      const dims =
+        mediaMetaInfo.width && mediaMetaInfo.height ? `${mediaMetaInfo.width}x${mediaMetaInfo.height}` : undefined;
+      const dur =
+        typeof mediaMetaInfo.durationSec === "number" ? `${Math.round(mediaMetaInfo.durationSec)}s` : undefined;
+      const metaSummary = [mediaMetaInfo.mediaKind, dims, dur].filter(Boolean).join(" / ");
+      if (metaSummary) synthesizedBodyParts.push(`Media ready: ${metaSummary}.`);
+    }
+    if (sourceUrlMeta) {
+      synthesizedBodyParts.push(`Key takeaways distilled from ${sourceUrlMeta.hostname}.`);
+    }
+  }
+  const cleanContent = removeForbiddenWords(rawContentStr || synthesizedBodyParts.join("\n"), voice.forbiddenWords);
+  const mergedTagList = [...(input.tags ?? []), ...(sourceUrlMeta?.inferredTags ?? [])]
+    .map((t) => t.replace(/^#+|#+$/g, "").trim())
+    .filter(Boolean);
+  const cleanTags = [...new Set(mergedTagList)].slice(0, 8);
   const keyPoints = extractKeyPhrases(cleanTitle, cleanContent);
   const variants: Record<string, RepurposedPlatformVariant> = {};
+
+  const primaryLang =
+    input.targetLang ??
+    (platforms[0]
+      ? resolvePlatformProfile(platforms[0], getPlatformIntegrationSettings(platforms[0]).canonicalPlatformId).lang
+      : "zh");
+
+  const defaultFirstComment =
+    voice.defaultFirstComment ||
+    (sourceUrlMeta
+      ? primaryLang === "zh"
+        ? `完整参考链接：${sourceUrlMeta.url}`
+        : `Full source & details: ${sourceUrlMeta.url}`
+      : primaryLang === "zh"
+        ? "欢迎在评论区交流你的实践经验。"
+        : "Share your thoughts or workflow in the comments.");
 
   for (const platform of platforms) {
     const settings = getPlatformIntegrationSettings(platform);
@@ -1038,13 +1367,13 @@ function buildDeterministicVariants(
       adapted.description = [...summaryBase].slice(0, 120).join("");
       adapted.keywords = (adapted.tags?.length ? adapted.tags : cleanTags).slice(0, 8);
     }
-    if (voice.defaultFirstComment && !adapted.firstComment) {
-      adapted.firstComment = voice.defaultFirstComment;
+    if ((voice.defaultFirstComment || sourceUrlMeta) && !adapted.firstComment) {
+      adapted.firstComment = defaultFirstComment;
     }
 
-    const lintIssues = lint(adapted, profile, input.mediaMeta?.count ?? 0, {
-      kind: input.kind,
-      videoCount: input.mediaMeta?.isVideo ? 1 : 0,
+    const lintIssues = lint(adapted, profile, input.mediaMeta?.count ?? (mediaMetaInfo?.ok ? 1 : 0), {
+      kind: input.kind ?? (mediaMetaInfo?.mediaKind === "video" ? "video" : undefined),
+      videoCount: input.mediaMeta?.isVideo || mediaMetaInfo?.mediaKind === "video" ? 1 : 0,
     });
 
     variants[platform] = {
@@ -1057,12 +1386,6 @@ function buildDeterministicVariants(
     };
   }
 
-  const primaryLang =
-    input.targetLang ??
-    (platforms[0]
-      ? resolvePlatformProfile(platforms[0], getPlatformIntegrationSettings(platforms[0]).canonicalPlatformId).lang
-      : "zh");
-
   const hooks =
     input.mode === "hooks" || input.mode === "plan_draft"
       ? buildDeterministicHooks(
@@ -1074,10 +1397,20 @@ function buildDeterministicVariants(
         )
       : undefined;
 
+  const planHeadline = cleanTitle || keyPoints[0] || "Untitled Campaign Draft";
+  const planBody = cleanContent || planHeadline;
+  const planVisualPrompt = enrichment?.prompts.visualPrompt ?? "";
+  const planNegativePrompt = enrichment?.prompts.negativePrompt ?? "";
+  const planCaptionPrompt = enrichment?.prompts.captionPrompt ?? "";
+  const planCompatiblePlatforms = enrichment?.effectiveLimits.compatiblePlatforms ?? platforms;
+  const planCoverDimensions =
+    enrichment?.coverDimensions ??
+    solveCoverDimensionsByPlatform(platforms, input.mediaMeta, input.coverTier ?? "1K", input.coverAspectRatio);
+
   const plan: DraftPlanOutline | undefined =
     input.mode === "plan_draft"
       ? {
-          headline: cleanTitle || keyPoints[0] || "Untitled Campaign Draft",
+          headline: planHeadline,
           angle: voice.preset?.persona || "Practitioner-first walkthrough with clear takeaways",
           sections:
             keyPoints.length > 0
@@ -1087,6 +1420,25 @@ function buildDeterministicVariants(
           suggestedCta:
             voice.defaultCta ||
             (primaryLang === "zh" ? "欢迎在评论区交流你的实践经验。" : "Share your workflow in the comments."),
+          title: planHeadline,
+          body: planBody,
+          tags: cleanTags,
+          firstComment: defaultFirstComment,
+          compatiblePlatforms: planCompatiblePlatforms,
+          coverDimensions: planCoverDimensions,
+          visualPrompt: planVisualPrompt,
+          captionPrompt: planCaptionPrompt,
+          ...(sourceUrlMeta ? { sourceUrlMeta } : {}),
+          ...(mediaMetaInfo ? { mediaMetadata: mediaMetaInfo } : {}),
+          draft: {
+            title: planHeadline,
+            body: planBody,
+            tags: cleanTags,
+            firstComment: defaultFirstComment,
+            visualPrompt: planVisualPrompt,
+            negativePrompt: planNegativePrompt,
+            captionPrompt: planCaptionPrompt,
+          },
         }
       : undefined;
 
@@ -1120,7 +1472,7 @@ async function callRepurposeLlm(
   // For pure adapt without extra voice addendum, reuse PostPilot's core callLLM directly
   if (input.mode === "adapt" && !voiceAddendum && !input.rawPrompt) {
     const variants = await callLLM(llmCfg.baseUrl, llmCfg.apiKey, llmCfg.model, {
-      master: { title: input.title ?? "", content: input.content, tags: input.tags ?? [] },
+      master: { title: input.title ?? "", content: input.content ?? "", tags: input.tags ?? [] },
       kind: input.kind ?? "dynamic",
       platforms: platformSpecs,
     });
@@ -1165,10 +1517,11 @@ async function callRepurposeLlm(
           role: "user",
           content: JSON.stringify({
             mode: input.mode,
-            master: { title: input.title ?? "", content: input.content, tags: input.tags ?? [] },
+            master: { title: input.title ?? "", content: input.content ?? "", tags: input.tags ?? [] },
             kind: input.kind ?? "dynamic",
             targetLang: input.targetLang,
             rawPrompt: input.rawPrompt,
+            sourceUrl: input.sourceUrl,
             platforms: platformSpecs,
           }),
         },
@@ -1195,7 +1548,34 @@ export async function repurposeWithAI(input: RepurposeWithAIInput): Promise<Repu
       ? [...new Set(input.platforms.map((p) => String(p || "").trim()).filter(Boolean))]
       : ["DYNAMIC_REDNOTE", "DYNAMIC_X"];
 
-  const effectiveLimits = calcEffectiveLimitsDetailed(platforms, input.mediaMeta);
+  const sourceUrlMeta = input.mode === "plan_draft" ? parseSourceUrlMetadata(input.sourceUrl) : undefined;
+  const mediaMetadata =
+    input.mode === "plan_draft" && input.mediaPath?.trim()
+      ? await extractPlanDraftMediaMetadata(input.mediaPath.trim(), {
+          extractThumbnail: input.extractThumbnail,
+          thumbnailOutputPath: input.thumbnailOutputPath,
+        })
+      : undefined;
+
+  let effectiveMediaMeta: MediaConstraintMeta | undefined = input.mediaMeta ? { ...input.mediaMeta } : undefined;
+  if (mediaMetadata?.ok) {
+    effectiveMediaMeta = {
+      count: effectiveMediaMeta?.count ?? 1,
+      isVideo: effectiveMediaMeta?.isVideo ?? mediaMetadata.mediaKind === "video",
+      ...(effectiveMediaMeta?.durationSec !== undefined
+        ? { durationSec: effectiveMediaMeta.durationSec }
+        : mediaMetadata.durationSec !== undefined
+          ? { durationSec: mediaMetadata.durationSec }
+          : {}),
+      ...(effectiveMediaMeta?.aspectRatio !== undefined
+        ? { aspectRatio: effectiveMediaMeta.aspectRatio }
+        : mediaMetadata.aspectRatio !== undefined
+          ? { aspectRatio: mediaMetadata.aspectRatio }
+          : {}),
+    };
+  }
+
+  const effectiveLimits = calcEffectiveLimitsDetailed(platforms, effectiveMediaMeta);
   const voiceContext = resolveVoiceContext({
     groupId: input.groupId,
     presetId: input.voicePresetId,
@@ -1208,26 +1588,69 @@ export async function repurposeWithAI(input: RepurposeWithAIInput): Promise<Repu
   });
 
   const defaultRatio =
-    input.coverAspectRatio || (platforms.some((p) => resolvePlatformSettingsKey(p) === "rednote") ? "3:4" : "16:9");
+    input.coverAspectRatio ||
+    (effectiveMediaMeta?.isVideo && effectiveMediaMeta.aspectRatio && effectiveMediaMeta.aspectRatio < 0.8
+      ? "9:16"
+      : platforms.some((p) => resolvePlatformSettingsKey(p) === "rednote")
+        ? "3:4"
+        : "16:9");
   const coverSpec = solveCoverDimensions(defaultRatio, input.coverTier ?? "1K");
+  const coverDimensions = solveCoverDimensionsByPlatform(
+    platforms,
+    effectiveMediaMeta,
+    input.coverTier ?? "1K",
+    input.coverAspectRatio,
+  );
 
+  const topicSeed =
+    input.title?.trim() ||
+    sourceUrlMeta?.inferredTitle ||
+    (mediaMetadata ? humanizeSlugToken(basename(mediaMetadata.mediaPath, extname(mediaMetadata.mediaPath))) : "") ||
+    "creator post";
+  const orientationCue =
+    effectiveMediaMeta?.aspectRatio && effectiveMediaMeta.aspectRatio < 0.85
+      ? "vertical 9:16 focal composition"
+      : "balanced wide focal composition";
   const defaultPromptSeed =
     input.rawPrompt?.trim() ||
     [
-      input.title ? `Topic: ${input.title}` : "",
-      `Visual: clean minimalist cover for ${input.title || "creator post"}, high contrast, no watermark`,
-      `Caption: adapt cleanly for ${platforms.join(", ")}`,
+      `Visual: clean minimalist cover for ${topicSeed}, ${orientationCue}, studio lighting, high contrast, no text, no watermark. Negative prompt: blurry, cluttered text, watermark`,
+      `Caption: concise practitioner copy for ${topicSeed} tailored to ${platforms.join(", ")}, clear CTA in first comment`,
     ]
       .filter(Boolean)
       .join("\n");
   let prompts = splitVisualAndCaptionPrompts(defaultPromptSeed);
+  const enrichmentCtx: PlanDraftEnrichmentContext = {
+    effectiveLimits,
+    prompts,
+    coverDimensions,
+    ...(sourceUrlMeta ? { sourceUrlMeta } : {}),
+    ...(mediaMetadata ? { mediaMetadata } : {}),
+  };
 
   const llmCfg = input.llmConfigOverride !== undefined ? input.llmConfigOverride : loadLlmConfig();
 
   if (llmCfg?.baseUrl && llmCfg.model) {
     try {
       const llmOut = await callRepurposeLlm(llmCfg, input, platforms, voiceAddendum, effectiveLimits);
-      const fallback = buildDeterministicVariants(input, platforms, voiceContext);
+      if (llmOut.visualPrompt || llmOut.captionPrompt) {
+        const nextVisual = stripPatterns(llmOut.visualPrompt || prompts.visualPrompt, CAPTION_DIRECTIVE_PATTERNS);
+        const nextCaption = stripPatterns(llmOut.captionPrompt || prompts.captionPrompt, VISUAL_DIRECTIVE_PATTERNS);
+        prompts = {
+          ...prompts,
+          visualPrompt: nextVisual,
+          captionPrompt: nextCaption,
+          validation: validateDecoupledPrompts(nextVisual, nextCaption),
+        };
+        enrichmentCtx.prompts = prompts;
+      }
+
+      const fallback = buildDeterministicVariants(
+        { ...input, mediaMeta: effectiveMediaMeta },
+        platforms,
+        voiceContext,
+        enrichmentCtx,
+      );
       const mergedVariants: Record<string, RepurposedPlatformVariant> = {};
 
       for (const platform of platforms) {
@@ -1236,11 +1659,11 @@ export async function repurposeWithAI(input: RepurposeWithAIInput): Promise<Repu
         const rawVar = llmOut.variants?.[platform];
         if (rawVar && (rawVar.content || rawVar.title)) {
           const cleanedTitle = removeForbiddenWords(
-            String(rawVar.title ?? input.title ?? ""),
+            String(rawVar.title ?? input.title ?? topicSeed),
             voiceContext.forbiddenWords,
           );
           const cleanedContent = removeForbiddenWords(
-            String(rawVar.content ?? input.content),
+            String(rawVar.content ?? input.content ?? ""),
             voiceContext.forbiddenWords,
           );
           const adapted = ruleAdapt({ ...rawVar, title: cleanedTitle, content: cleanedContent }, profile);
@@ -1254,9 +1677,9 @@ export async function repurposeWithAI(input: RepurposeWithAIInput): Promise<Repu
           if (voiceContext.defaultFirstComment && !adapted.firstComment) {
             adapted.firstComment = voiceContext.defaultFirstComment;
           }
-          const lintIssues = lint(adapted, profile, input.mediaMeta?.count ?? 0, {
-            kind: input.kind,
-            videoCount: input.mediaMeta?.isVideo ? 1 : 0,
+          const lintIssues = lint(adapted, profile, effectiveMediaMeta?.count ?? 0, {
+            kind: input.kind ?? (mediaMetadata?.mediaKind === "video" ? "video" : undefined),
+            videoCount: effectiveMediaMeta?.isVideo ? 1 : 0,
           });
           mergedVariants[platform] = {
             ...adapted,
@@ -1271,16 +1694,30 @@ export async function repurposeWithAI(input: RepurposeWithAIInput): Promise<Repu
         }
       }
 
-      if (llmOut.visualPrompt || llmOut.captionPrompt) {
-        const nextVisual = stripPatterns(llmOut.visualPrompt || prompts.visualPrompt, CAPTION_DIRECTIVE_PATTERNS);
-        const nextCaption = stripPatterns(llmOut.captionPrompt || prompts.captionPrompt, VISUAL_DIRECTIVE_PATTERNS);
-        prompts = {
-          ...prompts,
-          visualPrompt: nextVisual,
-          captionPrompt: nextCaption,
-          validation: validateDecoupledPrompts(nextVisual, nextCaption),
-        };
-      }
+      const llmPlan = llmOut.plan;
+      const llmPlanTags = llmPlan?.tags;
+      const mergedPlan: DraftPlanOutline | undefined =
+        input.mode === "plan_draft" && fallback.plan
+          ? {
+              ...fallback.plan,
+              ...(llmPlan ?? {}),
+              compatiblePlatforms: effectiveLimits.compatiblePlatforms,
+              coverDimensions,
+              visualPrompt: prompts.visualPrompt,
+              captionPrompt: prompts.captionPrompt,
+              ...(sourceUrlMeta ? { sourceUrlMeta } : {}),
+              ...(mediaMetadata ? { mediaMetadata } : {}),
+              draft: {
+                title: llmPlan?.headline || fallback.plan.title,
+                body: llmPlan?.body || fallback.plan.body,
+                tags: Array.isArray(llmPlanTags) && llmPlanTags.length > 0 ? llmPlanTags : fallback.plan.tags,
+                firstComment: llmPlan?.firstComment || fallback.plan.firstComment,
+                visualPrompt: prompts.visualPrompt,
+                negativePrompt: prompts.negativePrompt,
+                captionPrompt: prompts.captionPrompt,
+              },
+            }
+          : (llmPlan ?? fallback.plan);
 
       return {
         ok: true,
@@ -1298,10 +1735,15 @@ export async function repurposeWithAI(input: RepurposeWithAIInput): Promise<Repu
           : fallback.hooks
             ? { hooks: fallback.hooks }
             : {}),
-        ...(llmOut.plan ? { plan: llmOut.plan } : fallback.plan ? { plan: fallback.plan } : {}),
+        ...(mergedPlan ? { plan: mergedPlan } : {}),
       };
     } catch (err) {
-      const fallback = buildDeterministicVariants(input, platforms, voiceContext);
+      const fallback = buildDeterministicVariants(
+        { ...input, mediaMeta: effectiveMediaMeta },
+        platforms,
+        voiceContext,
+        enrichmentCtx,
+      );
       return {
         ok: true,
         mode: input.mode,
@@ -1321,7 +1763,12 @@ export async function repurposeWithAI(input: RepurposeWithAIInput): Promise<Repu
     }
   }
 
-  const fallback = buildDeterministicVariants(input, platforms, voiceContext);
+  const fallback = buildDeterministicVariants(
+    { ...input, mediaMeta: effectiveMediaMeta },
+    platforms,
+    voiceContext,
+    enrichmentCtx,
+  );
   return {
     ok: true,
     mode: input.mode,

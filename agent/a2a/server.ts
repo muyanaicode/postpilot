@@ -1,7 +1,9 @@
 // PostPilot A2A Server
 // Agent-to-Agent 协议实现
 
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { resolve } from "node:path";
 import {
   bridgeAccountGroups,
   bridgeAccounts,
@@ -123,10 +125,23 @@ import { checkOfficialApiHealth } from "../engines/official-apis.js";
 
 const A2A_PORT = Number(process.env.POSTPILOT_A2A_PORT || 8796);
 
+function readPackageVersion(fallback = "1.1.0"): string {
+  try {
+    const pkg = JSON.parse(readFileSync(resolve(__dirname, "..", "..", "..", "package.json"), "utf8")) as {
+      version?: unknown;
+    };
+    return typeof pkg.version === "string" && pkg.version.trim() ? pkg.version.trim() : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const SERVICE_VERSION = readPackageVersion("1.1.0");
+
 const AGENT_CARD = {
   name: "PostPilot Agent",
-  description: "PostPilot v1.0 多渠道适配、Ed25519 云端签名 DOM Recipes 热更新、静默排期发布与 CDP/biliup 双引擎调度",
-  version: "1.0.0",
+  description: "PostPilot v1.1 多渠道适配、Ed25519 云端签名 DOM Recipes 热更新、静默排期发布与 CDP/biliup 双引擎调度",
+  version: SERVICE_VERSION,
   url: `http://127.0.0.1:${A2A_PORT}`,
   capabilities: { streaming: false, pushNotifications: false },
   defaultInputModes: ["text/plain", "application/json"],
@@ -861,6 +876,9 @@ async function handleTask(task: any): Promise<any> {
               : undefined,
           mediaMeta:
             data.mediaMeta && typeof data.mediaMeta === "object" ? (data.mediaMeta as MediaConstraintMeta) : undefined,
+          sourceUrl: typeof data.sourceUrl === "string" ? data.sourceUrl : undefined,
+          mediaPath: typeof data.mediaPath === "string" ? data.mediaPath : undefined,
+          extractThumbnail: typeof data.extractThumbnail === "boolean" ? data.extractThumbnail : undefined,
         };
         try {
           return await bridgeAiRepurpose(payload);

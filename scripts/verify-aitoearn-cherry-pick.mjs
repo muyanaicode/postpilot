@@ -18,11 +18,13 @@
  * Pass `--core-only` to run Sections 1–7 while Wave 2 hub wiring is in flight; default runs all 8 strictly.
  */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync } from "node:fs";
 import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { AutonomousDripScheduler } from "../agent/dist/bridge/scheduler.js";
+import { AutonomousDripScheduler, computeFileMd5Hex } from "../agent/dist/bridge/scheduler.js";
 import {
   calcEffectiveLimitsDetailed,
   entriesToSrt,
@@ -428,6 +430,71 @@ try {
       assert.ok(res.variants.DYNAMIC_REDNOTE && res.variants.DYNAMIC_X);
       if (mode === "hooks") assert.ok((res.hooks?.length ?? 0) >= 3);
       if (mode === "plan_draft") assert.ok(res.plan?.sections.length);
+    }
+
+    // Enriched plan_draft with sourceUrl + mediaPath (metadata via preflightMediaFile + optional 2s ffmpeg thumbnail)
+    const planRich = await repurposeWithAI({
+      mode: "plan_draft",
+      sourceUrl: "https://docs.example.com/guides/agent-automation-playbook-2026",
+      mediaPath: sampleMp4,
+      platforms: ["VIDEO_YOUTUBE", "VIDEO_DOUYIN", "DYNAMIC_REDNOTE", "ARTICLE_WEIXIN"],
+      targetLang: "en",
+      llmConfigOverride: null,
+    });
+    assert.equal(planRich.ok, true);
+    assert.ok(planRich.plan, "plan_draft must emit plan object");
+    assert.equal(planRich.plan.sourceUrlMeta?.hostname, "docs.example.com");
+    assert.ok(
+      planRich.plan.title.toLowerCase().includes("agent automation"),
+      `Expected URL title, got: ${planRich.plan.title}`,
+    );
+    assert.ok(planRich.plan.body.length > 0);
+    assert.ok(planRich.plan.tags.length >= 2);
+    assert.ok(planRich.plan.firstComment.includes("https://docs.example.com/guides/agent-automation-playbook-2026"));
+    assert.equal(planRich.plan.mediaMetadata?.ok, true);
+    assert.equal(planRich.plan.mediaMetadata?.width, 1080);
+    assert.equal(planRich.plan.mediaMetadata?.height, 1920);
+    assert.equal(Math.round(planRich.plan.mediaMetadata?.durationSec ?? 0), 15);
+    assert.deepEqual(
+      planRich.plan.compatiblePlatforms.slice().sort(),
+      ["DYNAMIC_REDNOTE", "VIDEO_DOUYIN", "VIDEO_YOUTUBE"].sort(),
+      "Video mediaPath must keep video-capable channels and exclude ARTICLE_WEIXIN (supportsVideo: false)",
+    );
+    for (const p of ["VIDEO_YOUTUBE", "VIDEO_DOUYIN", "DYNAMIC_REDNOTE", "ARTICLE_WEIXIN"]) {
+      const dim = planRich.plan.coverDimensions[p];
+      assert.ok(dim, `Missing coverDimensions for ${p}`);
+      assert.equal(dim.width % 16, 0);
+      assert.equal(dim.height % 16, 0);
+      assert.equal(dim.exactRatio, true);
+    }
+    assert.equal(planRich.prompts.validation.valid, true, "plan_draft prompts must remain strictly decoupled");
+    assert.equal(planRich.plan.visualPrompt, planRich.prompts.visualPrompt);
+    assert.equal(planRich.plan.captionPrompt, planRich.prompts.captionPrompt);
+
+    // Optional 2s ffmpeg thumbnail extraction check on a real tiny clip when ffmpeg is installed
+    let ffmpegInstalled = false;
+    try {
+      execFileSync("ffmpeg", ["-version"], { stdio: "ignore", timeout: 3000 });
+      ffmpegInstalled = true;
+    } catch {
+      ffmpegInstalled = false;
+    }
+    if (ffmpegInstalled) {
+      const realClip = join(tempHome, "real-3s.mp4");
+      execFileSync(
+        "ffmpeg",
+        ["-y", "-f", "lavfi", "-i", "color=c=0x1e293b:s=320x240:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", realClip],
+        { stdio: "ignore", timeout: 15_000 },
+      );
+      const thumbPlan = await repurposeWithAI({
+        mode: "plan_draft",
+        mediaPath: realClip,
+        platforms: ["VIDEO_YOUTUBE", "VIDEO_BILIBILI"],
+        llmConfigOverride: null,
+      });
+      assert.equal(thumbPlan.plan?.mediaMetadata?.thumbnailStatus, "extracted");
+      assert.ok(thumbPlan.plan?.mediaMetadata?.thumbnailPath && existsSync(thumbPlan.plan.mediaMetadata.thumbnailPath));
+      assert.equal(thumbPlan.plan?.mediaMetadata?.thumbnailSeekSec, 2);
     }
 
     assert.equal(formatSrtTimestamp(3661.25), "01:01:01,250");
@@ -1036,6 +1103,59 @@ try {
     assert.equal(rec.excludedUncertainCount, 1, "publish_outcome_uncertain job must NEVER be auto-recoverable");
     assert.equal(rec.stillOfflinePausedCount, 1);
     assert.equal(rec.platforms[0]?.platform, "VIDEO_WEIXINCHANNEL");
+
+    // Deterministic computeFileMd5Hex + VIDEO_WEIXINCHANNEL pending linkMeta (mediaMd5sum + scheduledTime)
+    const expectedMd5 = createHash("md5").update(await readFile(sampleMp4)).digest("hex");
+    const computedMd5 = await computeFileMd5Hex(sampleMp4);
+    assert.equal(computedMd5, expectedMd5, "computeFileMd5Hex must match deterministic MD5 hex");
+    assert.match(computedMd5, /^[0-9a-f]{32}$/);
+
+    const wxSched = new AutonomousDripScheduler({
+      isExtensionConnected: () => true,
+      isWeChatMpConfigured: async () => false,
+      isOfficialApiConfigured: async () => false,
+      nowMs: () => nowMs,
+      pacingMs: 0,
+      dispatchBrowserPublish: async () => ({
+        ok: true,
+        taskId: "t_wx_async",
+        targetStatus: "scheduled_confirmed",
+        reason: "native_scheduled_no_permalink",
+      }),
+    });
+    const wxEnq = await wxSched.enqueue({
+      items: [
+        {
+          title: "视频号异步对账测试",
+          content: "Body",
+          contentType: "video",
+          platforms: ["VIDEO_WEIXINCHANNEL"],
+          videoPath: sampleMp4,
+          scheduledPublishTime: nowMs + 4 * 3600_000,
+        },
+      ],
+    });
+    const wxJob = wxEnq.jobs[0];
+    assert.equal(wxJob.linkStatus, "pending", "VIDEO_WEIXINCHANNEL staged job must start with linkStatus=pending");
+    assert.equal(wxJob.linkMeta?.mediaMd5sum, expectedMd5);
+    assert.equal(wxJob.linkMeta?.scheduledTime, wxJob.scheduledAt);
+
+    // Rescheduling updates linkMeta.scheduledTime while preserving mediaMd5sum
+    const wxResched = await wxSched.rescheduleJob(wxJob.id, nowMs + 6 * 3600_000);
+    assert.equal(wxResched.updated, true);
+    assert.equal(wxResched.job?.linkStatus, "pending");
+    assert.equal(wxResched.job?.linkMeta?.mediaMd5sum, expectedMd5);
+    assert.equal(wxResched.job?.linkMeta?.scheduledTime, wxResched.job?.scheduledAt);
+
+    // Submitting without immediate permalink keeps linkStatus=pending + mediaMd5sum + scheduledTime after cleanup
+    const wxTick = await wxSched.tick();
+    assert.equal(wxTick.processed, 1);
+    const wxAfter = (await wxSched.listJobs()).find((j) => j.id === wxJob.id);
+    assert.equal(wxAfter?.status, "completed");
+    assert.equal(wxAfter?.linkStatus, "pending");
+    assert.equal(wxAfter?.linkMeta?.mediaMd5sum, expectedMd5);
+    assert.equal(wxAfter?.linkMeta?.scheduledTime, wxAfter?.scheduledAt);
+    assert.equal(wxAfter?.platformWorkId, undefined, "Link reconciliation metadata must never forge platformWorkId");
   });
 
   // ---- Section 8: 4-Entrypoint Contract Checks (A2A Parity + Bridge Routes + MCP Tools + CLI Verbs) ----
@@ -1058,6 +1178,13 @@ try {
         "agent-card.json skills must match agent/a2a/server.ts with zero drift",
       );
       assert.ok(cardSkillIds.length >= 24, `Expected >=24 A2A skills after upgrade (got ${cardSkillIds.length})`);
+
+      // Bridge health version must be read dynamically from package.json (never hardcoded 1.0.1)
+      assert.equal(
+        /version:\s*"1\.0\.1"/.test(bridgeSrc),
+        false,
+        "agent/bridge/server.ts must not hardcode version 1.0.1",
+      );
 
       // Canonical Bridge HTTP endpoints
       const requiredRoutes = [

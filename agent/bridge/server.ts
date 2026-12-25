@@ -5,7 +5,7 @@
 // preferring highest semver v1.0 > v0.3.0 unless targetExtensionId is specified),
 // Ed25519 signed DOM Recipe hot-sync, and Node CDP/biliup Dual-Engine execution.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import { chmod, mkdir, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
 import { homedir } from "node:os";
@@ -166,6 +166,15 @@ const CONFIG_PATH = join(CONFIG_DIR, "local-api.json");
 const MEDIA_STAGE_DIR = join(CONFIG_DIR, "media-stage");
 const RECIPE_CACHE_PATH = join(CONFIG_DIR, "dom-recipes.signed.json");
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
+function readPackageVersion(fallback = "1.1.0"): string {
+  try {
+    const pkg = JSON.parse(readFileSync(resolve(REPO_ROOT, "package.json"), "utf8")) as { version?: unknown };
+    return typeof pkg.version === "string" && pkg.version.trim() ? pkg.version.trim() : fallback;
+  } catch {
+    return fallback;
+  }
+}
+const SERVICE_VERSION = readPackageVersion("1.1.0");
 const EXTENSION_BUILD_DIR = resolve(REPO_ROOT, "build", "chrome-mv3-prod");
 const STUDIO_RECIPE_PATH = resolve(REPO_ROOT, "apps", "studio", "src", "dom_recipes.signed.json");
 const PRICE_BOOK_SEED_PATH = resolve(REPO_ROOT, "apps", "studio", "src", "price_book.seed.mjs");
@@ -1073,7 +1082,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     json(res, 200, {
       ok: true,
       service: "postpilot-local-api",
-      version: "1.0.1",
+      version: SERVICE_VERSION,
       extensionConnected: live.length > 0,
       extensionId: primary?.extensionId ?? null,
       extensionVersion: primary?.version ?? null,
@@ -2221,6 +2230,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         body.mediaMeta && typeof body.mediaMeta === "object" && !Array.isArray(body.mediaMeta)
           ? (body.mediaMeta as MediaConstraintMeta)
           : undefined,
+      sourceUrl: typeof body.sourceUrl === "string" ? body.sourceUrl : undefined,
+      mediaPath: typeof body.mediaPath === "string" ? body.mediaPath : undefined,
+      extractThumbnail: typeof body.extractThumbnail === "boolean" ? body.extractThumbnail : undefined,
       hookCount: typeof body.hookCount === "number" ? body.hookCount : undefined,
     });
     json(res, 200, { ok: true, result });

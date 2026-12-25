@@ -1,6 +1,8 @@
 // PostPilot MCP Server
 // 将 Chrome 扩展的发布能力暴露为 MCP 工具，供 AI Agent 调用
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -173,7 +175,19 @@ function toCompactYaml(value: unknown, indent = 0): string {
     .join("\n");
 }
 
-const server = new Server({ name: "postpilot", version: "1.0.0" }, { capabilities: { tools: {} } });
+function readPackageVersion(fallback = "1.1.0"): string {
+  try {
+    const pkg = JSON.parse(readFileSync(resolve(__dirname, "..", "..", "..", "package.json"), "utf8")) as {
+      version?: unknown;
+    };
+    return typeof pkg.version === "string" && pkg.version.trim() ? pkg.version.trim() : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const SERVICE_VERSION = readPackageVersion("1.1.0");
+const server = new Server({ name: "postpilot", version: SERVICE_VERSION }, { capabilities: { tools: {} } });
 
 const TOOLS = [
   {
@@ -911,6 +925,16 @@ const TOOLS = [
         coverAspectRatio: { type: "string", default: "16:9" },
         coverTier: { type: "string", enum: ["1K", "2K", "4K"], default: "1K" },
         mediaMeta: { type: "object", additionalProperties: true },
+        sourceUrl: { type: "string", description: "可选：plan_draft 参考来源 URL（自动提取结构化企划与首评链接）" },
+        mediaPath: {
+          type: "string",
+          description: "可选：plan_draft 本地音视频/图片路径（自动读取元数据与 2 秒缩略图）",
+        },
+        extractThumbnail: {
+          type: "boolean",
+          default: true,
+          description: "可选：plan_draft 是否尝试用 ffmpeg 抽取 2 秒封面图",
+        },
         hookCount: { type: "integer", minimum: 1, maximum: 10 },
         format: { type: "string", enum: ["json", "yaml"], default: "json" },
       },
@@ -2075,7 +2099,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
 
     case "postpilot_repurpose": {
-      if (typeof a.content !== "string" || !a.content.trim()) return bridgeFailure(new Error("INVALID_INPUT"));
       const mode: RepurposeMode =
         a.mode === "adapt" ||
         a.mode === "repurpose" ||
@@ -2084,10 +2107,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         a.mode === "plan_draft"
           ? a.mode
           : "repurpose";
+      const hasContent = typeof a.content === "string" && a.content.trim().length > 0;
+      const hasPlanSeed =
+        mode === "plan_draft" &&
+        ((typeof a.sourceUrl === "string" && a.sourceUrl.trim().length > 0) ||
+          (typeof a.mediaPath === "string" && a.mediaPath.trim().length > 0));
+      if (!hasContent && !hasPlanSeed) return bridgeFailure(new Error("INVALID_INPUT"));
       const payload = {
         mode,
         title: typeof a.title === "string" ? a.title : undefined,
-        content: a.content,
+        content: typeof a.content === "string" ? a.content : "",
         tags: Array.isArray(a.tags) ? a.tags.map(String) : undefined,
         platforms: Array.isArray(a.platforms) ? a.platforms.map(String) : undefined,
         kind:
@@ -2108,6 +2137,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           a.mediaMeta && typeof a.mediaMeta === "object" && !Array.isArray(a.mediaMeta)
             ? (a.mediaMeta as MediaConstraintMeta)
             : undefined,
+        sourceUrl: typeof a.sourceUrl === "string" ? a.sourceUrl : undefined,
+        mediaPath: typeof a.mediaPath === "string" ? a.mediaPath : undefined,
+        extractThumbnail: typeof a.extractThumbnail === "boolean" ? a.extractThumbnail : undefined,
         hookCount: typeof a.hookCount === "number" ? a.hookCount : undefined,
       };
       return jsonResult(await repurposeWithAI(payload), a.format);

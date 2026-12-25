@@ -1185,7 +1185,9 @@ async function main() {
       (Array.isArray(values.content) && values.content.length > 0 ? values.content[0] : "") ||
       String(data.content || "");
     const title = values.title || (typeof data.title === "string" ? data.title : undefined);
-    if (!content && !title) fail("INVALID_INPUT");
+    const sourceUrl = values.url?.trim() || (typeof data.sourceUrl === "string" ? data.sourceUrl : undefined);
+    const mediaPath = values.file?.trim() || (typeof data.mediaPath === "string" ? data.mediaPath : undefined);
+    if (!content && !title && !(mode === "plan_draft" && (sourceUrl || mediaPath))) fail("INVALID_INPUT");
     const targetLang: "zh" | "en" | undefined =
       values["target-lang"] === "en" || values["target-lang"] === "zh"
         ? values["target-lang"]
@@ -1217,6 +1219,8 @@ async function main() {
         values.tier === "1K" || values.tier === "2K" || values.tier === "4K"
           ? (values.tier as CoverResolutionTier)
           : undefined,
+      sourceUrl,
+      mediaPath: mediaPath ? resolve(mediaPath) : undefined,
       hookCount: values["hook-count"] ? Number(values["hook-count"]) : undefined,
     };
     return await repurposeWithAI(payload);
