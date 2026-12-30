@@ -131,6 +131,29 @@ export default function Publish() {
           // 跳过已经是 blob URL 的图片
           if (!data.publication && originalUrl.startsWith("blob:")) continue;
 
+          // 内联 data: URL 直接保留（MV3 CSP 下 fetch(data:) 或超长 RegExp 会触发 wsPublicationMediaFailed）
+          if (originalUrl.startsWith("data:")) {
+            const mimeMatch = originalUrl.match(/^data:([^;,]+)(?:;base64)?,/i);
+            const mimeType = mimeMatch?.[1]?.toLowerCase() || "image/jpeg";
+            const commaIdx = originalUrl.indexOf(",");
+            const payload = commaIdx >= 0 ? originalUrl.slice(commaIdx + 1) : "";
+            const estimatedBytes = originalUrl.includes(";base64,")
+              ? Math.floor((payload.length * 3) / 4)
+              : payload.length;
+            const ext = mimeType.includes("png") ? "png" : mimeType.includes("webp") ? "webp" : "jpg";
+            processedImages.push({
+              name:
+                images?.find((image) => image.url === originalUrl)?.name ||
+                `inline-${processedImages.length + 1}.${ext}`,
+              url: originalUrl,
+              originUrl: originalUrl,
+              type: mimeType,
+              size: estimatedBytes,
+            });
+            blobUrls.push(originalUrl);
+            continue;
+          }
+
           const response = await fetch(originalUrl);
           if (data.publication && !response.ok) throw uiError("wsPublicationMediaFailed");
           const mimeType = response.headers.get("content-type") || "image/jpeg";
@@ -154,13 +177,16 @@ export default function Publish() {
             size: ab.byteLength,
           });
 
-          // 替换 markdown 中的图片 URL
-          // 使用正则表达式匹配 markdown 中的图片语法
-          const escapedUrl = originalUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          const imgRegex = new RegExp(`!\\[.*?\\]\\(${escapedUrl}\\)`, "g");
-          processedMarkdownContent = processedMarkdownContent.replace(imgRegex, (match) => {
-            return match.replace(originalUrl, mediaUrl);
-          });
+          // 替换 markdown 中的图片 URL（超长 URL 用 split/join 避免构建巨型 RegExp）
+          if (originalUrl.length > 2048) {
+            processedMarkdownContent = processedMarkdownContent.split(originalUrl).join(mediaUrl);
+          } else {
+            const escapedUrl = originalUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const imgRegex = new RegExp(`!\\[.*?\\]\\(${escapedUrl}\\)`, "g");
+            processedMarkdownContent = processedMarkdownContent.replace(imgRegex, (match) => {
+              return match.replace(originalUrl, mediaUrl);
+            });
+          }
         } catch (error) {
           if (data.publication) {
             console.error("PostPilot article media preparation failed", error instanceof Error ? error.name : "Error");

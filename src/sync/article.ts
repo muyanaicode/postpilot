@@ -231,7 +231,7 @@ export const ArticleInfoMap: Record<string, PlatformInfo> = {
     homeUrl: "https://www.bilibili.com/",
     faviconUrl: "https://www.bilibili.com/favicon.ico",
     platformName: chrome.i18n.getMessage("platformBilibili"),
-    injectUrl: "https://member.bilibili.com/article-text/home?newEditor=-1",
+    injectUrl: "https://member.bilibili.com/york/read-editor",
     injectFunction: ArticleBilibili,
     tags: ["CN"],
     accountKey: "bilibili",

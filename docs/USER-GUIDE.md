@@ -1,19 +1,19 @@
-# PostPilot 使用手册 / User Guide (v1.1.1)
+# PostPilot 使用手册 / User Guide (v1.1.2)
 
 > 面向 AI 智能体与多平台创作者的本地优先发布扩展与 24/7 自主错峰排期引擎（Chrome / Edge, Manifest V3）
-> Local-first, agent-ready multi-platform publishing browser extension & 24/7 autonomous drip scheduler (`v1.1.1`).
+> Local-first, agent-ready multi-platform publishing browser extension & 24/7 autonomous drip scheduler (`v1.1.2`).
 
 ---
 
 ## 目录 / Contents
 
 - [一、快速安装与四协议接入（中文）](#一快速安装与四协议接入)
-- [二、v1.1.1 核心创作与排期能力（日历 / 素材库 / 品牌人设 / 封面工作台）](#二v111-核心创作与排期能力)
+- [二、v1.1.2 核心创作与排期能力（日历 / 素材库 / 品牌人设 / 封面工作台）](#二v111-核心创作与排期能力)
 - [三、24/7 自主错峰排期、9 大官方 API 双轨回退与三层自动化边界](#三247-自主错峰排期9-大官方-api-双轨回退与三层自动化边界)
 - [四、浏览器登录态持久机制与各平台会话有效期（核心必读）](#四浏览器登录态持久机制与各平台会话有效期核心必读)
 - [五、保持登录态最久不掉线的最佳实践与自助排查](#五保持登录态最久不掉线的最佳实践与自助排查)
 - [六、云端与商业生态（开源互相导流）](#六云端与商业生态开源互相导流)
-- [English User Guide (v1.1.1)](#english-user-guide)
+- [English User Guide (v1.1.2)](#english-user-guide)
 
 ---
 
@@ -46,7 +46,7 @@ pnpm build            # 构建 Chrome MV3 扩展 -> build/chrome-mv3-prod
 
 ---
 
-## 二、v1.1.1 核心创作与排期能力
+## 二、v1.1.2 核心创作与排期能力
 
 ### 1. 可视化发布日历（Visual Publishing Calendar）
 - **月视图 + 2 小时槽周视图**：在 **「智能体中心」** 或 **「草稿箱 → 日历」** 切换可视化排期日历，一目了然掌握各渠道未来发布节奏。

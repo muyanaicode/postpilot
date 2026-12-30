@@ -574,6 +574,8 @@ async function handleTask(task: any): Promise<any> {
             platform: data.platform,
             accountId: typeof data.accountId === "string" ? data.accountId : undefined,
             intervalMinutes: typeof data.intervalMinutes === "number" ? data.intervalMinutes : undefined,
+            optimal: data.optimal === true,
+            contentType: typeof data.contentType === "string" ? data.contentType : undefined,
           });
         }
         const targetId =

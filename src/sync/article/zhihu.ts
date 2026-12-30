@@ -1,161 +1,164 @@
 import type { ArticleData, SyncData } from "~sync/common";
 
+/**
+ * 知乎专栏文章适配器（严禁运行时导入，返回结构化回执）。
+ */
 export async function ArticleZhihu(data: SyncData) {
-  console.debug("ArticleZhihu", data);
+  const articleData = (data.origin as ArticleData | undefined) ?? (data.data as ArticleData);
+  const processedData = data.data as ArticleData;
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-  function waitForElement(selector: string, timeout = 10000): Promise<Element> {
-    return new Promise((resolve, reject) => {
-      const element = document.querySelector(selector);
+  function isLoginRequired(): boolean {
+    if (/\/signin|\/signup/i.test(location.href)) return true;
+    return Boolean(document.querySelector('form[action*="signin"], .SignFlow-accountInput'));
+  }
+
+  function waitForElement<T extends Element>(selector: string, timeout = 12_000): Promise<T | null> {
+    return new Promise((resolve) => {
+      const element = document.querySelector<T>(selector);
       if (element) {
         resolve(element);
         return;
       }
-
+      const timer = setTimeout(() => {
+        observer.disconnect();
+        resolve(null);
+      }, timeout);
       const observer = new MutationObserver(() => {
-        const element = document.querySelector(selector);
-        if (element) {
-          resolve(element);
+        const found = document.querySelector<T>(selector);
+        if (found) {
           observer.disconnect();
+          clearTimeout(timer);
+          resolve(found);
         }
       });
-
-      observer.observe(document.body, {
-        childList: true,
-        subtree: true,
-      });
-
-      setTimeout(() => {
-        observer.disconnect();
-        reject(new Error(`Element with selector "${selector}" not found within ${timeout}ms`));
-      }, timeout);
+      observer.observe(document.body, { childList: true, subtree: true });
     });
   }
 
-  const articleData = data.origin as ArticleData;
-  const processedData = data.data as ArticleData;
-
-  // 处理文章内容中的图片
-  async function processContent(content: string): Promise<string> {
+  function processContent(content: string): string {
     const parser = new DOMParser();
-    const doc = parser.parseFromString(content, "text/html");
-    // 知乎文章编辑器会自动处理图片上传，所以这里不需要预处理图片
+    const doc = parser.parseFromString(content || "", "text/html");
     return doc.body.innerHTML;
   }
 
-  // 填充文章内容
-  async function fillArticleContent() {
-    // 等待标题输入框出现
-    const titleTextarea = (await waitForElement(
-      'textarea[placeholder="请输入标题（最多 100 个字）"]',
-    )) as HTMLTextAreaElement;
-    if (!titleTextarea) {
-      console.debug("未找到标题输入框");
-      return false;
+  try {
+    await sleep(1000);
+    if (isLoginRequired()) {
+      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
     }
 
-    // 设置标题
-    titleTextarea.value = articleData.title?.slice(0, 100) || "";
+    const titleTextarea = await waitForElement<HTMLTextAreaElement>('textarea[placeholder*="请输入标题"]', 15_000);
+    const editor = await waitForElement<HTMLDivElement>('div[data-contents="true"]', 15_000);
+    if (!titleTextarea || !editor) {
+      return {
+        postpilotPrepared: false,
+        postpilotPublished: false,
+        postpilotReason: isLoginRequired() ? "login_required" : "composer_not_found",
+      };
+    }
+
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    const titleText = articleData.title?.slice(0, 100) || "";
+    if (setter) setter.call(titleTextarea, titleText);
+    else titleTextarea.value = titleText;
     titleTextarea.dispatchEvent(new Event("input", { bubbles: true }));
     titleTextarea.dispatchEvent(new Event("change", { bubbles: true }));
-    console.debug("titleTextarea", titleTextarea, titleTextarea.value);
 
-    // 等待编辑器加载
-    const editor = (await waitForElement('div[data-contents="true"]')) as HTMLDivElement;
-    if (!editor) {
-      console.debug("未找到编辑器元素");
-      return false;
-    }
-
-    // 处理并填充内容
-    const processedContent = await processContent(articleData.htmlContent);
+    const html = processContent(processedData.htmlContent || articleData.htmlContent || "");
     editor.focus();
-
-    // 使用粘贴事件插入内容
     const pasteEvent = new ClipboardEvent("paste", {
       bubbles: true,
       cancelable: true,
       clipboardData: new DataTransfer(),
     });
-    pasteEvent.clipboardData.setData("text/html", processedContent);
+    pasteEvent.clipboardData?.setData("text/html", html);
     editor.dispatchEvent(pasteEvent);
     editor.dispatchEvent(new Event("input", { bubbles: true }));
     editor.dispatchEvent(new Event("change", { bubbles: true }));
+    await sleep(4500);
 
-    await new Promise((resolve) => setTimeout(resolve, 5000));
-    return true;
-  }
-
-  // 上传封面图片
-  async function uploadCover() {
-    if (!articleData.cover) return true;
-
-    const fileInput = (await waitForElement('input[type="file"].UploadPicture-input')) as HTMLInputElement;
-    if (!fileInput) {
-      console.debug("未找到文件输入元素");
-      return false;
-    }
-
-    try {
-      const coverFile = processedData.cover;
-      const dataTransfer = new DataTransfer();
-      console.debug("try upload file", coverFile);
-
-      const response = await fetch(coverFile.url);
-      const arrayBuffer = await response.arrayBuffer();
-      const file = new File([arrayBuffer], coverFile.name, { type: coverFile.type });
-
-      dataTransfer.items.add(file);
-      console.debug("uploaded");
-
-      if (dataTransfer.files.length > 0) {
-        fileInput.files = dataTransfer.files;
-        fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-        fileInput.dispatchEvent(new Event("input", { bubbles: true }));
-        console.debug("文件上传操作完成");
+    if (articleData.cover) {
+      const fileInput = await waitForElement<HTMLInputElement>('input[type="file"].UploadPicture-input', 8_000);
+      if (fileInput && processedData.cover?.url) {
+        try {
+          const response = await fetch(processedData.cover.url);
+          if (response.ok) {
+            const arrayBuffer = await response.arrayBuffer();
+            const dt = new DataTransfer();
+            dt.items.add(
+              new File([arrayBuffer], processedData.cover.name || "cover.png", {
+                type: processedData.cover.type || "image/png",
+              }),
+            );
+            fileInput.files = dt.files;
+            fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+            fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+            await sleep(4000);
+          }
+        } catch {
+          // 封面失败不阻断正文提交
+        }
       }
-
-      await new Promise((resolve) => setTimeout(resolve, 5000));
-      return true;
-    } catch (error) {
-      console.error("上传封面图片失败:", error);
-      return false;
     }
-  }
 
-  // 发布文章
-  async function publishArticle(): Promise<void> {
-    await new Promise((resolve) => setTimeout(resolve, 3000));
+    if (data.isAutoPublish !== true) {
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "draft_saved" };
+    }
 
-    const buttons = document.querySelectorAll("button");
-    const publishButton = Array.from(buttons).find((button) => button.textContent?.includes("发布"));
-
-    console.debug("publishButton", publishButton);
-
+    await sleep(2000);
+    const publishButton = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => (button.textContent || "").includes("发布") && !button.disabled,
+    );
     if (!publishButton) {
-      console.debug('未找到"发布"按钮');
-      return;
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_button_disabled" };
     }
 
-    if (data.isAutoPublish) {
-      console.debug("publishButton clicked");
-      publishButton.dispatchEvent(new Event("click", { bubbles: true }));
-    }
-  }
+    publishButton.click();
 
-  // 主流程
-  try {
-    const contentFilled = await fillArticleContent();
-    if (!contentFilled) {
-      throw new Error("填充文章内容失败");
+    let confirmed = false;
+    let postUrl: string | undefined;
+    const articleUrlRe = /zhuanlan\.zhihu\.com\/p\/\d+/i;
+    for (let i = 0; i < 25; i += 1) {
+      await sleep(1000);
+      const confirmBtn = Array.from(document.querySelectorAll<HTMLButtonElement>(".Modal button, button")).find(
+        (b) =>
+          b.offsetParent !== null &&
+          !b.disabled &&
+          /^(确定|确认发布|发布)$/.test((b.textContent || "").trim()) &&
+          b !== publishButton,
+      );
+      if (confirmBtn && i < 6) {
+        confirmBtn.click();
+        await sleep(1200);
+        continue;
+      }
+      if (articleUrlRe.test(location.href)) {
+        confirmed = true;
+        postUrl = location.href;
+        break;
+      }
+      const toastText = Array.from(document.querySelectorAll('[role="status"], [role="alert"], .Notification-text'))
+        .map((n) => n.textContent || "")
+        .join(" ");
+      if (/发布成功|已发布|审核中/.test(toastText)) {
+        confirmed = true;
+        break;
+      }
     }
 
-    const coverUploaded = await uploadCover();
-    if (!coverUploaded) {
-      throw new Error("上传封面图片失败");
-    }
-
-    await publishArticle();
+    return {
+      postpilotPrepared: true,
+      postpilotPublished: confirmed,
+      ...(postUrl ? { postpilotUrl: postUrl } : {}),
+      postpilotReason: confirmed ? "published_confirmed" : "publish_unconfirmed",
+    };
   } catch (error) {
-    console.error("发布文章失败:", error);
+    console.error("知乎文章发布失败:", error);
+    return {
+      postpilotPrepared: false,
+      postpilotPublished: false,
+      postpilotReason: isLoginRequired() ? "login_required" : "upload_failed",
+    };
   }
 }

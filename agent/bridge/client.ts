@@ -605,10 +605,14 @@ export async function bridgeQueueFindSlot(input: {
   platform: string;
   accountId?: string;
   intervalMinutes?: number;
+  optimal?: boolean;
+  contentType?: string;
 }): Promise<Record<string, unknown>> {
   const qs = new URLSearchParams({ platform: input.platform });
   if (input.accountId) qs.set("accountId", input.accountId);
   if (typeof input.intervalMinutes === "number") qs.set("intervalMinutes", String(input.intervalMinutes));
+  if (input.optimal) qs.set("optimal", "1");
+  if (input.contentType) qs.set("contentType", input.contentType);
   return request<Record<string, unknown>>(await ensureBridge(), `/v1/queue/find-slot?${qs.toString()}`);
 }
 

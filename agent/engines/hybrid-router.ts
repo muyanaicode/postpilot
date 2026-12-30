@@ -13,6 +13,7 @@
 //    rednote, and douyin when scheduled >2h out.
 import {
   CN_NATIVE_SCHEDULE_CHANNEL_IDS,
+  CN_NATIVE_SCHEDULE_PLATFORM_IDS,
   CN_NATIVE_SCHEDULE_THRESHOLD_MS,
   type CoreChannelId,
   type ExecutionPreference,
@@ -660,7 +661,9 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
   }
 
   // 5) CN Native-Schedule Channels (weixinchannel, bilibili, rednote, douyin) + Channel C 24/7 failover
+  // Only VIDEO_* adapters implement scheduledPublishTime; ARTICLE_* and DYNAMIC_* MUST run due_time_direct.
   if (CN_NATIVE_SCHEDULE_CHANNEL_IDS.has(coreChannel)) {
+    const supportsNativeSchedule = CN_NATIVE_SCHEDULE_PLATFORM_IDS.has(platform);
     if (useCloudResidential) {
       return {
         allowed: true,
@@ -670,7 +673,7 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
         strategy: "cloud_residential",
         allowDomInjection: true,
         fallbackToBrowser: true,
-        preferNativeSchedule: isBeyondTwoHours,
+        preferNativeSchedule: supportsNativeSchedule && isBeyondTwoHours,
         linkedinProtected: false,
         linkDetected: false,
         detectedUrls: [],
@@ -678,13 +681,13 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
         estimatedTaxSavedUsd: 0,
         offlineFailoverUsed: autoOfflineFailover && !wantsCloudResidential,
         reason: wantsCloudResidential
-          ? isBeyondTwoHours
+          ? supportsNativeSchedule && isBeyondTwoHours
             ? "cn_native_schedule_cloud_residential"
             : "cn_cloud_residential_requested"
           : "cn_offline_failover_cloud_residential",
       };
     }
-    const preferNative = isBeyondTwoHours || platform.startsWith("VIDEO_");
+    const preferNative = supportsNativeSchedule && (isBeyondTwoHours || platform.startsWith("VIDEO_"));
     return {
       allowed: true,
       platform,
@@ -693,13 +696,14 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
       strategy: preferNative ? "native_schedule" : "due_time_direct",
       allowDomInjection: true,
       fallbackToBrowser: true,
-      preferNativeSchedule: isBeyondTwoHours,
+      preferNativeSchedule: supportsNativeSchedule && isBeyondTwoHours,
       linkedinProtected: false,
       linkDetected: false,
       detectedUrls: [],
       linkHandlingMode: "keep",
       estimatedTaxSavedUsd: 0,
-      reason: isBeyondTwoHours ? "cn_native_schedule_preferred" : "cn_local_extension_near_term",
+      reason:
+        supportsNativeSchedule && isBeyondTwoHours ? "cn_native_schedule_preferred" : "cn_local_extension_near_term",
     };
   }
 

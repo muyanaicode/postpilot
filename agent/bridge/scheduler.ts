@@ -12,6 +12,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sanitizeWeixinChannelShortTitle } from "../core/adapt.js";
 import { formatMediaPreflightError, validateJobMediaPreflight } from "../core/media-preflight.js";
+import { findNextOptimalWindowMs, getPlatformOptimalScheduleProfile } from "../core/optimal-publish-windows.js";
 import {
   getPlatformIntegrationSettings,
   resolvePlatformSettingsKey,
@@ -252,6 +253,7 @@ export interface EnqueueRequest extends EnqueueItemInput {
   startAt?: string | number;
   intervalMinutes?: number;
   autoStagger?: boolean;
+  useOptimalWindow?: boolean;
   forceDuplicate?: boolean;
   sourceClient?: string;
   items?: EnqueueItemInput[];
@@ -1076,7 +1078,8 @@ export class AutonomousDripScheduler {
   private earliestKuaishouWindowOpenMs(now: number, accountId?: string): number | null {
     this.prunePlatformCounters(now);
     const scopeKey = this.quotaScopeKey("VIDEO_KUAISHOU", accountId);
-    const recent = [...(this.state.platformRecentDispatches[scopeKey] ?? [])].sort((a, b) => a - b);
+    const recent = (this.state.platformRecentDispatches[scopeKey] ?? []).slice();
+    recent.sort((a, b) => a - b);
     if (!recent.length) return null;
     return (recent[0] ?? now) + ONE_DAY_MS + 60_000;
   }
@@ -1493,7 +1496,21 @@ export class AutonomousDripScheduler {
                   : "due_time_direct";
 
           let effectiveScheduledMs = platScheduledMs;
-          if (request.autoStagger === true && !explicitVariantMs && !explicitItemMs) {
+          if (request.useOptimalWindow === true && !explicitVariantMs && !explicitItemMs) {
+            const isNative =
+              strategy === "native_schedule" || (strategy === "official_api" && platform === "VIDEO_YOUTUBE");
+            const minFloor = isNative ? ceilTo15Min(now + MIN_NATIVE_SCHEDULE_LEAD_MS) : now;
+            const occupied = this.collectOccupiedPlatformSlots(platform, now, new Set(), targetAcct.accountId);
+            const optimal = findNextOptimalWindowMs({
+              platform,
+              contentType,
+              fromMs: Math.max(effectiveScheduledMs, minFloor),
+              occupiedMs: occupied,
+              minIntervalMs: intervalMinutes * 60_000,
+              isNativeSchedule: isNative,
+            });
+            effectiveScheduledMs = optimal.timestampMs;
+          } else if (request.autoStagger === true && !explicitVariantMs && !explicitItemMs) {
             const isNative =
               strategy === "native_schedule" || (strategy === "official_api" && platform === "VIDEO_YOUTUBE");
             const minFloor = isNative ? ceilTo15Min(now + MIN_NATIVE_SCHEDULE_LEAD_MS) : now;
@@ -2978,6 +2995,11 @@ export class AutonomousDripScheduler {
     platform: string,
     accountId?: string,
     intervalMinutes = DEFAULT_DRIP_INTERVAL_MINUTES,
+    options?: {
+      useOptimalWindow?: boolean;
+      contentType?: string;
+      timezoneOffsetMinutes?: number;
+    },
   ): Promise<{
     platform: string;
     accountId: string | null;
@@ -2987,6 +3009,17 @@ export class AutonomousDripScheduler {
     dailyCap: number;
     usedLast24h: number;
     remainingLast24h: number;
+    optimalWindow: {
+      applied: boolean;
+      recommendedNextAt: string;
+      recommendedTimestampMs: number;
+      windowLabelZh: string;
+      windowLabelEn: string;
+      audienceTimezone: string;
+      rationaleZh: string;
+      rationaleEn: string;
+      shiftedFromBaseMinutes: number;
+    };
   }> {
     await this.load();
     const now = this.now();
@@ -3005,15 +3038,38 @@ export class AutonomousDripScheduler {
     const occupied = this.collectOccupiedPlatformSlots(platform, now, new Set(), accountId);
     const minPreferred = isNative ? ceilTo15Min(baseMs + MIN_NATIVE_SCHEDULE_LEAD_MS) : baseMs;
     const freeMs = this.allocateFreeSlot(minPreferred, isNative, occupied, effectiveIntervalMs);
+    const profile = getPlatformOptimalScheduleProfile(platform);
+    const optimal = findNextOptimalWindowMs({
+      platform,
+      contentType: options?.contentType,
+      fromMs: minPreferred,
+      occupiedMs: occupied,
+      minIntervalMs: effectiveIntervalMs,
+      isNativeSchedule: isNative,
+      timezoneOffsetMinutes: options?.timezoneOffsetMinutes,
+    });
+    const useOptimal = options?.useOptimalWindow === true;
+    const chosenMs = useOptimal ? optimal.timestampMs : freeMs;
     return {
       platform,
       accountId: accountId ?? null,
-      date: new Date(freeMs).toISOString(),
-      timestampMs: freeMs,
+      date: new Date(chosenMs).toISOString(),
+      timestampMs: chosenMs,
       strategy: isNative ? "native_schedule" : "due_time_direct",
       dailyCap,
       usedLast24h: recent24h.length,
       remainingLast24h: Math.max(0, dailyCap - recent24h.length),
+      optimalWindow: {
+        applied: useOptimal,
+        recommendedNextAt: optimal.date,
+        recommendedTimestampMs: optimal.timestampMs,
+        windowLabelZh: optimal.windowLabelZh,
+        windowLabelEn: optimal.windowLabelEn,
+        audienceTimezone: profile.audienceTimezone,
+        rationaleZh: optimal.rationaleZh,
+        rationaleEn: optimal.rationaleEn,
+        shiftedFromBaseMinutes: optimal.shiftedFromNowMinutes,
+      },
     };
   }
 

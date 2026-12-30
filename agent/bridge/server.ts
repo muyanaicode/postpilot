@@ -65,6 +65,11 @@ import {
   updateMediaAsset,
 } from "../core/material-library.js";
 import {
+  findNextOptimalWindowMs,
+  getPlatformOptimalScheduleProfile,
+  listOptimalScheduleMatrix,
+} from "../core/optimal-publish-windows.js";
+import {
   checkEvergreenEligibility,
   createDynamicOptionValue,
   getDynamicOptionValues,
@@ -3208,12 +3213,44 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     const accountId = url.searchParams.get("accountId") || undefined;
     const intervalRaw = Number(url.searchParams.get("intervalMinutes") || 60);
+    const useOptimalWindow =
+      url.searchParams.get("optimal") === "1" ||
+      url.searchParams.get("optimal") === "true" ||
+      url.searchParams.get("useOptimalWindow") === "1" ||
+      url.searchParams.get("useOptimalWindow") === "true";
+    const contentType = url.searchParams.get("contentType") || undefined;
+    const tzOffsetParam = url.searchParams.get("tzOffset");
+    const tzOffsetRaw = tzOffsetParam !== null && tzOffsetParam !== "" ? Number(tzOffsetParam) : undefined;
     const result = await autonomousScheduler.findNextFreeSlot(
       platform.trim(),
       accountId,
       Number.isFinite(intervalRaw) && intervalRaw >= 1 ? intervalRaw : 60,
+      {
+        useOptimalWindow,
+        ...(contentType ? { contentType } : {}),
+        ...(typeof tzOffsetRaw === "number" && Number.isFinite(tzOffsetRaw)
+          ? { timezoneOffsetMinutes: tzOffsetRaw }
+          : {}),
+      },
     );
     json(res, 200, { ok: true, result });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/queue/optimal-windows") {
+    const platform = url.searchParams.get("platform") || "";
+    const contentType = url.searchParams.get("contentType") || undefined;
+    if (platform.trim()) {
+      const profile = getPlatformOptimalScheduleProfile(platform.trim());
+      const next = findNextOptimalWindowMs({
+        platform: platform.trim(),
+        contentType,
+      });
+      json(res, 200, { ok: true, result: { profile, next } });
+      return;
+    }
+    const matrix = listOptimalScheduleMatrix();
+    json(res, 200, { ok: true, result: { count: matrix.length, profiles: matrix } });
     return;
   }
 

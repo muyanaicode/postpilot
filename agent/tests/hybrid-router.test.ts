@@ -324,6 +324,20 @@ describe("CN Native-Schedule Preference", () => {
       const near = routePublishExecution({ platform: plat, scheduledAtMs: underTwoHours, nowMs });
       assert.equal(near.preferNativeSchedule, false, `${plat} <=2h must not claim >2h native preference`);
     }
+
+    // Only VIDEO_* adapters implement scheduledPublishTime; ARTICLE_* and DYNAMIC_* must stay due_time_direct
+    for (const nonVideo of [
+      "ARTICLE_DOUYIN",
+      "ARTICLE_BILIBILI",
+      "DYNAMIC_DOUYIN",
+      "DYNAMIC_BILIBILI",
+      "DYNAMIC_REDNOTE",
+      "DYNAMIC_WEIXINCHANNEL",
+    ]) {
+      const far = routePublishExecution({ platform: nonVideo, scheduledAtMs: overTwoHours, nowMs });
+      assert.equal(far.preferNativeSchedule, false, `${nonVideo} >2h must not use native schedule`);
+      assert.equal(far.strategy, "due_time_direct", `${nonVideo} >2h must stay due_time_direct`);
+    }
   });
 });
 

@@ -280,11 +280,23 @@ export async function DynamicX(data: SyncData) {
     const hasPendingMediaUpload = (scope: Document | Element | null): boolean => {
       if (!scope) return false;
       // 注意：X 2026 的字数圆环进度条使用 [role="progressbar"] 且有文字时常驻存在；
-      // 媒体上传/转码进度条使用原生 <progress> 元素与 uploading/processing aria-label。
+      // 媒体上传/转码进度条使用原生 <progress> 元素、uploading/processing aria-label 与 SVG 圆环 stroke-dashoffset。
       if (scope.querySelector("progress")) return true;
-      return Array.from(scope.querySelectorAll("[aria-label]")).some((el) =>
-        /正在上传|正在处理|上傳中|處理中|uploading|processing media/i.test(el.getAttribute("aria-label") ?? ""),
-      );
+      if (
+        Array.from(scope.querySelectorAll("[aria-label]")).some((el) =>
+          /正在上传|正在处理|上傳中|處理中|uploading|processing media/i.test(el.getAttribute("aria-label") ?? ""),
+        )
+      ) {
+        return true;
+      }
+      const uploadCircles = Array.from(scope.querySelectorAll('svg circle[stroke-dasharray="100"]'));
+      return uploadCircles.some((circle) => {
+        if (typeof circle.closest === "function" && circle.closest('[role="progressbar"]')) return false;
+        const offsetRaw = circle.getAttribute("stroke-dashoffset");
+        if (offsetRaw === null) return false;
+        const offset = Number.parseFloat(offsetRaw);
+        return Number.isFinite(offset) && offset > 0;
+      });
     };
 
     if (expectedMedia > 0) {
@@ -344,6 +356,7 @@ export async function DynamicX(data: SyncData) {
     }
 
     const startedPath = location.pathname;
+    const startedInDialog = Boolean(document.querySelector('[role="dialog"]'));
     publishButton.click();
     // Only a platform-side signal counts as published. The old check looked for
     // the composer textarea, but X's home page also has an inline composer, so
@@ -354,7 +367,16 @@ export async function DynamicX(data: SyncData) {
     const statusPathRe = /^\/[^/]+\/status\/\d+/;
     const sentToastRe =
       /your post was sent|post was sent|was sent|帖子已发送|帖子已發送|已发送|已發送|發佈成功|发布成功/i;
-    for (let attempt = 0; attempt < 30; attempt += 1) {
+    const rejectAlertRe = /无法|失败|超出|限制|error|failed|rate limit|duplicate|too long/i;
+    const maxConfirmAttempts = expectedMedia > 0 ? 45 : 30;
+    for (let attempt = 0; attempt < maxConfirmAttempts; attempt += 1) {
+      const alertNodes = Array.from(document.querySelectorAll('[role="alert"]'));
+      const alertText = alertNodes.map((n) => n.textContent ?? "").join(" ");
+      const hasErrorAlert = rejectAlertRe.test(alertText) && !sentToastRe.test(alertText);
+      if (hasErrorAlert) {
+        console.debug("X publish rejected by platform alert:", alertText.slice(0, 120));
+        return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_rejected" };
+      }
       const noticeNodes = Array.from(
         document.querySelectorAll('[data-testid="toast"], [role="status"], [role="alert"]'),
       );
@@ -364,7 +386,13 @@ export async function DynamicX(data: SyncData) {
         .find((el): el is HTMLAnchorElement => el instanceof HTMLAnchorElement);
       const changedToHome =
         startedPath.startsWith("/compose/") && (location.pathname === "/home" || statusPathRe.test(location.pathname));
-      if (changedToHome || sentToastRe.test(noticeText)) {
+      const dialogClosedAfterSubmit =
+        startedInDialog &&
+        attempt >= 2 &&
+        !document.querySelector('[role="dialog"]') &&
+        !hasErrorAlert &&
+        (location.pathname === "/home" || statusPathRe.test(location.pathname));
+      if (changedToHome || dialogClosedAfterSubmit || sentToastRe.test(noticeText)) {
         published = true;
         if (statusPathRe.test(location.pathname)) {
           postpilotUrl = location.href;

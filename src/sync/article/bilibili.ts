@@ -1,277 +1,284 @@
 import type { ArticleData, FileData, SyncData } from "~sync/common";
 
+/**
+ * B站专栏 2026 新版图文编辑器适配（https://member.bilibili.com/york/read-editor）。
+ * 注意：chrome.scripting.executeScript 仅序列化本函数，严禁引入运行时依赖。
+ */
 export async function ArticleBilibili(data: SyncData) {
   const articleData = data.data as ArticleData;
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-  // 等待元素出现
-  async function waitForElement(selector: string): Promise<Element | null> {
-    return new Promise((resolve) => {
-      const element = document.querySelector(selector);
-      if (element) {
-        resolve(element);
-        return;
-      }
-
-      const observer = new MutationObserver(() => {
-        const element = document.querySelector(selector);
-        if (element) {
-          observer.disconnect();
-          resolve(element);
-        }
-      });
-
-      observer.observe(document.body, {
-        childList: true,
-        subtree: true,
-      });
-
-      // 设置超时
-      setTimeout(() => {
-        observer.disconnect();
-        resolve(null);
-      }, 10000);
-    });
-  }
-
-  // 显示进度提示
-  function showProgress(message: string) {
-    // 创建或更新漂浮提示
-    let host = document.getElementById("multipost-progress");
-    if (!host) {
-      host = document.createElement("div");
-      host.id = "multipost-progress";
-      host.style.position = "fixed";
-      host.style.bottom = "20px";
-      host.style.right = "20px";
-      host.style.zIndex = "9999";
-      document.body.appendChild(host);
-
-      const shadow = host.attachShadow({ mode: "open" });
-      shadow.innerHTML = `
-        <style>
-          .float-tip {
-            background: #1e293b;
-            color: white;
-            padding: 12px 16px;
-            border-radius: 8px;
-            font-size: 14px;
-            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1);
-          }
-        </style>
-        <div class="float-tip"></div>
-      `;
-    }
-
-    const tip = host.shadowRoot?.querySelector(".float-tip") as HTMLDivElement;
-    if (tip) {
-      tip.textContent = message;
-    }
-  }
-
-  // 获取B站CSRF令牌
   function getBiliJct(): string {
-    const biliJct = document.cookie
-      .split(";")
-      .find((c) => c.trim().startsWith("bili_jct="))
-      ?.trim()
-      .split("=")[1];
-
-    console.debug("biliJct", biliJct);
-    return biliJct || "";
+    return (
+      document.cookie
+        .split(";")
+        .find((c) => c.trim().startsWith("bili_jct="))
+        ?.trim()
+        .split("=")[1] || ""
+    );
   }
 
-  // 获取buvid3
-  function getBuvid3(): string {
-    const buvid = document.cookie
-      .split(";")
-      .find((c) => c.trim().startsWith("buvid3="))
-      ?.trim()
-      .split("=")[1];
-
-    console.debug("buvid", buvid);
-    return buvid || "";
+  function isLoginRequired(): boolean {
+    if (/passport\.bilibili\.com|\/login/i.test(location.href)) return true;
+    return !getBiliJct();
   }
 
-  // 上传单个图片
-  async function uploadSingleImage(fileInfo: FileData): Promise<string | null> {
+  async function waitForElement<T extends Element>(selector: string, timeout = 15000): Promise<T | null> {
+    const start = Date.now();
+    while (Date.now() - start < timeout) {
+      const el = document.querySelector<T>(selector);
+      if (el) return el;
+      await sleep(300);
+    }
+    return null;
+  }
+
+  function dataUrlToBlob(dataUrl: string): Blob | null {
     try {
-      if (!fileInfo) return null;
+      const match = dataUrl.match(/^data:([^;,]+)(;base64)?,(.*)$/s);
+      if (!match) return null;
+      const mime = match[1] || "image/jpeg";
+      if (!match[2]) return new Blob([decodeURIComponent(match[3])], { type: mime });
+      const bin = atob(match[3]);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      return new Blob([bytes], { type: mime });
+    } catch {
+      return null;
+    }
+  }
 
-      console.debug("uploadDynamicImage", fileInfo);
-      const blob = await (await fetch(fileInfo.url)).blob();
-
+  async function uploadSingleBlob(blob: Blob, csrf: string): Promise<string | null> {
+    try {
       const formData = new FormData();
-      formData.append("file_up", blob);
+      formData.append("file_up", blob, "article-img.jpg");
       formData.append("biz", "new_dyn");
       formData.append("category", "daily");
-      formData.append("csrf", getBiliJct());
-
-      try {
-        const response = await fetch("https://api.bilibili.com/x/dynamic/feed/draw/upload_bfs", {
-          method: "POST",
-          body: formData,
-          headers: {
-            Cookie: `bili_jct=${getBiliJct()}; buvid3=${getBuvid3()};`,
-          },
-          credentials: "include",
-        });
-
-        if (!response.ok) throw Error(`HTTP error! status: ${response.status}`);
-
-        const result = await response.json();
-        console.debug("Image upload result:", result);
-
-        if (result.code === 0 && result.data) {
-          return result.data.image_url;
-        }
-
-        throw Error(`Upload failed: ${result.message}`);
-      } catch (error) {
-        console.error("Error uploading image:", error);
-      }
-
-      return null;
-    } catch (error) {
-      console.debug("上传图片失败:", error);
-      return null;
-    }
-  }
-
-  // 处理文章内容中的图片
-  async function processContent(htmlContent: string, imageDatas: FileData[]): Promise<string> {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(htmlContent, "text/html");
-    const images = Array.from(doc.getElementsByTagName("img"));
-
-    console.debug("images", images);
-
-    for (let i = 0; i < images.length; i++) {
-      const img = images[i];
-      showProgress(`正在上传第 ${i + 1}/${images.length} 张图片`);
-
-      const src = img.getAttribute("src");
-      if (src) {
-        console.debug("try replace ", src);
-        const fileInfo = imageDatas.find((f) => f.url === src);
-        const newUrl = await uploadSingleImage(fileInfo);
-        if (newUrl) {
-          img.setAttribute("src", newUrl);
-        }
-      }
-    }
-
-    return doc.body.innerHTML;
-  }
-
-  // 上传封面到 BFS,返回可填入 banner_url 的 URL。失败时返回空串。
-  async function uploadBanner(cover?: FileData): Promise<string> {
-    if (!cover?.url) return "";
-    const uploaded = await uploadSingleImage(cover);
-    return uploaded || "";
-  }
-
-  // 发布文章
-  async function publishArticle(articleData: ArticleData): Promise<string | null> {
-    const processedContent = await processContent(articleData.htmlContent, articleData.images || []);
-    const bannerUrl = await uploadBanner(articleData.cover);
-
-    const formData = new FormData();
-    formData.append("title", articleData.title?.slice(0, 40) || "");
-    formData.append("content", processedContent || "");
-    formData.append("summary", articleData.digest || "");
-    formData.append("banner_url", bannerUrl);
-
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(articleData.htmlContent || "", "text/html");
-    const wordCount = doc.documentElement.textContent?.length || 0;
-
-    // B 站专栏分类（category）和分区 ID（tid）允许用户在 SyncData 中指定。
-    // 若未指定保持 0，B 站会让用户在草稿页二次选择。
-    const tidValue = String(articleData.category ?? 0);
-    const tagsValue = (articleData.tags ?? []).join(",");
-
-    formData.append("words", wordCount.toString());
-    formData.append("category", "0");
-    formData.append("list_id", "0");
-    formData.append("tid", tidValue);
-    // reprint=1 转载,reprint=0 原创(默认按原创发,与下方 original 字段保持一致)
-    formData.append("reprint", articleData.original === false ? "1" : "0");
-    formData.append("tags", tagsValue);
-    formData.append("image_urls", "");
-    formData.append("origin_image_urls", "");
-    formData.append("dynamic_intro", articleData.digest || "");
-    formData.append("media_id", "0");
-    formData.append("spoiler", "0");
-    formData.append("original", articleData.original === false ? "0" : "1");
-    formData.append("top_video_bvid", "");
-    formData.append("csrf", getBiliJct());
-
-    console.debug("formData", formData);
-
-    try {
-      const response = await fetch("https://api.bilibili.com/x/article/creative/draft/addupdate", {
+      formData.append("csrf", csrf);
+      const response = await fetch("https://api.bilibili.com/x/dynamic/feed/draw/upload_bfs", {
         method: "POST",
         body: formData,
         credentials: "include",
       });
-
-      const result = await response.json();
-      console.debug("result", result);
-
-      if (result.code === 0) {
-        console.debug("草稿发布成功");
-        return result.data.aid;
-      }
-      console.debug("草稿发布失败", result.message);
-      return null;
-    } catch (error) {
-      console.debug("发布过程出错:", error);
+      if (!response.ok) return null;
+      const result = (await response.json()) as { code?: number; data?: { image_url?: string } };
+      return result?.code === 0 && result.data?.image_url ? result.data.image_url : null;
+    } catch {
       return null;
     }
   }
 
-  // 主流程
-  async function main() {
+  async function uploadImageSrc(src: string, imageDatas: FileData[], csrf: string): Promise<string | null> {
+    if (!csrf || !src) return null;
+    if (/^https?:\/\/[^/]*hdslb\.com\//i.test(src)) return src;
+    let blob: Blob | null = null;
+    if (src.startsWith("data:")) {
+      blob = dataUrlToBlob(src);
+    } else {
+      const matched = imageDatas.find((f) => f.url === src || f.originUrl === src);
+      const candidate = matched?.url || src;
+      if (candidate.startsWith("data:")) {
+        blob = dataUrlToBlob(candidate);
+      } else {
+        try {
+          const res = await fetch(candidate);
+          if (res.ok) blob = await res.blob();
+        } catch {}
+      }
+    }
+    if (!blob || blob.size === 0) return null;
+    return uploadSingleBlob(blob, csrf);
+  }
+
+  async function processContent(htmlContent: string, imageDatas: FileData[], csrf: string): Promise<string> {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(htmlContent || "", "text/html");
+    const imgs = Array.from(doc.getElementsByTagName("img"));
+    for (const img of imgs) {
+      const src = img.getAttribute("src") || "";
+      if (!src) continue;
+      const uploaded = await uploadImageSrc(src, imageDatas, csrf);
+      if (uploaded) img.setAttribute("src", uploaded);
+    }
+    return doc.body.innerHTML;
+  }
+
+  function setNativeTextareaValue(el: HTMLTextAreaElement, value: string): void {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    el.focus();
+    if (setter) setter.call(el, value);
+    else el.value = value;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  async function tryAttachCover(cover?: FileData): Promise<void> {
+    if (!cover?.url) return;
     try {
-      // 等待B站编辑器元素加载
-      await waitForElement('textarea[placeholder="请输入标题（建议30字以内）"]');
-
-      showProgress("正在同步文章到B站...");
-
-      const articleId = await publishArticle(articleData);
-
-      if (articleId) {
-        showProgress("草稿发布成功，即将前往预览...");
-
-        if (!data.isAutoPublish) {
-          // 跳转到B站草稿编辑页
-          setTimeout(() => {
-            window.location.href = `https://member.bilibili.com/article-text/home?aid=${articleId}`;
-          }, 1000);
-        }
-
-        setTimeout(() => {
-          const host = document.getElementById("multipost-progress");
-          if (host) document.body.removeChild(host);
-        }, 3000);
-
-        return;
+      const fileInputs = () => Array.from(document.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+      let imgInput = fileInputs().find((el) => /image|png|jpg|jpeg|webp/i.test(el.accept || ""));
+      if (!imgInput) {
+        const coverSwitch = Array.from(document.querySelectorAll<HTMLElement>("div, label, span")).find(
+          (el) => el.children.length === 0 && /自定义封面/.test((el.textContent || "").trim()),
+        );
+        const toggle = coverSwitch?.parentElement?.querySelector<HTMLElement>(
+          '.vui_switch, .vui_switch-input, input[type="checkbox"]',
+        );
+        toggle?.click();
+        await sleep(800);
+        imgInput = fileInputs().find((el) => /image|png|jpg|jpeg|webp/i.test(el.accept || ""));
       }
-
-      alert("同步出了点问题，请稍后再试...");
-    } catch (error) {
-      console.debug("发布文章失败:", error);
-
-      showProgress("同步失败，请重试");
-      setTimeout(() => {
-        const host = document.getElementById("multipost-progress");
-        if (host) document.body.removeChild(host);
-      }, 3000);
-
-      throw error;
+      if (!imgInput) return;
+      const blob = cover.url.startsWith("data:") ? dataUrlToBlob(cover.url) : await (await fetch(cover.url)).blob();
+      if (!blob || blob.size === 0) return;
+      const dt = new DataTransfer();
+      dt.items.add(new File([blob], cover.name || "cover.png", { type: cover.type || blob.type || "image/png" }));
+      imgInput.files = dt.files;
+      imgInput.dispatchEvent(new Event("change", { bubbles: true }));
+      imgInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await sleep(1800);
+      const confirmBtn = Array.from(document.querySelectorAll<HTMLElement>("button")).find(
+        (b) => /^(确定|确认|完成|应用)$/.test((b.textContent || "").trim()) && b.offsetParent !== null,
+      );
+      confirmBtn?.click();
+      await sleep(800);
+    } catch {
+      // 封面失败不阻断正文填充与提交
     }
   }
 
-  // 开始执行
-  main();
+  try {
+    await sleep(1000);
+    if (isLoginRequired()) {
+      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
+    }
+
+    const titleEl = await waitForElement<HTMLTextAreaElement>(
+      'textarea.title-input__inner, textarea[placeholder*="请输入标题"]',
+      15_000,
+    );
+    const editorEl = await waitForElement<HTMLElement>(
+      '.tiptap.ProseMirror[contenteditable="true"], .ProseMirror[contenteditable="true"], [contenteditable="true"]',
+      15_000,
+    );
+    if (!titleEl || !editorEl) {
+      return {
+        postpilotPrepared: false,
+        postpilotPublished: false,
+        postpilotReason: isLoginRequired() ? "login_required" : "composer_not_found",
+      };
+    }
+
+    const csrf = getBiliJct();
+    const cleanTitle = (articleData.title || "").trim().slice(0, 40);
+    setNativeTextareaValue(titleEl, cleanTitle);
+    await sleep(300);
+
+    const processedHtml = await processContent(articleData.htmlContent || "", articleData.images || [], csrf);
+    const plainText = new DOMParser().parseFromString(processedHtml, "text/html").body.textContent || "";
+
+    editorEl.focus();
+    const pasteEvent = new ClipboardEvent("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: new DataTransfer(),
+    });
+    pasteEvent.clipboardData?.setData("text/html", processedHtml);
+    pasteEvent.clipboardData?.setData("text/plain", plainText);
+    editorEl.dispatchEvent(pasteEvent);
+    await sleep(600);
+    if (!editorEl.innerText?.trim() && plainText.trim()) {
+      editorEl.innerHTML = processedHtml;
+      editorEl.dispatchEvent(new Event("input", { bubbles: true }));
+      editorEl.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    await sleep(1000);
+
+    await tryAttachCover(articleData.cover);
+
+    if (articleData.original !== false) {
+      const origLabel = Array.from(document.querySelectorAll<HTMLElement>("label, span, div")).find(
+        (el) => el.children.length === 0 && /声明此文章为原创|原创声明/.test((el.textContent || "").trim()),
+      );
+      const origInput = origLabel?.closest("label, div")?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+      if (origInput && !origInput.checked) {
+        origInput.click();
+        await sleep(300);
+      }
+    }
+
+    if (data.isAutoPublish !== true) {
+      const draftBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+        /保存为草稿|存草稿/.test((b.textContent || "").trim()),
+      );
+      if (draftBtn && !draftBtn.disabled) {
+        draftBtn.click();
+        await sleep(2500);
+      }
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "draft_saved" };
+    }
+
+    const publishBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => /^(发布|提交文章|立即发布)$/.test((b.textContent || "").trim()) && !b.disabled,
+    );
+    if (!publishBtn) {
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_button_disabled" };
+    }
+
+    const startUrl = location.href;
+    publishBtn.click();
+
+    let confirmed = false;
+    let postUrl: string | undefined;
+    const directUrlRe = /bilibili\.com\/(?:opus\/\d+|read\/(?:cv|mobile\/?)\d+)/i;
+    const successTextRe = /发布成功|投稿成功|已提交|审核中|发布完成/;
+    for (let i = 0; i < 25; i += 1) {
+      await sleep(1000);
+      const confirmModalBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+        (b) =>
+          b.offsetParent !== null &&
+          !b.disabled &&
+          /^(确认发布|确定发布|继续发布|确定)$/.test((b.textContent || "").trim()),
+      );
+      if (confirmModalBtn) {
+        confirmModalBtn.click();
+        await sleep(1200);
+        continue;
+      }
+      if (directUrlRe.test(location.href)) {
+        confirmed = true;
+        postUrl = location.href;
+        break;
+      }
+      if (location.href !== startUrl && /upload-manager\/(?:opus|article|text)/i.test(location.href)) {
+        confirmed = true;
+        break;
+      }
+      const toastText = Array.from(
+        document.querySelectorAll('[role="status"], [role="alert"], .vui_toast, .bili-toast, .toast'),
+      )
+        .map((n) => n.textContent || "")
+        .join(" ");
+      if (successTextRe.test(toastText)) {
+        confirmed = true;
+        const linkEl = document.querySelector<HTMLAnchorElement>('a[href*="/opus/"], a[href*="/read/cv"]');
+        if (linkEl?.href && directUrlRe.test(linkEl.href)) postUrl = linkEl.href;
+        break;
+      }
+    }
+
+    return {
+      postpilotPrepared: true,
+      postpilotPublished: confirmed,
+      ...(postUrl ? { postpilotUrl: postUrl } : {}),
+      postpilotReason: confirmed ? "published_confirmed" : "publish_unconfirmed",
+    };
+  } catch (error) {
+    console.error("Bilibili 新版专栏发布失败:", error);
+    return {
+      postpilotPrepared: false,
+      postpilotPublished: false,
+      postpilotReason: isLoginRequired() ? "login_required" : "upload_failed",
+    };
+  }
 }

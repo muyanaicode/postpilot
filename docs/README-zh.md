@@ -7,7 +7,7 @@
 
 ---
 
-## 核心特性（v1.1.1）
+## 核心特性（v1.1.2）
 
 - **100+ 国内外渠道覆盖与可视化发布日历**：支持抖音、小红书、B 站、微信视频号、快手、知乎、微博、微信公众号、YouTube、X、LinkedIn、TikTok、Threads、Instagram、Facebook、Pinterest、百家号、CSDN 等动态、图文、视频与播客入口；内置月视图 / 2 小时槽周视图拖拽安全改期与天文二十四节气节点。
 - **Agent-First 四协议全对齐**：同时支持云端远程 HTTP MCP（30 秒 2 按钮免密接入）、本机 MCP（`57` 个带安全注解工具，`stdio`）、CLI（支持 `--format json|yaml`）与 A2A（`26` 个同步技能），本地运行时永久免费。

@@ -40,4 +40,5 @@ next-env.d.ts
 /apps/web-postpilot/node_modules/
 /video/
 /release/
+/.gemini-swarm/
 /.cursor/rules/egc-context.mdc

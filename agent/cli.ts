@@ -433,6 +433,7 @@ async function main() {
       "preserve-time": { type: "boolean" },
       view: { type: "string" },
       force: { type: "boolean" },
+      optimal: { type: "boolean" },
       source: { type: "string" },
       query: { type: "string" },
       region: { type: "string" },
@@ -1231,6 +1232,8 @@ async function main() {
       platform: target.platform,
       ...(target.accountId ? { accountId: target.accountId } : {}),
       ...(interval && Number.isFinite(interval) ? { intervalMinutes: interval } : {}),
+      ...(values.optimal === true ? { optimal: true } : {}),
+      ...(typeof values.type === "string" && values.type.trim() ? { contentType: values.type.trim() } : {}),
     });
   }
   if (command === "upload") {
@@ -1961,6 +1964,9 @@ async function main() {
     const data = await readInput(values);
     if (typeof values["first-comment"] === "string" && values["first-comment"].trim()) {
       data.firstComment = values["first-comment"].trim();
+    }
+    if (values.optimal === true) {
+      data.useOptimalWindow = true;
     }
     return await bridgeQueueEnqueue(data);
   }

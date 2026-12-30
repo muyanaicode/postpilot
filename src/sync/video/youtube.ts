@@ -122,6 +122,24 @@ export async function VideoYoutube(data: SyncData) {
     return null;
   }
 
+  function extractYouTubeVideoId(href: string): string | null {
+    if (!href) return null;
+    const match =
+      href.match(/youtu\.be\/([A-Za-z0-9_-]{11})/i) ||
+      href.match(/[?&]v=([A-Za-z0-9_-]{11})/i) ||
+      href.match(/\/shorts\/([A-Za-z0-9_-]{11})/i) ||
+      href.match(/\/video\/([A-Za-z0-9_-]{11})/i);
+    return match?.[1] ?? null;
+  }
+
+  function findScopedUploadedVideoLink(): { id: string | null; url?: string } {
+    const scopedSelectors =
+      'ytcp-video-share-dialog a[href*="youtu.be/"], ytcp-video-share-dialog a[href*="youtube.com/watch"], ytcp-video-share-dialog a[href*="youtube.com/shorts"], ytcp-uploads-still-processing-dialog a[href*="youtu.be/"], ytcp-uploads-still-processing-dialog a[href*="youtube.com/watch"], ytcp-uploads-dialog a[href*="youtu.be/"], ytcp-uploads-dialog a[href*="youtube.com/watch"], ytcp-uploads-dialog a[href*="youtube.com/shorts"]';
+    const el = document.querySelector<HTMLAnchorElement>(scopedSelectors);
+    if (!el?.href) return { id: null };
+    return { id: extractYouTubeVideoId(el.href), url: el.href };
+  }
+
   function setNativeInput(input: HTMLInputElement, value: string): void {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
     input.focus();
@@ -301,6 +319,13 @@ export async function VideoYoutube(data: SyncData) {
       return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "details_form_timeout" };
     }
     await sleep(2000);
+    let uploadedVideoId: string | null = null;
+    let uploadedVideoUrl: string | undefined;
+    const initialLink = findScopedUploadedVideoLink();
+    if (initialLink.id) {
+      uploadedVideoId = initialLink.id;
+      uploadedVideoUrl = initialLink.url;
+    }
 
     const titleInput = titleArea.querySelector("#textbox") as HTMLElement | null;
     if (!titleInput) {
@@ -341,6 +366,10 @@ export async function VideoYoutube(data: SyncData) {
       await sleep(250);
       notForKids.click();
       await sleep(500);
+      if (notForKids.getAttribute("aria-checked") !== "true") {
+        notForKids.click();
+        await sleep(350);
+      }
     }
 
     // Altered content disclosure (YouTube Studio 2025/2026 optional required radio)
@@ -428,11 +457,25 @@ export async function VideoYoutube(data: SyncData) {
         visRadio.scrollIntoView({ block: "center" });
         visRadio.click();
         await sleep(600);
+        if (data.isAutoPublish === true && visRadio.getAttribute("aria-checked") !== "true") {
+          visRadio.click();
+          await sleep(500);
+        }
+      } else if (data.isAutoPublish === true) {
+        return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_unconfirmed" };
       }
     }
 
     if (data.isAutoPublish !== true) {
       return { postpilotPrepared: true, postpilotPublished: false };
+    }
+
+    if (!uploadedVideoId) {
+      const prePublishLink = findScopedUploadedVideoLink();
+      if (prePublishLink.id) {
+        uploadedVideoId = prePublishLink.id;
+        uploadedVideoUrl = prePublishLink.url;
+      }
     }
 
     const uploadDeadline = Date.now() + (videoFile.size > 200 * 1024 * 1024 ? 900_000 : 300_000);
@@ -444,6 +487,18 @@ export async function VideoYoutube(data: SyncData) {
       const doneEnabled = Boolean(doneBtn && doneBtn.getAttribute("aria-disabled") !== "true");
       if (doneEnabled && !stillUploading) break;
       await sleep(2000);
+    }
+
+    if (!wantsSchedule) {
+      const publicRadio = document.querySelector<HTMLElement>('tp-yt-paper-radio-button[name="PUBLIC"]');
+      if (publicRadio && publicRadio.getAttribute("aria-checked") !== "true") {
+        publicRadio.scrollIntoView({ block: "center" });
+        publicRadio.click();
+        await sleep(500);
+      }
+      if (publicRadio && publicRadio.getAttribute("aria-checked") !== "true") {
+        return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_unconfirmed" };
+      }
     }
 
     const doneButton = document.querySelector<HTMLElement>("#done-button");
@@ -491,10 +546,14 @@ export async function VideoYoutube(data: SyncData) {
         await sleep(1200);
         continue;
       }
-      const shareLinkEl = document.querySelector<HTMLAnchorElement>(
-        'ytcp-video-share-dialog a[href*="youtu.be/"], ytcp-video-share-dialog a[href*="youtube.com/watch"], ytcp-video-share-dialog a[href*="youtube.com/shorts"], ytcp-uploads-still-processing-dialog a[href*="youtu.be/"], ytcp-uploads-still-processing-dialog a[href*="youtube.com/watch"], a[href*="youtu.be/"], a[href*="youtube.com/watch"], a[href*="youtube.com/shorts"]',
-      );
-      if (shareLinkEl?.href) videoUrl = shareLinkEl.href;
+      const scopedLink = findScopedUploadedVideoLink();
+      if (scopedLink.url) {
+        const candidateId = scopedLink.id;
+        if (!uploadedVideoId || (candidateId && candidateId === uploadedVideoId)) {
+          videoUrl = scopedLink.url;
+          if (!uploadedVideoId && candidateId) uploadedVideoId = candidateId;
+        }
+      }
       const dialogText = Array.from(
         document.querySelectorAll(
           "ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog, ytcp-dialog[opened], tp-yt-paper-dialog[opened], [role='dialog']",
@@ -508,13 +567,7 @@ export async function VideoYoutube(data: SyncData) {
         .map((el) => el.textContent || "")
         .join(" ");
       const uploadDialog = document.querySelector<HTMLElement>("ytcp-uploads-dialog");
-      const doneBtnEl = document.querySelector<HTMLElement>("ytcp-uploads-dialog #done-button");
-      const uploadDialogClosed =
-        !uploadDialog ||
-        uploadDialog.hidden ||
-        uploadDialog.offsetParent === null ||
-        !doneBtnEl ||
-        doneBtnEl.offsetParent === null;
+      const uploadDialogClosed = !uploadDialog || uploadDialog.hidden || uploadDialog.offsetParent === null;
       const hasErrorBanner = Array.from(
         document.querySelectorAll<HTMLElement>(
           "ytcp-uploads-dialog .error-short, ytcp-uploads-dialog [error], tp-yt-paper-toast[opened], ytcp-toast",
@@ -534,6 +587,10 @@ export async function VideoYoutube(data: SyncData) {
         confirmed = true;
         break;
       }
+    }
+
+    if (confirmed && !videoUrl && uploadedVideoUrl) {
+      videoUrl = uploadedVideoUrl;
     }
 
     return {

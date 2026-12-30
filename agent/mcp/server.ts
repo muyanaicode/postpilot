@@ -531,6 +531,10 @@ const TOOLS = [
           default: "schedule",
           description: "可选：入队为正式排期(schedule)或暂存草稿(draft)",
         },
+        useOptimalWindow: {
+          type: "boolean",
+          description: "可选：按受众时区自动对齐各平台最佳发布时间窗口（CN: UTC+8，Global: EST）",
+        },
         variants: { type: "object", additionalProperties: true },
       },
     },
@@ -827,6 +831,8 @@ const TOOLS = [
         platform: { type: "string", description: "action=find_slot 时必填" },
         accountId: { type: "string" },
         intervalMinutes: { type: "number" },
+        optimal: { type: "boolean", description: "action=find_slot 时可选：是否对齐该平台黄金发布窗口" },
+        contentType: { type: "string", description: "action=find_slot 时可选：video | article | dynamic" },
       },
     },
   },
@@ -1922,6 +1928,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
               platform: a.platform.trim(),
               ...(typeof a.accountId === "string" ? { accountId: a.accountId } : {}),
               ...(typeof a.intervalMinutes === "number" ? { intervalMinutes: a.intervalMinutes } : {}),
+              ...(a.optimal === true ? { optimal: true } : {}),
+              ...(typeof a.contentType === "string" ? { contentType: a.contentType } : {}),
             }),
           );
         }

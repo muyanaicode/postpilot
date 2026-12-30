@@ -1,89 +1,63 @@
 /**
- * X 长文发布(experimental,待线上验证)
- *
- * 按策略仅保留 X Articles 页面的 DOM 填充路径,选择器与流程需线上回归验证。
+ * X Articles 2026 编辑器适配（https://x.com/compose/articles）。
+ * 支持封面上传、自动点「撰写」、零运行时依赖与两步确认弹窗回执。
  */
-import type { ArticleData, SyncData } from "~sync/common";
+import type { ArticleData, FileData, SyncData } from "~sync/common";
 
 export async function ArticleXArticle(data: SyncData) {
   const articleData = data.data as ArticleData;
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-  function sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+  function isLoginRequired(): boolean {
+    if (/\/i\/flow\/login|\/login(?:[/?#]|$)/i.test(location.href)) return true;
+    return Boolean(document.querySelector('[data-testid="loginButton"], a[href="/login"]'));
   }
 
-  function waitForElement(selector: string, timeout = 15000): Promise<Element> {
-    return new Promise((resolve, reject) => {
-      const element = document.querySelector(selector);
-      if (element) {
-        resolve(element);
-        return;
+  async function waitForElement<T extends Element>(selector: string, timeout = 15000): Promise<T | null> {
+    const start = Date.now();
+    while (Date.now() - start < timeout) {
+      const el = document.querySelector<T>(selector);
+      if (el) return el;
+      await sleep(300);
+    }
+    return null;
+  }
+
+  async function readCoverFile(cover: FileData): Promise<File | null> {
+    const reader = (
+      window as unknown as {
+        __ppReadBridgeFile?: (
+          item: { url?: string; originUrl?: string; name?: string; type?: string },
+          name: string,
+          type: string,
+        ) => Promise<File | null>;
       }
-
-      const observer = new MutationObserver(() => {
-        const found = document.querySelector(selector);
-        if (found) {
-          observer.disconnect();
-          resolve(found);
-        }
-      });
-
-      observer.observe(document.body, { childList: true, subtree: true });
-
-      setTimeout(() => {
-        observer.disconnect();
-        reject(new Error(`Element with selector "${selector}" not found within ${timeout}ms`));
-      }, timeout);
-    });
+    ).__ppReadBridgeFile;
+    if (typeof reader === "function") {
+      const direct = await reader(cover, cover.name || "cover.png", cover.type || "image/png").catch(() => null);
+      if (direct) return direct;
+    }
+    try {
+      const res = await fetch(cover.url);
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      return blob.size > 0
+        ? new File([blob], cover.name || "cover.png", { type: cover.type || blob.type || "image/png" })
+        : null;
+    } catch {
+      return null;
+    }
   }
 
   function setControlValue(element: HTMLInputElement | HTMLTextAreaElement, value: string): void {
     const prototype =
       element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const valueSetter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
-    if (valueSetter) {
-      valueSetter.call(element, value);
-    } else {
-      element.value = value;
-    }
+    const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
+    element.focus();
+    if (setter) setter.call(element, value);
+    else element.value = value;
     element.dispatchEvent(new Event("input", { bubbles: true }));
     element.dispatchEvent(new Event("change", { bubbles: true }));
-  }
-
-  function textMatches(element: Element, keywords: string[]): boolean {
-    const ariaLabel = element.getAttribute("aria-label") || "";
-    const placeholder = element.getAttribute("placeholder") || "";
-    const testId = element.getAttribute("data-testid") || "";
-    const joined = `${ariaLabel} ${placeholder} ${testId}`.toLowerCase();
-    return keywords.some((keyword) => joined.includes(keyword.toLowerCase()));
-  }
-
-  function findTitleElement(): HTMLElement | HTMLInputElement | HTMLTextAreaElement | null {
-    const directTitle = document.querySelector(
-      'input[placeholder*="Title"], textarea[placeholder*="Title"], input[placeholder*="标题"], textarea[placeholder*="标题"], [contenteditable="true"][aria-label*="Title"], [contenteditable="true"][aria-label*="标题"]',
-    ) as HTMLElement | HTMLInputElement | HTMLTextAreaElement | null;
-    if (directTitle) return directTitle;
-
-    const editables = Array.from(document.querySelectorAll('[contenteditable="true"], div[data-contents="true"]'));
-    return (
-      (editables.find((element) => textMatches(element, ["title", "标题"])) as HTMLElement | undefined) ||
-      ((editables.length > 1 ? editables[0] : null) as HTMLElement | null) ||
-      null
-    );
-  }
-
-  function findBodyElement(titleElement: Element | null): HTMLElement | null {
-    const directBody = document.querySelector(
-      'div[data-contents="true"], [contenteditable="true"][aria-label*="Body"], [contenteditable="true"][aria-label*="article"], [contenteditable="true"][aria-label*="正文"]',
-    ) as HTMLElement | null;
-    if (directBody && directBody !== titleElement) return directBody;
-
-    const editables = Array.from(document.querySelectorAll('[contenteditable="true"], div[data-contents="true"]'));
-    return (
-      (editables.find((element) => element !== titleElement && !textMatches(element, ["title", "标题"])) as
-        | HTMLElement
-        | undefined) || null
-    );
   }
 
   function fillEditableText(element: HTMLElement, value: string): void {
@@ -93,86 +67,174 @@ export async function ArticleXArticle(data: SyncData) {
     element.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  function pasteHtml(element: HTMLElement, html: string): void {
+  function pasteBody(element: HTMLElement, html: string, markdown: string): void {
     element.focus();
+    const plain = markdown?.trim() || new DOMParser().parseFromString(html || "", "text/html").body.textContent || "";
     const pasteEvent = new ClipboardEvent("paste", {
       bubbles: true,
       cancelable: true,
       clipboardData: new DataTransfer(),
     });
-    pasteEvent.clipboardData?.setData("text/html", html);
-    pasteEvent.clipboardData?.setData("text/plain", html);
+    if (html) pasteEvent.clipboardData?.setData("text/html", html);
+    pasteEvent.clipboardData?.setData("text/plain", plain);
     element.dispatchEvent(pasteEvent);
     element.dispatchEvent(new Event("input", { bubbles: true }));
     element.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  async function clickPublishButton(bodyElement: HTMLElement): Promise<void> {
-    await sleep(3000);
-    const buttons = Array.from(document.querySelectorAll("button, [role='button']")) as HTMLButtonElement[];
-    const publishButton = buttons.find((button) => {
-      const text = button.textContent?.trim();
-      return text === "Post" || text === "Publish" || text === "发帖" || text === "发布" || text === "發佈";
-    });
-
-    if (publishButton) {
-      let attempts = 0;
-      while (publishButton.disabled && attempts < 10) {
-        await sleep(3000);
-        attempts++;
+  async function tryUploadCover(cover?: FileData): Promise<void> {
+    if (!cover?.url) return;
+    try {
+      let input = document.querySelector<HTMLInputElement>('input[type="file"][accept*="image"], input[type="file"]');
+      if (!input) {
+        const addCoverBtn = Array.from(document.querySelectorAll<HTMLElement>('button, [role="button"]')).find((el) =>
+          /添加封面|Add cover|Upload cover/i.test((el.textContent || el.getAttribute("aria-label") || "").trim()),
+        );
+        addCoverBtn?.click();
+        await sleep(900);
+        input = document.querySelector<HTMLInputElement>('input[type="file"][accept*="image"], input[type="file"]');
       }
-
-      if (!publishButton.disabled) {
-        publishButton.dispatchEvent(new Event("click", { bubbles: true }));
-      } else {
-        console.debug("X 长文:发布按钮仍不可用");
+      if (!input) return;
+      const file = await readCoverFile(cover);
+      if (!file) return;
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await sleep(2500);
+      const applyBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((b) =>
+        /^(应用|保存|确认|完成|Apply|Save|Done)$/i.test((b.textContent || "").trim()),
+      );
+      if (applyBtn && !applyBtn.disabled) {
+        applyBtn.click();
+        await sleep(1200);
       }
-      return;
+    } catch {
+      // 封面上传失败不阻断正文填充
     }
-
-    const isMac = /Mac|macOS|iPhone|iPod|iPad/.test(navigator.userAgent);
-    const keyEvent = new KeyboardEvent("keydown", {
-      bubbles: true,
-      cancelable: true,
-      key: "Enter",
-      code: "Enter",
-      keyCode: 13,
-      which: 13,
-      metaKey: isMac,
-      ctrlKey: !isMac,
-      composed: true,
-    });
-    bodyElement.focus();
-    bodyElement.dispatchEvent(keyEvent);
   }
 
   try {
-    await waitForElement(
-      '[contenteditable="true"], div[data-contents="true"], input[placeholder*="Title"], textarea[placeholder*="Title"], input[placeholder*="标题"], textarea[placeholder*="标题"]',
+    await sleep(1200);
+    if (isLoginRequired()) {
+      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
+    }
+
+    // 若仍在 /compose/articles 列表页，自动点击「撰写 / Write」进入草稿编辑器
+    if (!/\/compose\/articles\/edit\//i.test(location.href)) {
+      const writeBtn = Array.from(document.querySelectorAll<HTMLElement>('button, a, [role="button"]')).find((el) =>
+        /^(撰写|写文章|新建文章|Write|Create)$/i.test((el.textContent || el.getAttribute("aria-label") || "").trim()),
+      );
+      if (writeBtn) {
+        writeBtn.click();
+        await sleep(2500);
+      }
+    }
+
+    const titleSelector =
+      'textarea[placeholder="添加标题"], input[placeholder*="Title"], textarea[placeholder*="Title"], input[placeholder*="标题"], textarea[placeholder*="标题"], [contenteditable="true"][aria-label*="Title"], [contenteditable="true"][aria-label*="标题"]';
+    const titleEl = await waitForElement<HTMLElement | HTMLInputElement | HTMLTextAreaElement>(titleSelector, 15_000);
+    const bodyEl = await waitForElement<HTMLElement>(
+      '[role="textbox"][aria-label*="文章正文"], div[data-contents="true"], [contenteditable="true"][aria-label*="Body"], [contenteditable="true"][aria-label*="正文"], [contenteditable="true"]',
+      15_000,
     );
-    await sleep(1000);
+    if (!titleEl || !bodyEl) {
+      return {
+        postpilotPrepared: false,
+        postpilotPublished: false,
+        postpilotReason: isLoginRequired() ? "login_required" : "composer_not_found",
+      };
+    }
 
-    const titleElement = findTitleElement();
-    if (titleElement instanceof HTMLInputElement || titleElement instanceof HTMLTextAreaElement) {
-      setControlValue(titleElement, articleData.title || "");
-    } else if (titleElement) {
-      fillEditableText(titleElement, articleData.title || "");
+    await tryUploadCover(articleData.cover);
+
+    if (titleEl instanceof HTMLInputElement || titleEl instanceof HTMLTextAreaElement) {
+      setControlValue(titleEl, articleData.title || "");
     } else {
-      console.debug("X 长文:未找到标题输入框");
+      fillEditableText(titleEl, articleData.title || "");
+    }
+    await sleep(400);
+
+    pasteBody(bodyEl, articleData.htmlContent || "", articleData.markdownContent || "");
+    await sleep(2500);
+
+    if (data.isAutoPublish !== true) {
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "draft_saved" };
     }
 
-    const bodyElement = findBodyElement(titleElement);
-    if (!bodyElement) {
-      console.debug("X 长文:未找到正文编辑器");
-      return;
+    const findPubButton = (scope: Document | Element) =>
+      Array.from(scope.querySelectorAll<HTMLButtonElement>("button, [role='button']")).find((button) => {
+        const text = (button.textContent || "").trim();
+        return (
+          /^(发布|發佈|Publish|Post)$/i.test(text) &&
+          !button.disabled &&
+          button.getAttribute("aria-disabled") !== "true"
+        );
+      });
+
+    let topPub: HTMLButtonElement | undefined;
+    for (let i = 0; i < 10; i += 1) {
+      topPub = findPubButton(document);
+      if (topPub) break;
+      await sleep(1000);
+    }
+    if (!topPub) {
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_button_disabled" };
     }
 
-    pasteHtml(bodyElement, articleData.htmlContent || "");
+    topPub.click();
+    await sleep(2000);
 
-    if (data.isAutoPublish === true) {
-      await clickPublishButton(bodyElement);
+    // X Articles 2026 两步发布：点击顶栏「发布」后弹出「发布文章」确认弹窗，需再次点击弹窗内「发布」
+    const modal = document.querySelector('[role="dialog"]');
+    if (modal) {
+      const modalPub = findPubButton(modal);
+      if (modalPub) {
+        modalPub.click();
+      }
     }
+
+    let confirmed = false;
+    let postUrl: string | undefined;
+    const statusPathRe = /^\/[^/]+\/status\/\d+/;
+    for (let i = 0; i < 25; i += 1) {
+      await sleep(1000);
+      if (statusPathRe.test(location.pathname)) {
+        confirmed = true;
+        postUrl = location.href;
+        break;
+      }
+      const noticeNodes = Array.from(
+        document.querySelectorAll('[role="status"], [role="alert"], [data-testid="toast"]'),
+      );
+      const noticeText = noticeNodes.map((n) => n.textContent || "").join(" ");
+      const statusLink = noticeNodes
+        .map((n) => n.querySelector('a[href*="/status/"]'))
+        .find((el): el is HTMLAnchorElement => el instanceof HTMLAnchorElement);
+      if (statusLink?.href) {
+        postUrl = statusLink.href;
+        confirmed = true;
+        break;
+      }
+      if (/已发布|文章已发布|published|post was sent/i.test(noticeText)) {
+        confirmed = true;
+        break;
+      }
+    }
+
+    return {
+      postpilotPrepared: true,
+      postpilotPublished: confirmed,
+      ...(postUrl ? { postpilotUrl: postUrl } : {}),
+      postpilotReason: confirmed ? "published_confirmed" : "publish_unconfirmed",
+    };
   } catch (error) {
     console.error("X 长文发布出错:", error);
+    return {
+      postpilotPrepared: false,
+      postpilotPublished: false,
+      postpilotReason: isLoginRequired() ? "login_required" : "upload_failed",
+    };
   }
 }
