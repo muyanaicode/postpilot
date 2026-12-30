@@ -6,7 +6,7 @@
 // Ed25519 signed DOM Recipe hot-sync, and Node CDP/biliup Dual-Engine execution.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
-import { chmod, mkdir, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
 import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
@@ -87,7 +87,12 @@ import {
 } from "../core/top18-channels.js";
 import { type BiliupPublishInput, executeBiliupPublish } from "../engines/biliup.js";
 import { type CdpStepAction, executeCdpActions } from "../engines/cdp.js";
-import { type XUrlLinkMode, isLinkedInDomInjectionBlocked, routePublishExecution } from "../engines/hybrid-router.js";
+import {
+  type XUrlLinkMode,
+  assertPlatformAllowed,
+  banProtectionReason,
+  routePublishExecution,
+} from "../engines/hybrid-router.js";
 import {
   checkOfficialApiHealth,
   deleteLocalOfficialApiConfig,
@@ -106,6 +111,13 @@ import {
   getLocalWeChatMpConfigSummary,
   saveLocalWeChatMpConfig,
 } from "../engines/wechat-mp.js";
+import {
+  deleteLocalWeComMomentsConfig,
+  executeLocalWeComMomentsPublish,
+  fetchWeComFollowUsers,
+  getLocalWeComMomentsConfigSummary,
+  saveLocalWeComMomentsConfig,
+} from "../engines/wecom-moments.js";
 import { TRUSTED_RECIPE_PUBLIC_KEYS } from "../recipes/public-keys.js";
 import { type SignedDomRecipeEnvelope, verifyRecipeEnvelopeNode } from "../recipes/schema.js";
 import {
@@ -166,6 +178,7 @@ type ExtensionSession = {
   sessionKey: string;
   key: string;
   extensionId: string;
+  instanceId: string;
   profileId: string;
   profileLabel: string;
   userAgent?: string;
@@ -188,6 +201,12 @@ const CONFIG_DIR = process.env.POSTPILOT_HOME?.trim() || join(homedir(), ".postp
 const CONFIG_PATH = join(CONFIG_DIR, "local-api.json");
 const MEDIA_STAGE_DIR = join(CONFIG_DIR, "media-stage");
 const RECIPE_CACHE_PATH = join(CONFIG_DIR, "dom-recipes.signed.json");
+const DRIFT_BREAKER_PATH = join(CONFIG_DIR, "publish-drift-breaker.json");
+const PLATFORM_LEASE_LOCK_PATH = join(CONFIG_DIR, "platform-lease.lock");
+const INSTANCE_LEASE_TTL_MS = 90_000;
+const PLATFORM_LEASE_TTL_MS = 120_000;
+const OFFICIAL_API_HEALTH_INTERVAL_MS = 10 * 60_000;
+const DRIFT_FAILURE_RE = /publish_unconfirmed|SELECTOR_MISS|wsAutoPublishUnconfirmed/i;
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
 function readPackageVersion(fallback = "1.1.0"): string {
   try {
@@ -240,7 +259,238 @@ const sessions = new Map<string, ExtensionSession>();
 const pending = new Map<string, Pending>();
 const mediaTokens = new Map<string, MediaTokenEntry>();
 let schedulerTimer: ReturnType<typeof setInterval> | null = null;
+let officialApiHealthTimer: ReturnType<typeof setInterval> | null = null;
+const profileInstanceLeases = new Map<string, { instanceId: string; extensionId: string; lastSeenAt: number }>();
 const accountsRegistry = new ConnectedAccountsRegistry();
+
+type DriftBreakerEntry = {
+  consecutiveFailures: number;
+  paused: boolean;
+  tier: 3 | null;
+  lastReason: string | null;
+  lastFailureAt: number;
+  pausedAt: number | null;
+};
+
+type DriftBreakerState = {
+  schema: "postpilot.publish-drift-breaker/v1";
+  updatedAt: string;
+  platforms: Record<string, DriftBreakerEntry>;
+};
+
+export class PublishDriftBreaker {
+  private readonly filePath: string;
+  private readonly threshold: number;
+  private loaded = false;
+  private state: DriftBreakerState = {
+    schema: "postpilot.publish-drift-breaker/v1",
+    updatedAt: new Date().toISOString(),
+    platforms: {},
+  };
+
+  constructor(filePath = DRIFT_BREAKER_PATH, threshold = 2) {
+    this.filePath = filePath;
+    this.threshold = threshold;
+  }
+
+  async load(): Promise<void> {
+    if (this.loaded) return;
+    this.loaded = true;
+    try {
+      const raw = JSON.parse(await readFile(this.filePath, "utf8")) as Partial<DriftBreakerState>;
+      if (raw && typeof raw === "object" && raw.platforms && typeof raw.platforms === "object") {
+        this.state = {
+          schema: "postpilot.publish-drift-breaker/v1",
+          updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : new Date().toISOString(),
+          platforms: { ...raw.platforms },
+        };
+      }
+    } catch {
+      // Clean initial state
+    }
+  }
+
+  private async persist(): Promise<void> {
+    await mkdir(join(this.filePath, ".."), { recursive: true, mode: 0o700 });
+    this.state.updatedAt = new Date().toISOString();
+    const tmp = `${this.filePath}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+    await writeFile(tmp, `${JSON.stringify(this.state, null, 2)}\n`, { mode: 0o600 });
+    await chmod(tmp, 0o600);
+    await rename(tmp, this.filePath);
+  }
+
+  private key(platform: string): string {
+    return (
+      normalizeAccountKey(platform) ||
+      String(platform || "")
+        .trim()
+        .toLowerCase()
+    );
+  }
+
+  isPaused(platform: string): { paused: boolean; tier: 3 | null; reason?: string; consecutiveFailures: number } {
+    const k = this.key(platform);
+    const entry = this.state.platforms[k];
+    if (!entry) return { paused: false, tier: null, consecutiveFailures: 0 };
+    return {
+      paused: entry.paused === true,
+      tier: entry.tier ?? null,
+      reason: entry.lastReason ?? undefined,
+      consecutiveFailures: entry.consecutiveFailures ?? 0,
+    };
+  }
+
+  async recordFailure(platform: string, reason: string): Promise<DriftBreakerEntry> {
+    await this.load();
+    const k = this.key(platform);
+    const now = Date.now();
+    const prev = this.state.platforms[k] ?? {
+      consecutiveFailures: 0,
+      paused: false,
+      tier: null,
+      lastReason: null,
+      lastFailureAt: 0,
+      pausedAt: null,
+    };
+    const nextCount = prev.consecutiveFailures + 1;
+    const tripped = prev.paused || nextCount >= this.threshold;
+    const entry: DriftBreakerEntry = {
+      consecutiveFailures: nextCount,
+      paused: tripped,
+      tier: tripped ? 3 : null,
+      lastReason: String(reason || "publish_unconfirmed").slice(0, 120),
+      lastFailureAt: now,
+      pausedAt: prev.pausedAt ?? (tripped ? now : null),
+    };
+    this.state.platforms[k] = entry;
+    await this.persist();
+    if (!prev.paused && tripped) {
+      console.error(
+        `[bridge][ALERT] DRIFT_BREAKER_TRIPPED platform=${k} count=${nextCount} tier=3 reason=${entry.lastReason}`,
+      );
+    }
+    return entry;
+  }
+
+  async recordSuccess(platform: string): Promise<void> {
+    await this.load();
+    const k = this.key(platform);
+    const prev = this.state.platforms[k];
+    if (!prev || prev.paused || prev.consecutiveFailures === 0) return;
+    delete this.state.platforms[k];
+    await this.persist();
+  }
+
+  async reset(platform?: string): Promise<string[]> {
+    await this.load();
+    if (platform?.trim()) {
+      const k = this.key(platform);
+      if (k in this.state.platforms) {
+        delete this.state.platforms[k];
+        await this.persist();
+        return [k];
+      }
+      return [];
+    }
+    const keys = Object.keys(this.state.platforms);
+    this.state.platforms = {};
+    await this.persist();
+    return keys;
+  }
+
+  snapshot(): DriftBreakerState {
+    return {
+      schema: this.state.schema,
+      updatedAt: this.state.updatedAt,
+      platforms: { ...this.state.platforms },
+    };
+  }
+}
+
+const driftBreaker = new PublishDriftBreaker();
+
+type PlatformLeaseRecord = {
+  platform: string;
+  holder: string;
+  pid: number;
+  acquiredAt: number;
+  expiresAt: number;
+};
+
+async function acquirePlatformLeaseLock(
+  platform: string,
+  holder: string,
+  ttlMs = PLATFORM_LEASE_TTL_MS,
+): Promise<{ ok: true } | { ok: false; conflict: PlatformLeaseRecord }> {
+  const normPlatform =
+    normalizeAccountKey(platform) ||
+    String(platform || "")
+      .trim()
+      .toLowerCase();
+  const now = Date.now();
+  await mkdir(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  try {
+    const raw = JSON.parse(await readFile(PLATFORM_LEASE_LOCK_PATH, "utf8")) as Partial<PlatformLeaseRecord>;
+    if (
+      raw &&
+      typeof raw.expiresAt === "number" &&
+      raw.expiresAt > now &&
+      typeof raw.holder === "string" &&
+      raw.holder !== holder &&
+      typeof raw.platform === "string" &&
+      raw.platform === normPlatform
+    ) {
+      return {
+        ok: false,
+        conflict: {
+          platform: raw.platform,
+          holder: raw.holder,
+          pid: typeof raw.pid === "number" ? raw.pid : 0,
+          acquiredAt: typeof raw.acquiredAt === "number" ? raw.acquiredAt : 0,
+          expiresAt: raw.expiresAt,
+        },
+      };
+    }
+  } catch {
+    // Missing or invalid lock file: proceed to acquire
+  }
+  const record: PlatformLeaseRecord = {
+    platform: normPlatform,
+    holder,
+    pid: process.pid,
+    acquiredAt: now,
+    expiresAt: now + Math.max(5_000, ttlMs),
+  };
+  const tmp = `${PLATFORM_LEASE_LOCK_PATH}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+  await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+  await chmod(tmp, 0o600);
+  await rename(tmp, PLATFORM_LEASE_LOCK_PATH);
+  return { ok: true };
+}
+
+async function releasePlatformLeaseLock(holder: string): Promise<void> {
+  try {
+    const raw = JSON.parse(await readFile(PLATFORM_LEASE_LOCK_PATH, "utf8")) as Partial<PlatformLeaseRecord>;
+    if (raw?.holder === holder) {
+      await unlink(PLATFORM_LEASE_LOCK_PATH).catch(() => undefined);
+    }
+  } catch {
+    // Already released or missing
+  }
+}
+
+function extractPlatformNamesFromSyncData(data: Record<string, unknown>): string[] {
+  if (!Array.isArray(data.platforms)) return [];
+  return data.platforms
+    .map((item) =>
+      typeof item === "string"
+        ? item.trim()
+        : item && typeof item === "object" && typeof (item as { name?: unknown }).name === "string"
+          ? ((item as { name: string }).name || "").trim()
+          : "",
+    )
+    .filter(Boolean);
+}
 let cloudRunnerClient: CloudPullClient | null = null;
 let cloudRunnerRunning = false;
 let cloudRunnerAutoStarted = false;
@@ -317,114 +567,145 @@ async function dispatchScheduledJobToExtension(input: {
   accountId?: string;
   profileId?: string;
 }): Promise<SchedulerDispatchOutcome> {
-  if (isLinkedInDomInjectionBlocked(input.platform)) {
+  const gate = assertPlatformAllowed(input.platform);
+  if (!gate.allowed) {
+    const blockedReason = gate.reason || banProtectionReason(input.platform) || "platform_dom_blocked";
+    const isMeta = blockedReason === "meta_dom_blocked_ban_protection";
     return {
       ok: false,
-      reason: "linkedin_dom_blocked_ban_protection",
-      error:
-        "LinkedIn browser DOM injection is blocked by default to prevent account fingerprint bans. Connect LinkedIn Official OAuth API (or set POSTPILOT_ALLOW_UNSAFE_LINKEDIN_DOM=1 at your own risk).",
+      reason: blockedReason,
+      error: isMeta
+        ? "Meta browser DOM injection is blocked by default to prevent Accounts Center cascade bans. Connect Official Meta Graph / Threads OAuth API (or set POSTPILOT_ALLOW_UNSAFE_META_DOM=1 at your own risk)."
+        : "LinkedIn browser DOM injection is blocked by default to prevent account fingerprint bans. Connect LinkedIn Official OAuth API (or set POSTPILOT_ALLOW_UNSAFE_LINKEDIN_DOM=1 at your own risk).",
     };
   }
-  const targetSession = await ensureProfileSessionOnline(input.profileId, input.platform);
-  if (!targetSession) {
+  const driftState = driftBreaker.isPaused(input.platform);
+  if (driftState.paused) {
     return {
       ok: false,
-      reason: "extension_offline",
-      error: input.profileId
-        ? `PROFILE_OFFLINE: browser account space "${input.profileId}" is not connected.`
-        : "EXTENSION_UPGRADE_REQUIRED: reload PostPilot extension to enable media-chunk-v1.",
+      reason: `drift_breaker_paused:${driftState.reason || "selector_drift"}`,
+      error: `Platform "${input.platform}" is paused (Tier 3 degraded) by PublishDriftBreaker. Reset via POST /v1/drift-breaker/reset after verifying selectors.`,
     };
   }
-  const normalizedData = await normalizeSyncDataForLocalMedia(input.syncData);
-  const pubRes = (await callExtension(
-    "publish",
-    { data: normalizedData, forwarded: true },
-    90_000,
-    targetSession.extensionId,
-    targetSession.profileId,
-  )) as {
-    taskId?: string;
-    failedPlatforms?: string[];
-  };
-  const taskId = typeof pubRes?.taskId === "string" ? pubRes.taskId : undefined;
-  if (!taskId) {
+  const leaseHolder = `sched:${randomUUID()}`;
+  const lease = await acquirePlatformLeaseLock(input.platform, leaseHolder);
+  if (!lease.ok) {
     return {
       ok: false,
-      reason: "dispatch_no_task_id",
-      error: "Extension publish did not return a taskId.",
+      reason: "platform_lease_conflict",
+      error: `Platform "${input.platform}" is locked by ${lease.conflict.holder} until ${new Date(lease.conflict.expiresAt).toISOString()}.`,
     };
   }
-  const deadline = Date.now() + 630_000;
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 4000));
-    const task = (await callExtension(
-      "status",
-      { taskId },
-      20_000,
-      targetSession.extensionId,
-      targetSession.profileId,
-    ).catch(() => null)) as {
-      targets?: Array<{
-        platform?: string;
-        state?: string;
-        reason?: string;
-        message?: string;
-        url?: string;
-        evidence?: { source?: string; url?: string; timestamp?: number };
-        firstCommentStatus?: string;
-        firstCommentReason?: string;
-      }>;
-    } | null;
-    if (!task || !Array.isArray(task.targets) || task.targets.length === 0) continue;
-    const target = task.targets.find((t) => t.platform === input.platform) ?? task.targets[0];
-    if (!target) continue;
-    if (target.state === "queued" || target.state === "running") continue;
-    const resolvedUrl = target.evidence?.url || target.url;
-    if (target.state === "confirmed_published") {
+  try {
+    const targetSession = await ensureProfileSessionOnline(input.profileId, input.platform);
+    if (!targetSession) {
       return {
-        ok: true,
-        taskId,
-        targetStatus: target.state,
-        reason: target.reason || "confirmed_published",
-        url: resolvedUrl,
-        ...(target.firstCommentStatus
-          ? { firstCommentStatus: target.firstCommentStatus as SchedulerDispatchOutcome["firstCommentStatus"] }
-          : {}),
-        ...(target.firstCommentReason ? { firstCommentReason: target.firstCommentReason } : {}),
+        ok: false,
+        reason: "extension_offline",
+        error: input.profileId
+          ? `PROFILE_OFFLINE: browser account space "${input.profileId}" is not connected.`
+          : "EXTENSION_UPGRADE_REQUIRED: reload PostPilot extension to enable media-chunk-v1.",
       };
     }
-    const blockingReason =
-      /^(?:login_required|captcha_required|qr_required|sms_required|account_restricted|upload_failed|upload_timeout|daily_quota_reached|media_required_missing)$/i.test(
-        target.reason || "",
-      );
-    if (
-      (!input.autoPublish || /^ARTICLE_(?!WEIXIN$)/i.test(input.platform)) &&
-      (target.state === "confirmed_draft" || target.state === "needs_review") &&
-      !blockingReason
-    ) {
+    const normalizedData = await normalizeSyncDataForLocalMedia(input.syncData);
+    const pubRes = (await callExtension(
+      "publish",
+      { data: normalizedData, forwarded: true },
+      90_000,
+      targetSession.extensionId,
+      targetSession.profileId,
+    )) as {
+      taskId?: string;
+      failedPlatforms?: string[];
+    };
+    const taskId = typeof pubRes?.taskId === "string" ? pubRes.taskId : undefined;
+    if (!taskId) {
       return {
-        ok: true,
+        ok: false,
+        reason: "dispatch_no_task_id",
+        error: "Extension publish did not return a taskId.",
+      };
+    }
+    const deadline = Date.now() + 630_000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 4000));
+      const task = (await callExtension(
+        "status",
+        { taskId },
+        20_000,
+        targetSession.extensionId,
+        targetSession.profileId,
+      ).catch(() => null)) as {
+        targets?: Array<{
+          platform?: string;
+          state?: string;
+          reason?: string;
+          message?: string;
+          url?: string;
+          evidence?: { source?: string; url?: string; timestamp?: number };
+          firstCommentStatus?: string;
+          firstCommentReason?: string;
+        }>;
+      } | null;
+      if (!task || !Array.isArray(task.targets) || task.targets.length === 0) continue;
+      const target = task.targets.find((t) => t.platform === input.platform) ?? task.targets[0];
+      if (!target) continue;
+      if (target.state === "queued" || target.state === "running") continue;
+      const resolvedUrl = target.evidence?.url || target.url;
+      if (target.state === "confirmed_published") {
+        await driftBreaker.recordSuccess(input.platform);
+        return {
+          ok: true,
+          taskId,
+          targetStatus: target.state,
+          reason: target.reason || "confirmed_published",
+          url: resolvedUrl,
+          ...(target.firstCommentStatus
+            ? { firstCommentStatus: target.firstCommentStatus as SchedulerDispatchOutcome["firstCommentStatus"] }
+            : {}),
+          ...(target.firstCommentReason ? { firstCommentReason: target.firstCommentReason } : {}),
+        };
+      }
+      const blockingReason =
+        /^(?:login_required|captcha_required|qr_required|sms_required|account_restricted|upload_failed|upload_timeout|daily_quota_reached|media_required_missing)$/i.test(
+          target.reason || "",
+        );
+      if (
+        (!input.autoPublish || /^ARTICLE_(?!WEIXIN$)/i.test(input.platform)) &&
+        (target.state === "confirmed_draft" || target.state === "needs_review") &&
+        !blockingReason
+      ) {
+        await driftBreaker.recordSuccess(input.platform);
+        return {
+          ok: true,
+          taskId,
+          targetStatus: target.state,
+          reason: target.reason || "confirmed_draft",
+          url: resolvedUrl,
+        };
+      }
+      const failureSignal = `${target.reason || ""} ${target.state || ""} ${target.message || ""}`;
+      if (DRIFT_FAILURE_RE.test(failureSignal)) {
+        await driftBreaker.recordFailure(input.platform, target.reason || target.state || "publish_unconfirmed");
+      }
+      return {
+        ok: false,
         taskId,
         targetStatus: target.state,
-        reason: target.reason || "confirmed_draft",
+        reason: target.reason || target.state || "publish_unconfirmed",
+        error: target.message || target.reason || target.state || "publish_unconfirmed",
         url: resolvedUrl,
       };
     }
     return {
       ok: false,
       taskId,
-      targetStatus: target.state,
-      reason: target.reason || target.state || "publish_unconfirmed",
-      error: target.message || target.reason || target.state || "publish_unconfirmed",
-      url: resolvedUrl,
+      reason: "upload_timeout",
+      error: "Timed out waiting for extension publication task completion.",
     };
+  } finally {
+    await releasePlatformLeaseLock(leaseHolder);
   }
-  return {
-    ok: false,
-    taskId,
-    reason: "upload_timeout",
-    error: "Timed out waiting for extension publication task completion.",
-  };
 }
 
 async function buildMergedAccountsResult(groupId?: string) {
@@ -537,6 +818,14 @@ async function dispatchFirstCommentUnified(input: {
       }
     }
   }
+  const domGate = assertPlatformAllowed(input.platform);
+  if (!domGate.allowed) {
+    return {
+      ok: false,
+      status: "skipped",
+      reason: domGate.reason || banProtectionReason(input.platform) || "platform_dom_blocked",
+    };
+  }
   const targetUrl = (input.url || "").trim();
   if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
     return { ok: false, status: "skipped", reason: "comment_target_url_missing" };
@@ -544,6 +833,11 @@ async function dispatchFirstCommentUnified(input: {
   const targetSession = await ensureProfileSessionOnline(input.profileId, input.platform);
   if (!targetSession) {
     return { ok: false, status: "skipped", reason: "extension_offline" };
+  }
+  const leaseHolder = `comment:${randomUUID()}`;
+  const lease = await acquirePlatformLeaseLock(input.platform, leaseHolder, 45_000);
+  if (!lease.ok) {
+    return { ok: false, status: "skipped", reason: "platform_lease_conflict" };
   }
   try {
     const res = (await callExtension(
@@ -570,6 +864,8 @@ async function dispatchFirstCommentUnified(input: {
       status: "failed",
       reason: err instanceof Error ? err.message : String(err),
     };
+  } finally {
+    await releasePlatformLeaseLock(leaseHolder);
   }
 }
 
@@ -584,6 +880,10 @@ const autonomousScheduler = new AutonomousDripScheduler({
   dispatchBrowserPublish: dispatchScheduledJobToExtension,
   dispatchFirstComment: dispatchFirstCommentUnified,
   isOfficialApiConfigured: isLocalOfficialApiConfiguredForPlatform,
+  isPlatformBlocked: (platform: string) => {
+    const state = driftBreaker.isPaused(platform);
+    return state.paused ? { blocked: true, reason: state.reason || "drift_breaker_paused" } : { blocked: false };
+  },
   executeOfficialApi: executeLocalOfficialApiPublish,
   onHumanGate: async ({ platform, accountId, profileId }) => {
     await accountsRegistry.markAccountNeedsReauth({ platform, accountId, profileId });
@@ -594,12 +894,17 @@ async function executeLeasedCloudJob(
   job: RunnerJobLease,
   _ctx: { signal?: AbortSignal },
 ): Promise<RunnerExecutionResult> {
-  if (isLinkedInDomInjectionBlocked(job.channel) || isLinkedInDomInjectionBlocked(job.legacyPlatformKey)) {
+  const chGate = assertPlatformAllowed(job.channel);
+  const legGate = assertPlatformAllowed(job.legacyPlatformKey);
+  const cloudBlock = !chGate.allowed ? chGate.reason : !legGate.allowed ? legGate.reason : null;
+  if (cloudBlock) {
+    const isMeta = cloudBlock === "meta_dom_blocked_ban_protection";
     return {
       outcome: "failed",
-      errorCode: "LINKEDIN_DOM_BLOCKED_BAN_PROTECTION",
-      errorMessage:
-        "Refused LinkedIn browser DOM execution on local bridge pull-worker. Connect LinkedIn Official OAuth API instead.",
+      errorCode: isMeta ? "META_DOM_BLOCKED_BAN_PROTECTION" : "LINKEDIN_DOM_BLOCKED_BAN_PROTECTION",
+      errorMessage: isMeta
+        ? "Refused Meta browser DOM execution on local bridge pull-worker. Connect Official Meta Graph / Threads OAuth API instead."
+        : "Refused LinkedIn browser DOM execution on local bridge pull-worker. Connect LinkedIn Official OAuth API instead.",
       retryable: false,
     };
   }
@@ -633,7 +938,10 @@ async function executeLeasedCloudJob(
     outcome: "failed",
     errorCode: outcome.reason || "LOCAL_EXTENSION_DISPATCH_FAILED",
     errorMessage: outcome.error || "Local extension did not confirm publication.",
-    retryable: outcome.reason !== "linkedin_dom_blocked_ban_protection" && outcome.targetStatus !== "needs_review",
+    retryable:
+      outcome.reason !== "linkedin_dom_blocked_ban_protection" &&
+      outcome.reason !== "meta_dom_blocked_ban_protection" &&
+      outcome.targetStatus !== "needs_review",
   };
 }
 
@@ -1254,6 +1562,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         "biliup",
         "cdp",
         "wechat-mp-api",
+        "wecom-moments-api",
         "official-apis",
         "hybrid-router",
         "cloud-residential-hybrid",
@@ -1263,6 +1572,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       coreChannels: listCoreChannelIds(),
       longTailEnabled: isLongTailEnabled(),
       cloudRunner: await getCloudRunnerDaemonStatus(),
+      driftBreaker: driftBreaker.snapshot(),
       queueSummary: autonomousScheduler.getSummary(),
       recipeSummary: recipeInfo,
       entrypoints: {
@@ -1339,6 +1649,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     const extId =
       typeof body.extensionId === "string" && body.extensionId ? body.extensionId : `ext-${body.key.slice(0, 8)}`;
+    const instanceId =
+      typeof body.instanceId === "string" && body.instanceId.trim() ? body.instanceId.trim().slice(0, 128) : extId;
     const requestedProfileId =
       typeof body.profileId === "string" && body.profileId.trim() ? body.profileId : "profile-default";
     const requestedProfileLabel =
@@ -1356,6 +1668,31 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const profileId = slot.profileId;
     const profileLabel = slot.profileLabel;
     const isAutomationUa = isAutomationBrowserUserAgent(userAgent);
+    const now = Date.now();
+    const activeLease = profileInstanceLeases.get(profileId);
+    if (
+      !isAutomationUa &&
+      activeLease &&
+      now - activeLease.lastSeenAt < INSTANCE_LEASE_TTL_MS &&
+      activeLease.instanceId !== instanceId
+    ) {
+      console.error(
+        `[bridge][ALERT] INSTANCE_CONFLICT profile=${profileId} holder=${activeLease.instanceId} intruder=${instanceId}`,
+      );
+      json(res, 409, {
+        ok: false,
+        error: {
+          code: "INSTANCE_CONFLICT",
+          message: `Profile "${profileId}" is already leased by another extension instance (${activeLease.instanceId}).`,
+          profileId,
+          activeInstanceId: activeLease.instanceId,
+        },
+      });
+      return;
+    }
+    if (!isAutomationUa) {
+      profileInstanceLeases.set(profileId, { instanceId, extensionId: extId, lastSeenAt: now });
+    }
     const sessionKey = isAutomationUa ? `${extId}::automation::${keyTag}` : `${extId}::${profileId}`;
     const version = typeof body.version === "string" && body.version ? body.version : "0.3.0";
     const engineCapabilities = Array.isArray(body.engineCapabilities)
@@ -1367,7 +1704,6 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       sessions.delete(existingByKey.sessionKey);
     }
     const existing = sessions.get(sessionKey);
-    const now = Date.now();
     const shouldLog =
       !existing ||
       existing.key !== body.key ||
@@ -1375,6 +1711,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       now - existing.lastContact > HEARTBEAT_TTL_MS;
     if (existing) {
       existing.key = body.key;
+      existing.instanceId = instanceId;
       existing.profileLabel = profileLabel;
       existing.userAgent = userAgent;
       existing.version = version;
@@ -1385,6 +1722,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         sessionKey,
         key: body.key,
         extensionId: extId,
+        instanceId,
         profileId,
         profileLabel,
         userAgent,
@@ -1411,6 +1749,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       return;
     }
     session.lastContact = Date.now();
+    if (!isAutomationBrowserUserAgent(session.userAgent)) {
+      profileInstanceLeases.set(session.profileId, {
+        instanceId: session.instanceId,
+        extensionId: session.extensionId,
+        lastSeenAt: session.lastContact,
+      });
+    }
     if (session.queued.length) {
       json(res, 200, session.queued.shift());
       return;
@@ -1793,14 +2138,50 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     await ensureProfileSessionOnline(targetProfileId);
     const normalizedData = await normalizeSyncDataForLocalMedia(data as Record<string, unknown>);
-    const result = await callExtension(
-      "publish",
-      { data: normalizedData, forwarded: true },
-      90_000,
-      undefined,
-      targetProfileId,
-    );
-    json(res, 200, { ok: true, result });
+    const targetPlatforms = extractPlatformNamesFromSyncData(normalizedData);
+    for (const plat of targetPlatforms) {
+      const gate = assertPlatformAllowed(plat);
+      if (!gate.allowed) {
+        json(res, 403, {
+          ok: false,
+          error: {
+            code: "PLATFORM_DOM_BLOCKED",
+            message: `Browser DOM publish blocked for "${plat}" (${gate.reason || "ban_protection"}). Use Official OAuth API.`,
+            platform: plat,
+            reason: gate.reason,
+          },
+        });
+        return;
+      }
+    }
+    const primaryPlatform = targetPlatforms[0] || "";
+    const leaseHolder = `publish-profile:${randomUUID()}`;
+    if (primaryPlatform) {
+      const lease = await acquirePlatformLeaseLock(primaryPlatform, leaseHolder);
+      if (!lease.ok) {
+        json(res, 409, {
+          ok: false,
+          error: {
+            code: "PLATFORM_LEASE_CONFLICT",
+            message: `Platform "${primaryPlatform}" is currently locked by ${lease.conflict.holder}.`,
+            conflict: lease.conflict,
+          },
+        });
+        return;
+      }
+    }
+    try {
+      const result = await callExtension(
+        "publish",
+        { data: normalizedData, forwarded: true },
+        90_000,
+        undefined,
+        targetProfileId,
+      );
+      json(res, 200, { ok: true, result });
+    } finally {
+      if (primaryPlatform) await releasePlatformLeaseLock(leaseHolder);
+    }
     return;
   }
 
@@ -3335,6 +3716,64 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
 
+  if (req.method === "GET" && path === "/v1/wecom-moments/config") {
+    json(res, 200, { ok: true, result: await getLocalWeComMomentsConfigSummary() });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/wecom-moments/config") {
+    const body = await readBody(req);
+    const saved = await saveLocalWeComMomentsConfig({
+      mode: body.mode === "proxy" || body.mode === "ssh_bridge" ? body.mode : "direct",
+      label: typeof body.label === "string" ? body.label : undefined,
+      corpId: typeof body.corpId === "string" ? body.corpId : undefined,
+      customerContactSecret: typeof body.customerContactSecret === "string" ? body.customerContactSecret : undefined,
+      apiBaseUrl: typeof body.apiBaseUrl === "string" ? body.apiBaseUrl : undefined,
+      proxyBaseUrl: typeof body.proxyBaseUrl === "string" ? body.proxyBaseUrl : undefined,
+      proxyToken: typeof body.proxyToken === "string" ? body.proxyToken : undefined,
+      sshHost: typeof body.sshHost === "string" ? body.sshHost : undefined,
+      publisherScriptPath: typeof body.publisherScriptPath === "string" ? body.publisherScriptPath : undefined,
+      defaultSenderMode: body.defaultSenderMode === "list" ? "list" : "all",
+      defaultUserList: Array.isArray(body.defaultUserList)
+        ? body.defaultUserList.filter((u): u is string => typeof u === "string")
+        : undefined,
+    });
+    json(res, 200, { ok: true, result: saved });
+    return;
+  }
+
+  if (req.method === "DELETE" && path === "/v1/wecom-moments/config") {
+    json(res, 200, { ok: true, result: { deleted: await deleteLocalWeComMomentsConfig() } });
+    return;
+  }
+
+  if (req.method === "GET" && path === "/v1/wecom-moments/staff") {
+    json(res, 200, { ok: true, result: await fetchWeComFollowUsers() });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/v1/wecom-moments/publish") {
+    const body = await readBody(req);
+    const receipt = await executeLocalWeComMomentsPublish({
+      text: typeof body.text === "string" ? body.text : typeof body.content === "string" ? body.content : "",
+      senderMode: body.senderMode === "list" ? "list" : body.senderMode === "all" ? "all" : undefined,
+      userList: Array.isArray(body.userList)
+        ? body.userList.filter((u): u is string => typeof u === "string")
+        : undefined,
+      mediaType:
+        body.mediaType === "video" || body.mediaType === "image" || body.mediaType === "text"
+          ? body.mediaType
+          : undefined,
+      videoPath: typeof body.videoPath === "string" ? body.videoPath : undefined,
+      imagePaths: Array.isArray(body.imagePaths)
+        ? body.imagePaths.filter((p): p is string => typeof p === "string")
+        : undefined,
+      dryRun: body.dryRun === true,
+    });
+    json(res, 200, { ok: true, result: receipt });
+    return;
+  }
+
   if (req.method === "GET" && path === "/v1/official-apis/config") {
     json(res, 200, { ok: true, result: await getLocalOfficialApiConfigSummary() });
     return;
@@ -3478,7 +3917,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const parsedChannels = Array.isArray(body.channels)
       ? body.channels
           .map((c) => String(c).trim().toLowerCase())
-          .filter((c): c is CoreChannelId => isCoreChannel(c) && c !== "linkedin")
+          .filter(
+            (c): c is CoreChannelId =>
+              isCoreChannel(c) && c !== "linkedin" && c !== "facebook" && c !== "instagram" && c !== "threads",
+          )
       : undefined;
     const summary = await saveCloudRunnerConfig({
       apiKey: rawKey,
@@ -3578,13 +4020,16 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "channel is required." } });
       return;
     }
-    if (isLinkedInDomInjectionBlocked(channel)) {
+    const slotBlock = banProtectionReason(channel);
+    if (slotBlock) {
+      const isMeta = slotBlock === "meta_dom_blocked_ban_protection";
       json(res, 400, {
         ok: false,
         error: {
-          code: "LINKEDIN_DOM_BLOCKED_BAN_PROTECTION",
-          message:
-            "LinkedIn container/DOM automation is blocked by default to prevent account bans. Connect LinkedIn Official OAuth API instead.",
+          code: isMeta ? "META_DOM_BLOCKED_BAN_PROTECTION" : "LINKEDIN_DOM_BLOCKED_BAN_PROTECTION",
+          message: isMeta
+            ? "Meta container/DOM automation is blocked by default to prevent Accounts Center cascade bans. Connect Official Meta Graph / Threads OAuth API instead."
+            : "LinkedIn container/DOM automation is blocked by default to prevent account bans. Connect LinkedIn Official OAuth API instead.",
         },
       });
       return;
@@ -3888,14 +4333,40 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       return;
     }
     const normalizedData = await normalizeSyncDataForLocalMedia(data as Record<string, unknown>);
+    const targetPlatforms = extractPlatformNamesFromSyncData(normalizedData);
+    for (const plat of targetPlatforms) {
+      const gate = assertPlatformAllowed(plat);
+      if (!gate.allowed) {
+        json(res, 403, {
+          ok: false,
+          error: {
+            code: "PLATFORM_DOM_BLOCKED",
+            message: `Browser DOM publish blocked for "${plat}" (${gate.reason || "ban_protection"}). Use Official OAuth API.`,
+            platform: plat,
+            reason: gate.reason,
+          },
+        });
+        return;
+      }
+      const driftState = driftBreaker.isPaused(plat);
+      if (driftState.paused) {
+        json(res, 423, {
+          ok: false,
+          error: {
+            code: "PLATFORM_DRIFT_PAUSED",
+            message: `Platform "${plat}" is paused (Tier 3 degraded) by PublishDriftBreaker. Reset via POST /v1/drift-breaker/reset.`,
+            platform: plat,
+            reason: driftState.reason,
+          },
+        });
+        return;
+      }
+    }
     const extOverride = typeof body.extensionId === "string" ? body.extensionId : targetExt;
     let profileOverride =
       typeof body.profileId === "string" && body.profileId.trim() ? body.profileId.trim() : targetProfile;
     if (!profileOverride) {
-      const targetPlatforms = Array.isArray(normalizedData.platforms)
-        ? (normalizedData.platforms as Array<{ name?: unknown }>)
-        : [];
-      const firstPlatform = typeof targetPlatforms[0]?.name === "string" ? targetPlatforms[0].name : "";
+      const firstPlatform = targetPlatforms[0] || "";
       if (firstPlatform) {
         const liveProfileIds = activeSessions().map((s) => s.profileId);
         profileOverride = await accountsRegistry.resolvePreferredProfileForPlatform(firstPlatform, liveProfileIds);
@@ -3904,18 +4375,38 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (profileOverride) {
       await ensureProfileSessionOnline(profileOverride);
     }
-    const result = await callExtension(
-      "publish",
-      {
-        data: normalizedData,
-        forwarded: true,
-        ...(typeof body.sourceWindowId === "number" ? { sourceWindowId: body.sourceWindowId } : {}),
-      },
-      90_000,
-      extOverride,
-      profileOverride,
-    );
-    json(res, 200, { ok: true, result });
+    const primaryPlatform = targetPlatforms[0] || "";
+    const leaseHolder = `publish:${randomUUID()}`;
+    if (primaryPlatform) {
+      const lease = await acquirePlatformLeaseLock(primaryPlatform, leaseHolder);
+      if (!lease.ok) {
+        json(res, 409, {
+          ok: false,
+          error: {
+            code: "PLATFORM_LEASE_CONFLICT",
+            message: `Platform "${primaryPlatform}" is currently locked by ${lease.conflict.holder}.`,
+            conflict: lease.conflict,
+          },
+        });
+        return;
+      }
+    }
+    try {
+      const result = await callExtension(
+        "publish",
+        {
+          data: normalizedData,
+          forwarded: true,
+          ...(typeof body.sourceWindowId === "number" ? { sourceWindowId: body.sourceWindowId } : {}),
+        },
+        90_000,
+        extOverride,
+        profileOverride,
+      );
+      json(res, 200, { ok: true, result });
+    } finally {
+      if (primaryPlatform) await releasePlatformLeaseLock(leaseHolder);
+    }
     return;
   }
   const statusMatch = path.match(/^\/v1\/tasks\/([^/]+)$/u);
@@ -3987,11 +4478,24 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
   }
 
+  if (req.method === "GET" && path === "/v1/drift-breaker/status") {
+    json(res, 200, { ok: true, result: driftBreaker.snapshot() });
+    return;
+  }
+  if (req.method === "POST" && path === "/v1/drift-breaker/reset") {
+    const body = await readBody(req);
+    const platform = typeof body.platform === "string" && body.platform.trim() ? body.platform.trim() : undefined;
+    const resetPlatforms = await driftBreaker.reset(platform);
+    json(res, 200, { ok: true, result: { resetPlatforms, snapshot: driftBreaker.snapshot() } });
+    return;
+  }
+
   json(res, 404, { ok: false, error: { code: "NOT_FOUND", message: "Unknown endpoint." } });
 }
 
 export async function startBridge(): Promise<{ port: number; configPath: string }> {
   await loadConfig();
+  await driftBreaker.load();
   await autonomousScheduler.load();
   void sweepStaleStagedMedia().catch(() => undefined);
   if (!schedulerTimer) {
@@ -4001,6 +4505,14 @@ export async function startBridge(): Promise<{ port: number; configPath: string 
       });
     }, 20_000);
     schedulerTimer.unref();
+  }
+  if (!officialApiHealthTimer && process.env.POSTPILOT_DISABLE_OFFICIAL_API_HEALTH_TIMER !== "1") {
+    officialApiHealthTimer = setInterval(() => {
+      void checkOfficialApiHealth().catch((err) => {
+        console.error("[official-api-health] check error:", err instanceof Error ? err.message : String(err));
+      });
+    }, OFFICIAL_API_HEALTH_INTERVAL_MS);
+    officialApiHealthTimer.unref();
   }
   if (process.env.POSTPILOT_DISABLE_CLOUD_RUNNER_AUTOSTART !== "1") {
     void readCloudRunnerConfig()

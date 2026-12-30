@@ -90,7 +90,9 @@ export async function ArticleMedium(data: SyncData) {
       console.debug("已填入标题:", articleData.title);
     }
 
-    const publishBtn = document.querySelector("div.button_publish.item.editor-btn.editor-main-btn") as HTMLElement | null;
+    const publishBtn = document.querySelector(
+      "div.button_publish.item.editor-btn.editor-main-btn",
+    ) as HTMLElement | null;
     if (publishBtn && data.isAutoPublish) {
       console.debug("自动发布已启用，点击发布按钮");
       publishBtn.dispatchEvent(new Event("click", { bubbles: true }));

@@ -275,44 +275,50 @@ try {
     },
   });
 
-  await scheduler.enqueue({
-    title: "IG video post",
-    content: "Test body",
-    contentType: "video",
-    platforms: ["DYNAMIC_INSTAGRAM"],
-    videoPath: mp4Path,
-    coverPath: pngPath,
-    imagePaths: [pngPath],
-    autoPublish: true,
-  });
-  await scheduler.enqueue({
-    title: "FB video post",
-    content: "Test body",
-    contentType: "video",
-    platforms: ["DYNAMIC_FACEBOOK"],
-    videoPath: mp4Path,
-    coverPath: pngPath,
-    autoPublish: true,
-  });
-  await scheduler.enqueue({
-    title: "Threads video post",
-    content: "Test body",
-    contentType: "dynamic",
-    platforms: ["DYNAMIC_THREADS"],
-    videoPath: mp4Path,
-    autoPublish: true,
-  });
-  await scheduler.enqueue({
-    title: "Bili image post",
-    content: "Test body",
-    contentType: "dynamic",
-    platforms: ["DYNAMIC_BILIBILI"],
-    imagePaths: [pngPath],
-    autoPublish: true,
-  });
-
-  for (let i = 0; i < 4; i += 1) {
-    await scheduler.tick();
+  const prevUnsafeMeta = process.env.POSTPILOT_ALLOW_UNSAFE_META_DOM;
+  process.env.POSTPILOT_ALLOW_UNSAFE_META_DOM = "1";
+  try {
+    await scheduler.enqueue({
+      title: "IG video post",
+      content: "Test body",
+      contentType: "video",
+      platforms: ["DYNAMIC_INSTAGRAM"],
+      videoPath: mp4Path,
+      coverPath: pngPath,
+      imagePaths: [pngPath],
+      autoPublish: true,
+    });
+    await scheduler.enqueue({
+      title: "FB video post",
+      content: "Test body",
+      contentType: "video",
+      platforms: ["DYNAMIC_FACEBOOK"],
+      videoPath: mp4Path,
+      coverPath: pngPath,
+      autoPublish: true,
+    });
+    await scheduler.enqueue({
+      title: "Threads video post",
+      content: "Test body",
+      contentType: "dynamic",
+      platforms: ["DYNAMIC_THREADS"],
+      videoPath: mp4Path,
+      autoPublish: true,
+    });
+    await scheduler.enqueue({
+      title: "Bili image post",
+      content: "Test body",
+      contentType: "dynamic",
+      platforms: ["DYNAMIC_BILIBILI"],
+      imagePaths: [pngPath],
+      autoPublish: true,
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await scheduler.tick();
+    }
+  } finally {
+    if (prevUnsafeMeta === undefined) delete process.env.POSTPILOT_ALLOW_UNSAFE_META_DOM;
+    else process.env.POSTPILOT_ALLOW_UNSAFE_META_DOM = prevUnsafeMeta;
   }
 
   assert.equal(captured.length, 4, `Expected 4 dispatched jobs, got ${captured.length}`);

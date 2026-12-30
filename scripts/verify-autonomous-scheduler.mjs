@@ -639,10 +639,17 @@ try {
       },
     ],
   });
-  // Run ticks: KS1 & WX1 pause for login; X1 hits EXTENSION_TIMEOUT -> must NOT burn attempts!; TH1 fails after 3 attempts
-  for (let i = 0; i < 9; i++) {
-    await sched9.tick();
-    clockMs += 20 * 60_000;
+  // Run ticks (explicitly opting into unsafe Meta DOM solely to exercise Threads retry/heal mechanics):
+  const prevUnsafeMetaS9 = process.env.POSTPILOT_ALLOW_UNSAFE_META_DOM;
+  process.env.POSTPILOT_ALLOW_UNSAFE_META_DOM = "1";
+  try {
+    for (let i = 0; i < 9; i++) {
+      await sched9.tick();
+      clockMs += 20 * 60_000;
+    }
+  } finally {
+    if (prevUnsafeMetaS9 === undefined) delete process.env.POSTPILOT_ALLOW_UNSAFE_META_DOM;
+    else process.env.POSTPILOT_ALLOW_UNSAFE_META_DOM = prevUnsafeMetaS9;
   }
   const s9X = (await sched9.listJobs({ platform: "DYNAMIC_X" }))[0];
   assert.equal(s9X.status, "pending", "Transient EXTENSION_TIMEOUT must stay pending without burning content attempts");
@@ -1021,7 +1028,7 @@ try {
 
   await deleteLocalOfficialApiConfig();
 
-  // ---- Scenario 15: Moat 3 — Seamless Dual-Track Fallback (YouTube 403 Quota + X Media -> Local Browser) ----
+  // ---- Scenario 15: Moat 3 — Seamless Dual-Track Fallback (YouTube Daily Quota + X Media -> Local Browser) ----
   await rm(join(tempHome, "autonomous-queue.json"), { force: true });
   clockMs = Date.parse("2026-12-20T10:00:00+08:00");
   const fallbackBrowserHits = [];
@@ -1034,8 +1041,7 @@ try {
         return {
           ok: false,
           provider: "youtube",
-          code: "HTTP_403",
-          status: 403,
+          code: "QUOTA_EXCEEDED",
           errmsg: "quotaExceeded",
           fallbackToBrowser: true,
         };
@@ -1156,52 +1162,59 @@ try {
     pacingMs: 0,
   });
 
-  await sched16.enqueue({
-    items: [
-      {
-        title: "X Inline Comment",
-        content: "Check link below",
-        contentType: "dynamic",
-        platforms: ["DYNAMIC_X"],
-        scheduledPublishTime: clockMs,
-        firstComment: "Repo: https://github.com/postpilot/postpilot",
-      },
-      {
-        title: "Bili Scheduled Follow-Up",
-        content: "Scheduled 3h later",
-        contentType: "video",
-        platforms: ["VIDEO_BILIBILI"],
-        scheduledPublishTime: clockMs + 3 * 60 * 60_000,
-        videoPath: sampleVideo,
-        firstComment: "Bili CTA: https://github.com/postpilot/postpilot",
-      },
-      {
-        title: "Threads Non-Fatal Comment Error",
-        content: "Main post must survive comment error",
-        contentType: "dynamic",
-        platforms: ["DYNAMIC_THREADS"],
-        scheduledPublishTime: clockMs,
-        firstComment: "Threads CTA: https://github.com/postpilot/postpilot",
-      },
-      {
-        title: "LI Ban Protection Block",
-        content: "Must never inject LinkedIn DOM without official API",
-        contentType: "dynamic",
-        platforms: ["DYNAMIC_LINKEDIN"],
-        scheduledPublishTime: clockMs,
-      },
-    ],
-  });
+  const prevUnsafeMetaS16 = process.env.POSTPILOT_ALLOW_UNSAFE_META_DOM;
+  process.env.POSTPILOT_ALLOW_UNSAFE_META_DOM = "1";
+  try {
+    await sched16.enqueue({
+      items: [
+        {
+          title: "X Inline Comment",
+          content: "Check link below",
+          contentType: "dynamic",
+          platforms: ["DYNAMIC_X"],
+          scheduledPublishTime: clockMs,
+          firstComment: "Repo: https://github.com/postpilot/postpilot",
+        },
+        {
+          title: "Bili Scheduled Follow-Up",
+          content: "Scheduled 3h later",
+          contentType: "video",
+          platforms: ["VIDEO_BILIBILI"],
+          scheduledPublishTime: clockMs + 3 * 60 * 60_000,
+          videoPath: sampleVideo,
+          firstComment: "Bili CTA: https://github.com/postpilot/postpilot",
+        },
+        {
+          title: "Threads Non-Fatal Comment Error",
+          content: "Main post must survive comment error",
+          contentType: "dynamic",
+          platforms: ["DYNAMIC_THREADS"],
+          scheduledPublishTime: clockMs,
+          firstComment: "Threads CTA: https://github.com/postpilot/postpilot",
+        },
+        {
+          title: "LI Ban Protection Block",
+          content: "Must never inject LinkedIn DOM without official API",
+          contentType: "dynamic",
+          platforms: ["DYNAMIC_LINKEDIN"],
+          scheduledPublishTime: clockMs,
+        },
+      ],
+    });
 
-  // Tick 1: X (in-tab posted -> must NOT double-call dispatchFirstComment)
-  // Tick 2: Bilibili (future scheduled with direct URL -> scheduled_followup)
-  // Tick 3: Threads (dispatchFirstComment throws -> main job STILL completed, firstCommentStatus === "failed")
-  // Tick 4: LinkedIn (without Official API -> blocked from browser DOM injection, paused_human_action)
-  commentMode = "throw";
-  await sched16.tick();
-  await sched16.tick();
-  await sched16.tick();
-  await sched16.tick();
+    // Tick 1: X (in-tab posted -> must NOT double-call dispatchFirstComment)
+    // Tick 2: Bilibili (future scheduled with direct URL -> scheduled_followup)
+    // Tick 3: Threads (explicit unsafe opt-in solely to test non-fatal comment error)
+    // Tick 4: LinkedIn (without Official API -> blocked from browser DOM injection, paused_human_action)
+    commentMode = "throw";
+    await sched16.tick();
+    await sched16.tick();
+    await sched16.tick();
+    await sched16.tick();
+  } finally {
+    if (prevUnsafeMetaS16 === undefined) delete process.env.POSTPILOT_ALLOW_UNSAFE_META_DOM;
+    else process.env.POSTPILOT_ALLOW_UNSAFE_META_DOM = prevUnsafeMetaS16;
+  }
 
   const jobs16 = await sched16.listJobs();
   const xJob16 = jobs16.find((j) => j.platform === "DYNAMIC_X");
@@ -1237,6 +1250,35 @@ try {
   const biliAfter = (await sched16.listJobs({ platform: "VIDEO_BILIBILI" }))[0];
   assert.equal(biliAfter.firstCommentStatus, "posted");
   assert.equal(biliAfter.firstCommentId, "fc_2");
+
+  // Default Meta Ban Protection check (no unsafe env flag): IG/FB/Threads must pause with meta_dom_blocked_ban_protection
+  await rm(join(tempHome, "autonomous-queue.json"), { force: true });
+  delete process.env.POSTPILOT_ALLOW_UNSAFE_META_DOM;
+  let metaDomDispatched = 0;
+  const schedMetaGuard = new AutonomousDripScheduler({
+    isExtensionConnected: () => true,
+    isWeChatMpConfigured: async () => false,
+    isOfficialApiConfigured: async () => false,
+    dispatchBrowserPublish: async () => {
+      metaDomDispatched += 1;
+      return { ok: true, taskId: "must_not_run", targetStatus: "confirmed_published" };
+    },
+    nowMs: () => clockMs,
+    pacingMs: 0,
+  });
+  await schedMetaGuard.enqueue({
+    items: [
+      { title: "IG guard", content: "x", contentType: "dynamic", platforms: ["DYNAMIC_INSTAGRAM"], scheduledPublishTime: clockMs },
+      { title: "FB guard", content: "x", contentType: "dynamic", platforms: ["DYNAMIC_FACEBOOK"], scheduledPublishTime: clockMs },
+      { title: "TH guard", content: "x", contentType: "dynamic", platforms: ["DYNAMIC_THREADS"], scheduledPublishTime: clockMs },
+    ],
+  });
+  for (let i = 0; i < 3; i++) {
+    const res = await schedMetaGuard.tick();
+    assert.equal(res.status, "paused_human_action");
+    assert.equal(res.reason, "meta_dom_blocked_ban_protection");
+  }
+  assert.equal(metaDomDispatched, 0, "Meta channels must never fall back to DOM injection by default");
 
   console.log("PASS verify-autonomous-scheduler (16/16 scenarios verified in isolated POSTPILOT_HOME)");
 } finally {

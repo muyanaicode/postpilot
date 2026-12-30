@@ -71,7 +71,7 @@ try {
       }),
     });
     const enq = await sched.enqueue({
-      platforms: ["DYNAMIC_FACEBOOK"],
+      platforms: ["DYNAMIC_X"],
       title: "Unconfirmed Test",
       content: "Body for unconfirmed test",
       scheduledPublishTime: baseMs - 1000,

@@ -132,7 +132,17 @@ assert.equal(variantVideo.horizontalCover.name, "hc.jpg");
 assert.equal(GTM_SUITE_CTA_LABEL, "Agentic MarTech →");
 assert.equal(GTM_LANDING_URL.includes("paibao.ai"), false);
 assert.equal(resolveConsoleBrand("auto", "zh-CN"), "paibaowork");
+assert.equal(resolveConsoleBrand("auto", "zh-Hans"), "paibaowork");
+assert.equal(resolveConsoleBrand("auto", "zh_CN"), "paibaowork");
+assert.equal(resolveConsoleBrand("auto", "zh-TW"), "pulseagent");
+assert.equal(resolveConsoleBrand("auto", "zh-Hant"), "pulseagent");
 assert.equal(resolveConsoleBrand("auto", "en"), "pulseagent");
+assert.equal(resolveConsoleBrand("auto", "es"), "pulseagent");
+assert.equal(resolveConsoleBrand("auto", "de"), "pulseagent");
+assert.equal(resolveConsoleBrand("auto", "fr"), "pulseagent");
+assert.equal(resolveConsoleBrand("auto", "ja"), "pulseagent");
+assert.equal(resolveConsoleBrand("auto", "pt"), "pulseagent");
+assert.equal(resolveConsoleBrand("auto", ""), "pulseagent");
 assert.equal(resolveConsoleBrand("pulseagent", "zh-CN"), "pulseagent");
 assert.equal(resolveConsoleBrand("paibaowork", "en"), "paibaowork");
 assert.equal(resolveConsoleOrigin("paibaowork"), PAIBAOWORK_CONSOLE_ORIGIN);
@@ -147,11 +157,15 @@ assert.equal(
 );
 assert.equal(
   resolveConsoleSuiteUrl({ preferredBrand: "paibaowork", surface: "geo-operator" }),
-  "https://geo.paibaowork.com/geo-app/operator",
+  "https://geo.paibaowork.com/geo-app/content",
 );
 assert.equal(
   resolveConsoleSuiteUrl({ preferredBrand: "pulseagent", surface: "geo-operator" }),
-  "https://geo.pulseagent.io/geo-app/operator",
+  "https://geo.pulseagent.io/geo-app/content",
+);
+assert.equal(
+  resolveConsoleSuiteUrl({ preferredBrand: "pulseagent", surface: "geo-content" }),
+  "https://geo.pulseagent.io/geo-app/content",
 );
 assert.equal(
   resolveConsoleSuiteUrl({ preferredBrand: "pulseagent", surface: "agents" }),

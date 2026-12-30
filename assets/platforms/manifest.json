@@ -2,9 +2,7 @@
   "records": [
     {
       "brand": "500px",
-      "entries": [
-        "directory:500px"
-      ],
+      "entries": ["directory:500px"],
       "file": "500px.svg",
       "bytes": 1300,
       "originalBytes": 1300,
@@ -15,9 +13,7 @@
     },
     {
       "brand": "51cto",
-      "entries": [
-        "ARTICLE_51CTO"
-      ],
+      "entries": ["ARTICLE_51CTO"],
       "file": "51cto.webp",
       "bytes": 468,
       "originalBytes": 1908,
@@ -28,9 +24,7 @@
     },
     {
       "brand": "acast",
-      "entries": [
-        "directory:acast"
-      ],
+      "entries": ["directory:acast"],
       "file": "acast.webp",
       "bytes": 426,
       "originalBytes": 728,
@@ -41,9 +35,7 @@
     },
     {
       "brand": "alipay",
-      "entries": [
-        "VIDEO_ALIPAY"
-      ],
+      "entries": ["VIDEO_ALIPAY"],
       "file": "alipay.svg",
       "bytes": 781,
       "originalBytes": 781,
@@ -54,9 +46,7 @@
     },
     {
       "brand": "aliyun",
-      "entries": [
-        "ARTICLE_ALIYUN"
-      ],
+      "entries": ["ARTICLE_ALIYUN"],
       "file": "aliyun.svg",
       "bytes": 518,
       "originalBytes": 518,
@@ -67,9 +57,7 @@
     },
     {
       "brand": "amazon-music-podcasts",
-      "entries": [
-        "directory:amazon-music-podcasts"
-      ],
+      "entries": ["directory:amazon-music-podcasts"],
       "file": "amazon-music-podcasts.svg",
       "bytes": 5095,
       "originalBytes": 5095,
@@ -80,9 +68,7 @@
     },
     {
       "brand": "ameba-blog",
-      "entries": [
-        "directory:ameba-blog"
-      ],
+      "entries": ["directory:ameba-blog"],
       "file": "ameba-blog.svg",
       "bytes": 2507,
       "originalBytes": 2507,
@@ -93,9 +79,7 @@
     },
     {
       "brand": "apple-podcasts",
-      "entries": [
-        "directory:apple-podcasts"
-      ],
+      "entries": ["directory:apple-podcasts"],
       "file": "apple-podcasts.svg",
       "bytes": 1886,
       "originalBytes": 1886,
@@ -106,9 +90,7 @@
     },
     {
       "brand": "audioboom",
-      "entries": [
-        "directory:audioboom"
-      ],
+      "entries": ["directory:audioboom"],
       "file": "audioboom.svg",
       "bytes": 795,
       "originalBytes": 795,
@@ -119,9 +101,7 @@
     },
     {
       "brand": "autohome",
-      "entries": [
-        "ARTICLE_AUTOHOME"
-      ],
+      "entries": ["ARTICLE_AUTOHOME"],
       "file": "autohome.webp",
       "bytes": 358,
       "originalBytes": 4286,
@@ -132,11 +112,7 @@
     },
     {
       "brand": "baijiahao",
-      "entries": [
-        "DYNAMIC_BAIJIAHAO",
-        "ARTICLE_BAIJIAHAO",
-        "VIDEO_BAIJIAHAO"
-      ],
+      "entries": ["DYNAMIC_BAIJIAHAO", "ARTICLE_BAIJIAHAO", "VIDEO_BAIJIAHAO"],
       "file": "baijiahao.webp",
       "bytes": 1438,
       "originalBytes": 16958,
@@ -147,9 +123,7 @@
     },
     {
       "brand": "band",
-      "entries": [
-        "directory:band"
-      ],
+      "entries": ["directory:band"],
       "file": "band.webp",
       "bytes": 572,
       "originalBytes": 33310,
@@ -160,9 +134,7 @@
     },
     {
       "brand": "beehiiv",
-      "entries": [
-        "directory:beehiiv"
-      ],
+      "entries": ["directory:beehiiv"],
       "file": "beehiiv.webp",
       "bytes": 6112,
       "originalBytes": 180975,
@@ -173,9 +145,7 @@
     },
     {
       "brand": "behance",
-      "entries": [
-        "directory:behance"
-      ],
+      "entries": ["directory:behance"],
       "file": "behance.svg",
       "bytes": 1409,
       "originalBytes": 1409,
@@ -186,11 +156,7 @@
     },
     {
       "brand": "bilibili",
-      "entries": [
-        "DYNAMIC_BILIBILI",
-        "ARTICLE_BILIBILI",
-        "VIDEO_BILIBILI"
-      ],
+      "entries": ["DYNAMIC_BILIBILI", "ARTICLE_BILIBILI", "VIDEO_BILIBILI"],
       "file": "bilibili.svg",
       "bytes": 1042,
       "originalBytes": 1042,
@@ -201,9 +167,7 @@
     },
     {
       "brand": "blogger",
-      "entries": [
-        "directory:blogger"
-      ],
+      "entries": ["directory:blogger"],
       "file": "blogger.svg",
       "bytes": 604,
       "originalBytes": 604,
@@ -214,10 +178,7 @@
     },
     {
       "brand": "bluesky",
-      "entries": [
-        "DYNAMIC_BLUESKY",
-        "VIDEO_BLUESKY"
-      ],
+      "entries": ["DYNAMIC_BLUESKY", "VIDEO_BLUESKY"],
       "file": "bluesky.svg",
       "bytes": 553,
       "originalBytes": 553,
@@ -228,9 +189,7 @@
     },
     {
       "brand": "brevo",
-      "entries": [
-        "directory:brevo"
-      ],
+      "entries": ["directory:brevo"],
       "file": "brevo.svg",
       "bytes": 583,
       "originalBytes": 583,
@@ -241,9 +200,7 @@
     },
     {
       "brand": "buttondown",
-      "entries": [
-        "directory:buttondown"
-      ],
+      "entries": ["directory:buttondown"],
       "file": "buttondown.webp",
       "bytes": 664,
       "originalBytes": 1366,
@@ -254,9 +211,7 @@
     },
     {
       "brand": "buy-me-a-coffee",
-      "entries": [
-        "directory:buy-me-a-coffee"
-      ],
+      "entries": ["directory:buy-me-a-coffee"],
       "file": "buy-me-a-coffee.svg",
       "bytes": 2418,
       "originalBytes": 2418,
@@ -267,9 +222,7 @@
     },
     {
       "brand": "buzzsprout",
-      "entries": [
-        "directory:buzzsprout"
-      ],
+      "entries": ["directory:buzzsprout"],
       "file": "buzzsprout.webp",
       "bytes": 960,
       "originalBytes": 15406,
@@ -280,9 +233,7 @@
     },
     {
       "brand": "campaign-monitor",
-      "entries": [
-        "directory:campaign-monitor"
-      ],
+      "entries": ["directory:campaign-monitor"],
       "file": "campaign-monitor.svg",
       "bytes": 279,
       "originalBytes": 279,
@@ -293,9 +244,7 @@
     },
     {
       "brand": "captivate",
-      "entries": [
-        "directory:captivate"
-      ],
+      "entries": ["directory:captivate"],
       "file": "captivate.webp",
       "bytes": 570,
       "originalBytes": 995,
@@ -306,9 +255,7 @@
     },
     {
       "brand": "castbox",
-      "entries": [
-        "directory:castbox"
-      ],
+      "entries": ["directory:castbox"],
       "file": "castbox.svg",
       "bytes": 1339,
       "originalBytes": 1339,
@@ -319,9 +266,7 @@
     },
     {
       "brand": "chejiahao",
-      "entries": [
-        "VIDEO_CHEJIAHAO"
-      ],
+      "entries": ["VIDEO_CHEJIAHAO"],
       "file": "chejiahao.webp",
       "bytes": 452,
       "originalBytes": 4286,
@@ -332,9 +277,7 @@
     },
     {
       "brand": "cnblogs",
-      "entries": [
-        "ARTICLE_CNBLOGS"
-      ],
+      "entries": ["ARTICLE_CNBLOGS"],
       "file": "cnblogs.webp",
       "bytes": 1676,
       "originalBytes": 4286,
@@ -345,9 +288,7 @@
     },
     {
       "brand": "csdn",
-      "entries": [
-        "ARTICLE_CSDN"
-      ],
+      "entries": ["ARTICLE_CSDN"],
       "file": "csdn.svg",
       "bytes": 2255,
       "originalBytes": 2255,
@@ -358,9 +299,7 @@
     },
     {
       "brand": "dailymotion",
-      "entries": [
-        "directory:dailymotion"
-      ],
+      "entries": ["directory:dailymotion"],
       "file": "dailymotion.svg",
       "bytes": 1311,
       "originalBytes": 1311,
@@ -371,10 +310,7 @@
     },
     {
       "brand": "dayu",
-      "entries": [
-        "ARTICLE_DAYUHAO",
-        "VIDEO_DAYU"
-      ],
+      "entries": ["ARTICLE_DAYUHAO", "VIDEO_DAYU"],
       "file": "dayu.webp",
       "bytes": 1634,
       "originalBytes": 4286,
@@ -385,9 +321,7 @@
     },
     {
       "brand": "dedao",
-      "entries": [
-        "DYNAMIC_DEDAO"
-      ],
+      "entries": ["DYNAMIC_DEDAO"],
       "file": "dedao.webp",
       "bytes": 11280,
       "originalBytes": 67646,
@@ -398,9 +332,7 @@
     },
     {
       "brand": "deezer-podcasts",
-      "entries": [
-        "directory:deezer-podcasts"
-      ],
+      "entries": ["directory:deezer-podcasts"],
       "file": "deezer-podcasts.svg",
       "bytes": 1151,
       "originalBytes": 1151,
@@ -411,9 +343,7 @@
     },
     {
       "brand": "dev-community",
-      "entries": [
-        "directory:dev-community"
-      ],
+      "entries": ["directory:dev-community"],
       "file": "dev-community.svg",
       "bytes": 763,
       "originalBytes": 763,
@@ -424,9 +354,7 @@
     },
     {
       "brand": "deviantart",
-      "entries": [
-        "directory:deviantart"
-      ],
+      "entries": ["directory:deviantart"],
       "file": "deviantart.svg",
       "bytes": 277,
       "originalBytes": 277,
@@ -437,9 +365,7 @@
     },
     {
       "brand": "dewu",
-      "entries": [
-        "VIDEO_DEWU"
-      ],
+      "entries": ["VIDEO_DEWU"],
       "file": "dewu.webp",
       "bytes": 984,
       "originalBytes": 16958,
@@ -450,9 +376,7 @@
     },
     {
       "brand": "dingduanhao",
-      "entries": [
-        "ARTICLE_DINGDUANHAO"
-      ],
+      "entries": ["ARTICLE_DINGDUANHAO"],
       "file": "dingduanhao.webp",
       "bytes": 4742,
       "originalBytes": 11428,
@@ -463,9 +387,7 @@
     },
     {
       "brand": "discord",
-      "entries": [
-        "directory:discord"
-      ],
+      "entries": ["directory:discord"],
       "file": "discord.svg",
       "bytes": 1113,
       "originalBytes": 1113,
@@ -476,9 +398,7 @@
     },
     {
       "brand": "dlive",
-      "entries": [
-        "directory:dlive"
-      ],
+      "entries": ["directory:dlive"],
       "file": "dlive.webp",
       "bytes": 3782,
       "originalBytes": 7123,
@@ -489,9 +409,7 @@
     },
     {
       "brand": "dongchedi",
-      "entries": [
-        "ARTICLE_DONGCHEDI"
-      ],
+      "entries": ["ARTICLE_DONGCHEDI"],
       "file": "dongchedi.webp",
       "bytes": 3420,
       "originalBytes": 4884,
@@ -502,10 +420,7 @@
     },
     {
       "brand": "douban",
-      "entries": [
-        "DYNAMIC_DOUBAN",
-        "ARTICLE_DOUBAN"
-      ],
+      "entries": ["DYNAMIC_DOUBAN", "ARTICLE_DOUBAN"],
       "file": "douban.svg",
       "bytes": 274,
       "originalBytes": 274,
@@ -516,11 +431,7 @@
     },
     {
       "brand": "douyin",
-      "entries": [
-        "DYNAMIC_DOUYIN",
-        "ARTICLE_DOUYIN",
-        "VIDEO_DOUYIN"
-      ],
+      "entries": ["DYNAMIC_DOUYIN", "ARTICLE_DOUYIN", "VIDEO_DOUYIN"],
       "file": "douyin.webp",
       "bytes": 514,
       "originalBytes": 4286,
@@ -531,9 +442,7 @@
     },
     {
       "brand": "dribbble",
-      "entries": [
-        "directory:dribbble"
-      ],
+      "entries": ["directory:dribbble"],
       "file": "dribbble.svg",
       "bytes": 925,
       "originalBytes": 925,
@@ -544,10 +453,7 @@
     },
     {
       "brand": "eastmoney",
-      "entries": [
-        "ARTICLE_EASTMONEY",
-        "VIDEO_EASTMONEY"
-      ],
+      "entries": ["ARTICLE_EASTMONEY", "VIDEO_EASTMONEY"],
       "file": "eastmoney.webp",
       "bytes": 466,
       "originalBytes": 4286,
@@ -558,9 +464,7 @@
     },
     {
       "brand": "facebook",
-      "entries": [
-        "DYNAMIC_FACEBOOK"
-      ],
+      "entries": ["DYNAMIC_FACEBOOK"],
       "file": "facebook.svg",
       "bytes": 498,
       "originalBytes": 498,
@@ -571,9 +475,7 @@
     },
     {
       "brand": "fc2-blog",
-      "entries": [
-        "directory:fc2-blog"
-      ],
+      "entries": ["directory:fc2-blog"],
       "file": "fc2-blog.webp",
       "bytes": 168,
       "originalBytes": 1150,
@@ -584,9 +486,7 @@
     },
     {
       "brand": "flickr",
-      "entries": [
-        "directory:flickr"
-      ],
+      "entries": ["directory:flickr"],
       "file": "flickr.svg",
       "bytes": 281,
       "originalBytes": 281,
@@ -597,9 +497,7 @@
     },
     {
       "brand": "gab",
-      "entries": [
-        "directory:gab"
-      ],
+      "entries": ["directory:gab"],
       "file": "gab.webp",
       "bytes": 756,
       "originalBytes": 4286,
@@ -610,9 +508,7 @@
     },
     {
       "brand": "gelonghui",
-      "entries": [
-        "ARTICLE_GELONGHUI"
-      ],
+      "entries": ["ARTICLE_GELONGHUI"],
       "file": "gelonghui.webp",
       "bytes": 308,
       "originalBytes": 1150,
@@ -623,9 +519,7 @@
     },
     {
       "brand": "gettr",
-      "entries": [
-        "directory:gettr"
-      ],
+      "entries": ["directory:gettr"],
       "file": "gettr.webp",
       "bytes": 764,
       "originalBytes": 8200,
@@ -636,9 +530,7 @@
     },
     {
       "brand": "ghost",
-      "entries": [
-        "directory:ghost"
-      ],
+      "entries": ["directory:ghost"],
       "file": "ghost.svg",
       "bytes": 456,
       "originalBytes": 456,
@@ -649,9 +541,7 @@
     },
     {
       "brand": "google-business-profile",
-      "entries": [
-        "directory:google-business-profile"
-      ],
+      "entries": ["directory:google-business-profile"],
       "file": "google-business-profile.webp",
       "bytes": 1178,
       "originalBytes": 1322,
@@ -662,9 +552,7 @@
     },
     {
       "brand": "hashnode",
-      "entries": [
-        "directory:hashnode"
-      ],
+      "entries": ["directory:hashnode"],
       "file": "hashnode.svg",
       "bytes": 306,
       "originalBytes": 306,
@@ -675,9 +563,7 @@
     },
     {
       "brand": "hatena-blog",
-      "entries": [
-        "directory:hatena-blog"
-      ],
+      "entries": ["directory:hatena-blog"],
       "file": "hatena-blog.webp",
       "bytes": 706,
       "originalBytes": 1087,
@@ -688,9 +574,7 @@
     },
     {
       "brand": "hubpages",
-      "entries": [
-        "directory:hubpages"
-      ],
+      "entries": ["directory:hubpages"],
       "file": "hubpages.webp",
       "bytes": 134,
       "originalBytes": 318,
@@ -701,9 +585,7 @@
     },
     {
       "brand": "iheart-podcasts",
-      "entries": [
-        "directory:iheart-podcasts"
-      ],
+      "entries": ["directory:iheart-podcasts"],
       "file": "iheart-podcasts.svg",
       "bytes": 3679,
       "originalBytes": 3679,
@@ -714,9 +596,7 @@
     },
     {
       "brand": "infoq",
-      "entries": [
-        "ARTICLE_INFOQ"
-      ],
+      "entries": ["ARTICLE_INFOQ"],
       "file": "infoq.svg",
       "bytes": 2351,
       "originalBytes": 2351,
@@ -727,9 +607,7 @@
     },
     {
       "brand": "instagram",
-      "entries": [
-        "DYNAMIC_INSTAGRAM"
-      ],
+      "entries": ["DYNAMIC_INSTAGRAM"],
       "file": "instagram.svg",
       "bytes": 1633,
       "originalBytes": 1633,
@@ -740,9 +618,7 @@
     },
     {
       "brand": "iqiyi",
-      "entries": [
-        "VIDEO_IQIYI"
-      ],
+      "entries": ["VIDEO_IQIYI"],
       "file": "iqiyi.webp",
       "bytes": 5790,
       "originalBytes": 32038,
@@ -753,9 +629,7 @@
     },
     {
       "brand": "jiankangjie",
-      "entries": [
-        "ARTICLE_JIANKANGJIE"
-      ],
+      "entries": ["ARTICLE_JIANKANGJIE"],
       "file": "jiankangjie.webp",
       "bytes": 502,
       "originalBytes": 201,
@@ -766,9 +640,7 @@
     },
     {
       "brand": "jianpian",
-      "entries": [
-        "ARTICLE_JIANPIAN"
-      ],
+      "entries": ["ARTICLE_JIANPIAN"],
       "file": "jianpian.webp",
       "bytes": 1064,
       "originalBytes": 4286,
@@ -779,9 +651,7 @@
     },
     {
       "brand": "jianshu",
-      "entries": [
-        "ARTICLE_JIANSHU"
-      ],
+      "entries": ["ARTICLE_JIANSHU"],
       "file": "jianshu.webp",
       "bytes": 442,
       "originalBytes": 4286,
@@ -792,10 +662,7 @@
     },
     {
       "brand": "juejin",
-      "entries": [
-        "DYNAMIC_JUEJIN",
-        "ARTICLE_JUEJIN"
-      ],
+      "entries": ["DYNAMIC_JUEJIN", "ARTICLE_JUEJIN"],
       "file": "juejin.svg",
       "bytes": 343,
       "originalBytes": 343,
@@ -806,9 +673,7 @@
     },
     {
       "brand": "kaidiwang",
-      "entries": [
-        "ARTICLE_KAIDIWANG"
-      ],
+      "entries": ["ARTICLE_KAIDIWANG"],
       "file": "kaidiwang.webp",
       "bytes": 1278,
       "originalBytes": 1590,
@@ -819,9 +684,7 @@
     },
     {
       "brand": "kick",
-      "entries": [
-        "directory:kick"
-      ],
+      "entries": ["directory:kick"],
       "file": "kick.svg",
       "bytes": 199,
       "originalBytes": 199,
@@ -832,9 +695,7 @@
     },
     {
       "brand": "kit",
-      "entries": [
-        "directory:kit"
-      ],
+      "entries": ["directory:kit"],
       "file": "kit.svg",
       "bytes": 673,
       "originalBytes": 673,
@@ -845,9 +706,7 @@
     },
     {
       "brand": "ko-fi",
-      "entries": [
-        "directory:ko-fi"
-      ],
+      "entries": ["directory:ko-fi"],
       "file": "ko-fi.svg",
       "bytes": 1108,
       "originalBytes": 1108,
@@ -858,9 +717,7 @@
     },
     {
       "brand": "kuaichuanhao",
-      "entries": [
-        "ARTICLE_KUAICHUANHAO"
-      ],
+      "entries": ["ARTICLE_KUAICHUANHAO"],
       "file": "kuaichuanhao.webp",
       "bytes": 394,
       "originalBytes": 1325,
@@ -871,10 +728,7 @@
     },
     {
       "brand": "kuaishou",
-      "entries": [
-        "DYNAMIC_KUAISHOU",
-        "VIDEO_KUAISHOU"
-      ],
+      "entries": ["DYNAMIC_KUAISHOU", "VIDEO_KUAISHOU"],
       "file": "kuaishou.svg",
       "bytes": 1101,
       "originalBytes": 1101,
@@ -885,9 +739,7 @@
     },
     {
       "brand": "lemmy",
-      "entries": [
-        "directory:lemmy"
-      ],
+      "entries": ["directory:lemmy"],
       "file": "lemmy.svg",
       "bytes": 2395,
       "originalBytes": 2395,
@@ -898,9 +750,7 @@
     },
     {
       "brand": "libsyn",
-      "entries": [
-        "directory:libsyn"
-      ],
+      "entries": ["directory:libsyn"],
       "file": "libsyn.webp",
       "bytes": 5494,
       "originalBytes": 3087,
@@ -911,9 +761,7 @@
     },
     {
       "brand": "line-official-account",
-      "entries": [
-        "directory:line-official-account"
-      ],
+      "entries": ["directory:line-official-account"],
       "file": "line-official-account.svg",
       "bytes": 956,
       "originalBytes": 956,
@@ -924,9 +772,7 @@
     },
     {
       "brand": "linkedin",
-      "entries": [
-        "DYNAMIC_LINKEDIN"
-      ],
+      "entries": ["DYNAMIC_LINKEDIN"],
       "file": "linkedin.svg",
       "bytes": 516,
       "originalBytes": 516,
@@ -937,9 +783,7 @@
     },
     {
       "brand": "livejournal",
-      "entries": [
-        "directory:livejournal"
-      ],
+      "entries": ["directory:livejournal"],
       "file": "livejournal.svg",
       "bytes": 445,
       "originalBytes": 445,
@@ -950,9 +794,7 @@
     },
     {
       "brand": "lizhi",
-      "entries": [
-        "PODCAST_LIZHI"
-      ],
+      "entries": ["PODCAST_LIZHI"],
       "file": "lizhi.webp",
       "bytes": 4388,
       "originalBytes": 6717,
@@ -963,9 +805,7 @@
     },
     {
       "brand": "mailchimp",
-      "entries": [
-        "directory:mailchimp"
-      ],
+      "entries": ["directory:mailchimp"],
       "file": "mailchimp.svg",
       "bytes": 4018,
       "originalBytes": 4018,
@@ -976,9 +816,7 @@
     },
     {
       "brand": "mailerlite",
-      "entries": [
-        "directory:mailerlite"
-      ],
+      "entries": ["directory:mailerlite"],
       "file": "mailerlite.webp",
       "bytes": 388,
       "originalBytes": 527,
@@ -989,9 +827,7 @@
     },
     {
       "brand": "maimai",
-      "entries": [
-        "DYNAMIC_MAIMAI"
-      ],
+      "entries": ["DYNAMIC_MAIMAI"],
       "file": "maimai.webp",
       "bytes": 1014,
       "originalBytes": 16958,
@@ -1002,9 +838,7 @@
     },
     {
       "brand": "mastodon",
-      "entries": [
-        "directory:mastodon"
-      ],
+      "entries": ["directory:mastodon"],
       "file": "mastodon.svg",
       "bytes": 1164,
       "originalBytes": 1164,
@@ -1015,9 +849,7 @@
     },
     {
       "brand": "mbin",
-      "entries": [
-        "directory:mbin"
-      ],
+      "entries": ["directory:mbin"],
       "file": "mbin.webp",
       "bytes": 2328,
       "originalBytes": 34494,
@@ -1028,9 +860,7 @@
     },
     {
       "brand": "medium",
-      "entries": [
-        "ARTICLE_MEDIUM"
-      ],
+      "entries": ["ARTICLE_MEDIUM"],
       "file": "medium.svg",
       "bytes": 914,
       "originalBytes": 914,
@@ -1041,9 +871,7 @@
     },
     {
       "brand": "mewe",
-      "entries": [
-        "directory:mewe"
-      ],
+      "entries": ["directory:mewe"],
       "file": "mewe.svg",
       "bytes": 1769,
       "originalBytes": 1769,
@@ -1054,9 +882,7 @@
     },
     {
       "brand": "minds",
-      "entries": [
-        "directory:minds"
-      ],
+      "entries": ["directory:minds"],
       "file": "minds.svg",
       "bytes": 1507,
       "originalBytes": 1507,
@@ -1067,9 +893,7 @@
     },
     {
       "brand": "misskey",
-      "entries": [
-        "directory:misskey"
-      ],
+      "entries": ["directory:misskey"],
       "file": "misskey.svg",
       "bytes": 1017,
       "originalBytes": 1017,
@@ -1080,9 +904,7 @@
     },
     {
       "brand": "naver-blog",
-      "entries": [
-        "directory:naver-blog"
-      ],
+      "entries": ["directory:naver-blog"],
       "file": "naver-blog.svg",
       "bytes": 156,
       "originalBytes": 156,
@@ -1093,9 +915,7 @@
     },
     {
       "brand": "naver-cafe",
-      "entries": [
-        "directory:naver-cafe"
-      ],
+      "entries": ["directory:naver-cafe"],
       "file": "naver-blog.svg",
       "bytes": 156,
       "originalBytes": 156,
@@ -1106,11 +926,7 @@
     },
     {
       "brand": "netease",
-      "entries": [
-        "ARTICLE_NETEASE",
-        "VIDEO_NETEASE",
-        "PODCAST_NETEASE"
-      ],
+      "entries": ["ARTICLE_NETEASE", "VIDEO_NETEASE", "PODCAST_NETEASE"],
       "file": "netease.webp",
       "bytes": 4852,
       "originalBytes": 4221,
@@ -1121,9 +937,7 @@
     },
     {
       "brand": "nextdoor",
-      "entries": [
-        "directory:nextdoor"
-      ],
+      "entries": ["directory:nextdoor"],
       "file": "nextdoor.svg",
       "bytes": 2504,
       "originalBytes": 2504,
@@ -1134,9 +948,7 @@
     },
     {
       "brand": "nostr",
-      "entries": [
-        "directory:nostr"
-      ],
+      "entries": ["directory:nostr"],
       "file": "nostr.webp",
       "bytes": 1782,
       "originalBytes": 4172,
@@ -1147,9 +959,7 @@
     },
     {
       "brand": "note",
-      "entries": [
-        "directory:note"
-      ],
+      "entries": ["directory:note"],
       "file": "note.svg",
       "bytes": 302,
       "originalBytes": 302,
@@ -1160,9 +970,7 @@
     },
     {
       "brand": "odnoklassniki",
-      "entries": [
-        "directory:odnoklassniki"
-      ],
+      "entries": ["directory:odnoklassniki"],
       "file": "odnoklassniki.svg",
       "bytes": 628,
       "originalBytes": 628,
@@ -1173,9 +981,7 @@
     },
     {
       "brand": "odysee",
-      "entries": [
-        "directory:odysee"
-      ],
+      "entries": ["directory:odysee"],
       "file": "odysee.svg",
       "bytes": 1933,
       "originalBytes": 1933,
@@ -1186,10 +992,7 @@
     },
     {
       "brand": "okjike",
-      "entries": [
-        "DYNAMIC_OKJIKE",
-        "VIDEO_OKJIKE"
-      ],
+      "entries": ["DYNAMIC_OKJIKE", "VIDEO_OKJIKE"],
       "file": "okjike.webp",
       "bytes": 1018,
       "originalBytes": 15086,
@@ -1200,9 +1003,7 @@
     },
     {
       "brand": "oschina",
-      "entries": [
-        "ARTICLE_OSCHINA"
-      ],
+      "entries": ["ARTICLE_OSCHINA"],
       "file": "oschina.webp",
       "bytes": 892,
       "originalBytes": 4286,
@@ -1213,9 +1014,7 @@
     },
     {
       "brand": "patreon",
-      "entries": [
-        "directory:patreon"
-      ],
+      "entries": ["directory:patreon"],
       "file": "patreon.svg",
       "bytes": 351,
       "originalBytes": 351,
@@ -1226,9 +1025,7 @@
     },
     {
       "brand": "peertube",
-      "entries": [
-        "directory:peertube"
-      ],
+      "entries": ["directory:peertube"],
       "file": "peertube.svg",
       "bytes": 160,
       "originalBytes": 160,
@@ -1239,9 +1036,7 @@
     },
     {
       "brand": "pinduoduo",
-      "entries": [
-        "VIDEO_PINDUODUO"
-      ],
+      "entries": ["VIDEO_PINDUODUO"],
       "file": "pinduoduo.webp",
       "bytes": 2268,
       "originalBytes": 9662,
@@ -1252,9 +1047,7 @@
     },
     {
       "brand": "pinterest",
-      "entries": [
-        "DYNAMIC_PINTEREST"
-      ],
+      "entries": ["DYNAMIC_PINTEREST"],
       "file": "pinterest.svg",
       "bytes": 889,
       "originalBytes": 889,
@@ -1265,9 +1058,7 @@
     },
     {
       "brand": "pixelfed",
-      "entries": [
-        "directory:pixelfed"
-      ],
+      "entries": ["directory:pixelfed"],
       "file": "pixelfed.svg",
       "bytes": 284,
       "originalBytes": 284,
@@ -1278,9 +1069,7 @@
     },
     {
       "brand": "plurk",
-      "entries": [
-        "directory:plurk"
-      ],
+      "entries": ["directory:plurk"],
       "file": "plurk.svg",
       "bytes": 1650,
       "originalBytes": 1650,
@@ -1291,9 +1080,7 @@
     },
     {
       "brand": "pocket-casts",
-      "entries": [
-        "directory:pocket-casts"
-      ],
+      "entries": ["directory:pocket-casts"],
       "file": "pocket-casts.svg",
       "bytes": 310,
       "originalBytes": 310,
@@ -1304,9 +1091,7 @@
     },
     {
       "brand": "podbean",
-      "entries": [
-        "directory:podbean"
-      ],
+      "entries": ["directory:podbean"],
       "file": "podbean.webp",
       "bytes": 3478,
       "originalBytes": 9662,
@@ -1317,9 +1102,7 @@
     },
     {
       "brand": "podcast-addict",
-      "entries": [
-        "directory:podcast-addict"
-      ],
+      "entries": ["directory:podcast-addict"],
       "file": "podcast-addict.svg",
       "bytes": 830,
       "originalBytes": 830,
@@ -1330,10 +1113,7 @@
     },
     {
       "brand": "qie",
-      "entries": [
-        "ARTICLE_QQ",
-        "VIDEO_QIE"
-      ],
+      "entries": ["ARTICLE_QQ", "VIDEO_QIE"],
       "file": "qie.webp",
       "bytes": 1210,
       "originalBytes": 1592,
@@ -1344,9 +1124,7 @@
     },
     {
       "brand": "qiita",
-      "entries": [
-        "directory:qiita"
-      ],
+      "entries": ["directory:qiita"],
       "file": "qiita.svg",
       "bytes": 1137,
       "originalBytes": 1137,
@@ -1357,9 +1135,7 @@
     },
     {
       "brand": "qingting",
-      "entries": [
-        "PODCAST_QINGTING"
-      ],
+      "entries": ["PODCAST_QINGTING"],
       "file": "qingting.webp",
       "bytes": 2600,
       "originalBytes": 147147,
@@ -1370,9 +1146,7 @@
     },
     {
       "brand": "qqmusic",
-      "entries": [
-        "PODCAST_QQMUSIC"
-      ],
+      "entries": ["PODCAST_QQMUSIC"],
       "file": "qqmusic.webp",
       "bytes": 504,
       "originalBytes": 9662,
@@ -1383,9 +1157,7 @@
     },
     {
       "brand": "quora",
-      "entries": [
-        "directory:quora"
-      ],
+      "entries": ["directory:quora"],
       "file": "quora.svg",
       "bytes": 294,
       "originalBytes": 294,
@@ -1396,9 +1168,7 @@
     },
     {
       "brand": "redcircle",
-      "entries": [
-        "directory:redcircle"
-      ],
+      "entries": ["directory:redcircle"],
       "file": "redcircle.webp",
       "bytes": 3162,
       "originalBytes": 15086,
@@ -1409,9 +1179,7 @@
     },
     {
       "brand": "reddit",
-      "entries": [
-        "DYNAMIC_REDDIT"
-      ],
+      "entries": ["DYNAMIC_REDDIT"],
       "file": "reddit.svg",
       "bytes": 973,
       "originalBytes": 973,
@@ -1422,10 +1190,7 @@
     },
     {
       "brand": "rednote",
-      "entries": [
-        "DYNAMIC_REDNOTE",
-        "VIDEO_REDNOTE"
-      ],
+      "entries": ["DYNAMIC_REDNOTE", "VIDEO_REDNOTE"],
       "file": "rednote.svg",
       "bytes": 3400,
       "originalBytes": 3400,
@@ -1436,9 +1201,7 @@
     },
     {
       "brand": "rss-com",
-      "entries": [
-        "directory:rss-com"
-      ],
+      "entries": ["directory:rss-com"],
       "file": "rss-com.svg",
       "bytes": 368,
       "originalBytes": 368,
@@ -1449,9 +1212,7 @@
     },
     {
       "brand": "rumble",
-      "entries": [
-        "directory:rumble"
-      ],
+      "entries": ["directory:rumble"],
       "file": "rumble.svg",
       "bytes": 499,
       "originalBytes": 499,
@@ -1462,9 +1223,7 @@
     },
     {
       "brand": "segmentfault",
-      "entries": [
-        "ARTICLE_SEGMENTFAULT"
-      ],
+      "entries": ["ARTICLE_SEGMENTFAULT"],
       "file": "segmentfault.webp",
       "bytes": 2924,
       "originalBytes": 3130,
@@ -1475,9 +1234,7 @@
     },
     {
       "brand": "simplecast",
-      "entries": [
-        "directory:simplecast"
-      ],
+      "entries": ["directory:simplecast"],
       "file": "simplecast.webp",
       "bytes": 298,
       "originalBytes": 389,
@@ -1488,9 +1245,7 @@
     },
     {
       "brand": "smzdm",
-      "entries": [
-        "ARTICLE_SMZDM"
-      ],
+      "entries": ["ARTICLE_SMZDM"],
       "file": "smzdm.webp",
       "bytes": 718,
       "originalBytes": 4286,
@@ -1501,9 +1256,7 @@
     },
     {
       "brand": "snapchat",
-      "entries": [
-        "directory:snapchat"
-      ],
+      "entries": ["directory:snapchat"],
       "file": "snapchat.svg",
       "bytes": 1414,
       "originalBytes": 1414,
@@ -1514,10 +1267,7 @@
     },
     {
       "brand": "sohu",
-      "entries": [
-        "ARTICLE_SOHU",
-        "VIDEO_SOHU"
-      ],
+      "entries": ["ARTICLE_SOHU", "VIDEO_SOHU"],
       "file": "sohu.webp",
       "bytes": 4724,
       "originalBytes": 8099,
@@ -1528,10 +1278,7 @@
     },
     {
       "brand": "sohutv",
-      "entries": [
-        "DYNAMIC_SOHUTV",
-        "VIDEO_SOHUTV"
-      ],
+      "entries": ["DYNAMIC_SOHUTV", "VIDEO_SOHUTV"],
       "file": "sohutv.webp",
       "bytes": 1014,
       "originalBytes": 5430,
@@ -1542,9 +1289,7 @@
     },
     {
       "brand": "soundcloud",
-      "entries": [
-        "directory:soundcloud"
-      ],
+      "entries": ["directory:soundcloud"],
       "file": "soundcloud.svg",
       "bytes": 1133,
       "originalBytes": 1133,
@@ -1555,9 +1300,7 @@
     },
     {
       "brand": "spotify",
-      "entries": [
-        "PODCAST_SPOTIFY"
-      ],
+      "entries": ["PODCAST_SPOTIFY"],
       "file": "spotify.svg",
       "bytes": 677,
       "originalBytes": 677,
@@ -1568,9 +1311,7 @@
     },
     {
       "brand": "spreaker",
-      "entries": [
-        "directory:spreaker"
-      ],
+      "entries": ["directory:spreaker"],
       "file": "spreaker.svg",
       "bytes": 214,
       "originalBytes": 214,
@@ -1581,9 +1322,7 @@
     },
     {
       "brand": "sspai",
-      "entries": [
-        "ARTICLE_SSPAI"
-      ],
+      "entries": ["ARTICLE_SSPAI"],
       "file": "sspai.webp",
       "bytes": 1006,
       "originalBytes": 16958,
@@ -1594,10 +1333,7 @@
     },
     {
       "brand": "substack",
-      "entries": [
-        "DYNAMIC_SUBSTACK",
-        "ARTICLE_SUBSTACK"
-      ],
+      "entries": ["DYNAMIC_SUBSTACK", "ARTICLE_SUBSTACK"],
       "file": "substack.svg",
       "bytes": 191,
       "originalBytes": 191,
@@ -1608,9 +1344,7 @@
     },
     {
       "brand": "telegra-ph",
-      "entries": [
-        "directory:telegra-ph"
-      ],
+      "entries": ["directory:telegra-ph"],
       "file": "telegra-ph.svg",
       "bytes": 130,
       "originalBytes": 130,
@@ -1621,9 +1355,7 @@
     },
     {
       "brand": "telegram-channels",
-      "entries": [
-        "directory:telegram-channels"
-      ],
+      "entries": ["directory:telegram-channels"],
       "file": "telegram-channels.svg",
       "bytes": 671,
       "originalBytes": 671,
@@ -1634,9 +1366,7 @@
     },
     {
       "brand": "tencentvideo",
-      "entries": [
-        "VIDEO_TENCENTVIDEO"
-      ],
+      "entries": ["VIDEO_TENCENTVIDEO"],
       "file": "tencentvideo.webp",
       "bytes": 498,
       "originalBytes": 4286,
@@ -1647,9 +1377,7 @@
     },
     {
       "brand": "tencentyun",
-      "entries": [
-        "ARTICLE_TENCENTYUN"
-      ],
+      "entries": ["ARTICLE_TENCENTYUN"],
       "file": "tencentyun.webp",
       "bytes": 526,
       "originalBytes": 949,
@@ -1660,9 +1388,7 @@
     },
     {
       "brand": "threads",
-      "entries": [
-        "DYNAMIC_THREADS"
-      ],
+      "entries": ["DYNAMIC_THREADS"],
       "file": "threads.svg",
       "bytes": 822,
       "originalBytes": 822,
@@ -1673,9 +1399,7 @@
     },
     {
       "brand": "tiktok",
-      "entries": [
-        "VIDEO_TIKTOK"
-      ],
+      "entries": ["VIDEO_TIKTOK"],
       "file": "tiktok.svg",
       "bytes": 706,
       "originalBytes": 706,
@@ -1686,9 +1410,7 @@
     },
     {
       "brand": "tonghuashun",
-      "entries": [
-        "ARTICLE_TONGHUASHUN"
-      ],
+      "entries": ["ARTICLE_TONGHUASHUN"],
       "file": "tonghuashun.webp",
       "bytes": 492,
       "originalBytes": 1150,
@@ -1699,12 +1421,7 @@
     },
     {
       "brand": "toutiao",
-      "entries": [
-        "DYNAMIC_TOUTIAO",
-        "DYNAMIC_TOUTIAOHAO",
-        "ARTICLE_TOUTIAO",
-        "VIDEO_TOUTIAOHAO"
-      ],
+      "entries": ["DYNAMIC_TOUTIAO", "DYNAMIC_TOUTIAOHAO", "ARTICLE_TOUTIAO", "VIDEO_TOUTIAOHAO"],
       "file": "toutiao.webp",
       "bytes": 986,
       "originalBytes": 1837,
@@ -1715,9 +1432,7 @@
     },
     {
       "brand": "transistor",
-      "entries": [
-        "directory:transistor"
-      ],
+      "entries": ["directory:transistor"],
       "file": "transistor.webp",
       "bytes": 1262,
       "originalBytes": 29026,
@@ -1728,9 +1443,7 @@
     },
     {
       "brand": "truth-social",
-      "entries": [
-        "directory:truth-social"
-      ],
+      "entries": ["directory:truth-social"],
       "file": "truth-social.webp",
       "bytes": 2196,
       "originalBytes": 16958,
@@ -1741,9 +1454,7 @@
     },
     {
       "brand": "tumblr",
-      "entries": [
-        "directory:tumblr"
-      ],
+      "entries": ["directory:tumblr"],
       "file": "tumblr.svg",
       "bytes": 367,
       "originalBytes": 367,
@@ -1754,9 +1465,7 @@
     },
     {
       "brand": "twitch",
-      "entries": [
-        "directory:twitch"
-      ],
+      "entries": ["directory:twitch"],
       "file": "twitch.svg",
       "bytes": 275,
       "originalBytes": 275,
@@ -1767,9 +1476,7 @@
     },
     {
       "brand": "v2ex",
-      "entries": [
-        "DYNAMIC_V2EX"
-      ],
+      "entries": ["DYNAMIC_V2EX"],
       "file": "v2ex.svg",
       "bytes": 324,
       "originalBytes": 324,
@@ -1780,9 +1487,7 @@
     },
     {
       "brand": "vimeo",
-      "entries": [
-        "directory:vimeo"
-      ],
+      "entries": ["directory:vimeo"],
       "file": "vimeo.svg",
       "bytes": 564,
       "originalBytes": 564,
@@ -1793,9 +1498,7 @@
     },
     {
       "brand": "vivovideo",
-      "entries": [
-        "VIDEO_VIVOVIDEO"
-      ],
+      "entries": ["VIDEO_VIVOVIDEO"],
       "file": "vivovideo.webp",
       "bytes": 548,
       "originalBytes": 2081,
@@ -1806,9 +1509,7 @@
     },
     {
       "brand": "vk",
-      "entries": [
-        "directory:vk"
-      ],
+      "entries": ["directory:vk"],
       "file": "vk.svg",
       "bytes": 1304,
       "originalBytes": 1304,
@@ -1819,9 +1520,7 @@
     },
     {
       "brand": "volcengine",
-      "entries": [
-        "ARTICLE_VOLCENGINE"
-      ],
+      "entries": ["ARTICLE_VOLCENGINE"],
       "file": "volcengine.webp",
       "bytes": 3354,
       "originalBytes": 3251,
@@ -1832,11 +1531,7 @@
     },
     {
       "brand": "weibo",
-      "entries": [
-        "DYNAMIC_WEIBO",
-        "ARTICLE_WEIBO",
-        "VIDEO_WEIBO"
-      ],
+      "entries": ["DYNAMIC_WEIBO", "ARTICLE_WEIBO", "VIDEO_WEIBO"],
       "file": "weibo.webp",
       "bytes": 310,
       "originalBytes": 10134,
@@ -1847,10 +1542,7 @@
     },
     {
       "brand": "weixin",
-      "entries": [
-        "DYNAMIC_WEIXIN",
-        "ARTICLE_WEIXIN"
-      ],
+      "entries": ["DYNAMIC_WEIXIN", "ARTICLE_WEIXIN"],
       "file": "weixinchannel.svg",
       "bytes": 1302,
       "originalBytes": 1302,
@@ -1861,10 +1553,7 @@
     },
     {
       "brand": "weixinchannel",
-      "entries": [
-        "DYNAMIC_WEIXINCHANNEL",
-        "VIDEO_WEIXINCHANNEL"
-      ],
+      "entries": ["DYNAMIC_WEIXINCHANNEL", "VIDEO_WEIXINCHANNEL"],
       "file": "weixinchannel.svg",
       "bytes": 1302,
       "originalBytes": 1302,
@@ -1875,9 +1564,7 @@
     },
     {
       "brand": "whatsapp-channels",
-      "entries": [
-        "directory:whatsapp-channels"
-      ],
+      "entries": ["directory:whatsapp-channels"],
       "file": "whatsapp-channels.svg",
       "bytes": 1173,
       "originalBytes": 1173,
@@ -1888,9 +1575,7 @@
     },
     {
       "brand": "wistia",
-      "entries": [
-        "directory:wistia"
-      ],
+      "entries": ["directory:wistia"],
       "file": "wistia.svg",
       "bytes": 544,
       "originalBytes": 544,
@@ -1901,9 +1586,7 @@
     },
     {
       "brand": "wordpress",
-      "entries": [
-        "ARTICLE_WORDPRESS"
-      ],
+      "entries": ["ARTICLE_WORDPRESS"],
       "file": "wordpress.svg",
       "bytes": 1028,
       "originalBytes": 1028,
@@ -1914,9 +1597,7 @@
     },
     {
       "brand": "woshipm",
-      "entries": [
-        "ARTICLE_WOSHIPM"
-      ],
+      "entries": ["ARTICLE_WOSHIPM"],
       "file": "woshipm.webp",
       "bytes": 1594,
       "originalBytes": 4286,
@@ -1927,9 +1608,7 @@
     },
     {
       "brand": "write-as",
-      "entries": [
-        "directory:write-as"
-      ],
+      "entries": ["directory:write-as"],
       "file": "write-as.svg",
       "bytes": 925,
       "originalBytes": 925,
@@ -1940,10 +1619,7 @@
     },
     {
       "brand": "x",
-      "entries": [
-        "DYNAMIC_X",
-        "VIDEO_X"
-      ],
+      "entries": ["DYNAMIC_X", "VIDEO_X"],
       "file": "x.svg",
       "bytes": 289,
       "originalBytes": 289,
@@ -1954,9 +1630,7 @@
     },
     {
       "brand": "xarticle",
-      "entries": [
-        "ARTICLE_XARTICLE"
-      ],
+      "entries": ["ARTICLE_XARTICLE"],
       "file": "xarticle.webp",
       "bytes": 254,
       "originalBytes": 487,
@@ -1967,10 +1641,7 @@
     },
     {
       "brand": "xiaoheihe",
-      "entries": [
-        "DYNAMIC_XIAOHEIHE",
-        "VIDEO_XIAOHEIHE"
-      ],
+      "entries": ["DYNAMIC_XIAOHEIHE", "VIDEO_XIAOHEIHE"],
       "file": "xiaoheihe.webp",
       "bytes": 1978,
       "originalBytes": 1304,
@@ -1981,9 +1652,7 @@
     },
     {
       "brand": "xiaoyuzhou",
-      "entries": [
-        "PODCAST_XIAOYUZHOU"
-      ],
+      "entries": ["PODCAST_XIAOYUZHOU"],
       "file": "xiaoyuzhou.webp",
       "bytes": 2270,
       "originalBytes": 15086,
@@ -1994,9 +1663,7 @@
     },
     {
       "brand": "ximalaya",
-      "entries": [
-        "PODCAST_XIMALAYA"
-      ],
+      "entries": ["PODCAST_XIMALAYA"],
       "file": "ximalaya.webp",
       "bytes": 448,
       "originalBytes": 9662,
@@ -2007,10 +1674,7 @@
     },
     {
       "brand": "xueqiu",
-      "entries": [
-        "DYNAMIC_XUEQIU",
-        "ARTICLE_XUEQIU"
-      ],
+      "entries": ["DYNAMIC_XUEQIU", "ARTICLE_XUEQIU"],
       "file": "xueqiu.webp",
       "bytes": 1016,
       "originalBytes": 15086,
@@ -2021,9 +1685,7 @@
     },
     {
       "brand": "yiche",
-      "entries": [
-        "VIDEO_YICHE"
-      ],
+      "entries": ["VIDEO_YICHE"],
       "file": "yiche.webp",
       "bytes": 504,
       "originalBytes": 1150,
@@ -2034,10 +1696,7 @@
     },
     {
       "brand": "yidian",
-      "entries": [
-        "ARTICLE_YIDIANZIXUN",
-        "VIDEO_YIDIAN"
-      ],
+      "entries": ["ARTICLE_YIDIANZIXUN", "VIDEO_YIDIAN"],
       "file": "yidian.webp",
       "bytes": 400,
       "originalBytes": 4286,
@@ -2048,9 +1707,7 @@
     },
     {
       "brand": "youku",
-      "entries": [
-        "VIDEO_YOUKU"
-      ],
+      "entries": ["VIDEO_YOUKU"],
       "file": "youku.webp",
       "bytes": 1490,
       "originalBytes": 9662,
@@ -2061,9 +1718,7 @@
     },
     {
       "brand": "youtube",
-      "entries": [
-        "VIDEO_YOUTUBE"
-      ],
+      "entries": ["VIDEO_YOUTUBE"],
       "file": "youtube.svg",
       "bytes": 419,
       "originalBytes": 419,
@@ -2074,9 +1729,7 @@
     },
     {
       "brand": "zenn",
-      "entries": [
-        "directory:zenn"
-      ],
+      "entries": ["directory:zenn"],
       "file": "zenn.svg",
       "bytes": 382,
       "originalBytes": 382,
@@ -2087,11 +1740,7 @@
     },
     {
       "brand": "zhihu",
-      "entries": [
-        "DYNAMIC_ZHIHU",
-        "ARTICLE_ZHIHU",
-        "VIDEO_ZHIHU"
-      ],
+      "entries": ["DYNAMIC_ZHIHU", "ARTICLE_ZHIHU", "VIDEO_ZHIHU"],
       "file": "zhihu.svg",
       "bytes": 891,
       "originalBytes": 891,
@@ -2102,10 +1751,7 @@
     },
     {
       "brand": "zsxq",
-      "entries": [
-        "DYNAMIC_ZSXQ",
-        "ARTICLE_ZSXQ"
-      ],
+      "entries": ["DYNAMIC_ZSXQ", "ARTICLE_ZSXQ"],
       "file": "zsxq.webp",
       "bytes": 394,
       "originalBytes": 4286,

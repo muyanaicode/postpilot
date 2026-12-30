@@ -18,9 +18,10 @@ export default function PlatformCheckbox({
   onChange,
   syncData,
 }: PlatformCheckboxProps) {
-  const profileUrl = platformInfo.accountKey === "linkedin"
-    ? platformInfo.homeUrl
-    : platformInfo.accountInfo?.profileUrl || platformInfo.homeUrl;
+  const profileUrl =
+    platformInfo.accountKey === "linkedin"
+      ? platformInfo.homeUrl
+      : platformInfo.accountInfo?.profileUrl || platformInfo.homeUrl;
 
   return (
     <div className="flex items-center p-2 transition-colors rounded-lg hover:bg-default-100">

@@ -18,8 +18,13 @@ import {
   validateAndMergePlatformSettings,
 } from "../core/platform-settings.js";
 import { getPlatformRateLimitPolicy } from "../core/rate-limits.js";
-import { type ExecutionTier, UNSAFE_LINKEDIN_DOM_ENV_FLAG } from "../core/top18-channels.js";
-import { type XUrlLinkMode, isLinkedInDomInjectionBlocked, routePublishExecution } from "../engines/hybrid-router.js";
+import { type ExecutionTier, UNSAFE_LINKEDIN_DOM_ENV_FLAG, UNSAFE_META_DOM_ENV_FLAG } from "../core/top18-channels.js";
+import {
+  type XUrlLinkMode,
+  banProtectionReason,
+  isDomInjectionBanProtected,
+  routePublishExecution,
+} from "../engines/hybrid-router.js";
 import {
   type OfficialApiPublishParams,
   type OfficialApiPublishReceipt,
@@ -328,6 +333,7 @@ export interface SchedulerDeps {
   isWeChatMpConfigured?: () => Promise<boolean>;
   executeOfficialApi?: (params: OfficialApiPublishParams) => Promise<OfficialApiPublishReceipt>;
   isOfficialApiConfigured?: (platform: string, accountId?: string) => Promise<boolean>;
+  isPlatformBlocked?: (platform: string) => { blocked: boolean; reason?: string };
   verifyPublishedWork?: (input: {
     platform: string;
     platformWorkId: string;
@@ -3814,7 +3820,7 @@ export class AutonomousDripScheduler {
             return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };
           }
 
-          if (receipt.fallbackToBrowser !== false && !isLinkedInDomInjectionBlocked(job.platform)) {
+          if (receipt.fallbackToBrowser !== false && !isDomInjectionBanProtected(job.platform)) {
             job.strategy = NATIVE_SCHEDULE_PLATFORMS.has(job.platform) ? "native_schedule" : "due_time_direct";
             job.status = "pending";
             job.attempts = Math.max(0, job.attempts - 1);
@@ -3832,13 +3838,15 @@ export class AutonomousDripScheduler {
             };
           }
 
-          if (isLinkedInDomInjectionBlocked(job.platform)) {
+          const blockedReason = banProtectionReason(job.platform);
+          if (blockedReason) {
+            const isMeta = blockedReason === "meta_dom_blocked_ban_protection";
             job.status = "paused_human_action";
-            job.humanActionReason = "linkedin_official_api_required";
-            job.lastReason = "linkedin_dom_blocked_ban_protection";
-            job.lastError =
-              `LinkedIn browser DOM fallback blocked by default to prevent account bans (${receipt.code}: ${receipt.errmsg}). ` +
-              `Reconnect LinkedIn Official OAuth API or explicitly set ${UNSAFE_LINKEDIN_DOM_ENV_FLAG}=1.`;
+            job.humanActionReason = isMeta ? "meta_official_api_required" : "linkedin_official_api_required";
+            job.lastReason = blockedReason;
+            job.lastError = isMeta
+              ? `Meta browser DOM fallback blocked by default to prevent Accounts Center cascade bans (${receipt.code}: ${receipt.errmsg}). Reconnect Official Meta Graph / Threads OAuth API or explicitly set ${UNSAFE_META_DOM_ENV_FLAG}=1.`
+              : `LinkedIn browser DOM fallback blocked by default to prevent account bans (${receipt.code}: ${receipt.errmsg}). Reconnect LinkedIn Official OAuth API or explicitly set ${UNSAFE_LINKEDIN_DOM_ENV_FLAG}=1.`;
             job.updatedAt = new Date(finishedNow).toISOString();
             await this.save();
             return {
@@ -3846,7 +3854,7 @@ export class AutonomousDripScheduler {
               jobId: job.id,
               platform: job.platform,
               status: job.status,
-              reason: "linkedin_dom_blocked_ban_protection",
+              reason: blockedReason,
             };
           }
 
@@ -3859,12 +3867,16 @@ export class AutonomousDripScheduler {
           return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: receipt.code };
         }
 
-        // 2) LinkedIn Ban Protection: never dispatch LinkedIn via DOM extension unless unsafe opt-in env is set
-        if (isLinkedInDomInjectionBlocked(job.platform)) {
+        // 2) LinkedIn & Meta Ban Protection: never dispatch via DOM extension unless unsafe opt-in env is set
+        const preDispatchBlock = banProtectionReason(job.platform);
+        if (preDispatchBlock) {
+          const isMeta = preDispatchBlock === "meta_dom_blocked_ban_protection";
           job.status = "paused_human_action";
-          job.humanActionReason = "linkedin_official_api_required";
-          job.lastReason = "linkedin_dom_blocked_ban_protection";
-          job.lastError = `LinkedIn browser DOM injection is blocked by default to prevent account fingerprint bans. Connect LinkedIn Official OAuth API (or set ${UNSAFE_LINKEDIN_DOM_ENV_FLAG}=1 at your own risk).`;
+          job.humanActionReason = isMeta ? "meta_official_api_required" : "linkedin_official_api_required";
+          job.lastReason = preDispatchBlock;
+          job.lastError = isMeta
+            ? `Meta browser DOM injection is blocked by default to prevent Accounts Center cascade bans. Connect Official Meta Graph / Threads OAuth API (or set ${UNSAFE_META_DOM_ENV_FLAG}=1 at your own risk).`
+            : `LinkedIn browser DOM injection is blocked by default to prevent account fingerprint bans. Connect LinkedIn Official OAuth API (or set ${UNSAFE_LINKEDIN_DOM_ENV_FLAG}=1 at your own risk).`;
           job.updatedAt = new Date(now).toISOString();
           await this.save();
           return {
@@ -3872,8 +3884,14 @@ export class AutonomousDripScheduler {
             jobId: job.id,
             platform: job.platform,
             status: job.status,
-            reason: "linkedin_dom_blocked_ban_protection",
+            reason: preDispatchBlock,
           };
+        }
+
+        // 2a) Post-failure DOM drift breaker pause check
+        const driftBlock = this.deps.isPlatformBlocked?.(job.platform);
+        if (driftBlock?.blocked) {
+          continue;
         }
 
         // 2b) Browser-based jobs require extension connected + pacing window

@@ -127,6 +127,18 @@ try {
     assert.equal(xCloudResExplicit.linkHandlingMode, "route_cloud_residential");
     assert.equal(xCloudResExplicit.estimatedTaxSavedUsd, 0.2);
 
+    const xCloudResDefaultOff = routePublishExecution({
+      platform: "DYNAMIC_X",
+      content: "3 AM launch https://cast.pulseagent.io",
+      executionPreference: "auto",
+      hasActiveResidentialSlot: true,
+      localExtensionOnline: false,
+      officialApiConfigured: true,
+      env: {},
+    });
+    assert.equal(xCloudResDefaultOff.tier, "channel_b_local_extension");
+    assert.equal(Boolean(xCloudResDefaultOff.offlineFailoverUsed), false);
+
     const xCloudResFailover = routePublishExecution({
       platform: "DYNAMIC_X",
       content: "3 AM launch https://cast.pulseagent.io",
@@ -134,13 +146,14 @@ try {
       hasActiveResidentialSlot: true,
       localExtensionOnline: false,
       officialApiConfigured: true,
+      env: { POSTPILOT_ALLOW_AUTO_OFFLINE_CLOUD_FAILOVER: "1" },
     });
     assert.equal(xCloudResFailover.tier, "channel_c_cloud_residential");
     assert.equal(xCloudResFailover.linkHandlingMode, "route_cloud_residential");
     assert.equal(xCloudResFailover.estimatedTaxSavedUsd, 0.2);
     assert.equal(xCloudResFailover.offlineFailoverUsed, true);
 
-    // CN 6 + Reddit + Substack route to Channel C when requested OR on offline failover
+    // CN 6 + Reddit + Substack route to Channel C when requested OR on explicit opt-in offline failover
     const nowMs = Date.parse("2026-12-25T10:00:00Z");
     const laterMs = nowMs + 3 * 3600_000;
     for (const plat of [
@@ -162,6 +175,18 @@ try {
       });
       assert.equal(requested.tier, "channel_c_cloud_residential", `${plat} requested Channel C`);
 
+      const defaultOff = routePublishExecution({
+        platform: plat,
+        content: "3 AM unattended post",
+        scheduledAtMs: laterMs,
+        nowMs,
+        executionPreference: "auto",
+        hasActiveResidentialSlot: true,
+        localExtensionOnline: false,
+        env: {},
+      });
+      assert.equal(defaultOff.tier, "channel_b_local_extension", `${plat} keeps Channel B by default when offline`);
+
       const failover = routePublishExecution({
         platform: plat,
         content: "3 AM unattended post",
@@ -170,6 +195,7 @@ try {
         executionPreference: "auto",
         hasActiveResidentialSlot: true,
         localExtensionOnline: false,
+        env: { POSTPILOT_ALLOW_AUTO_OFFLINE_CLOUD_FAILOVER: "1" },
       });
       assert.equal(failover.tier, "channel_c_cloud_residential", `${plat} offline auto-failover`);
       assert.equal(failover.offlineFailoverUsed, true);
@@ -475,7 +501,12 @@ try {
     const bridgePort = 18800 + Math.floor(Math.random() * 900);
     const bridgeHome = mkdtempSync(join(tmpdir(), "postpilot-hybrid-bridge-"));
     const child = spawn(process.execPath, [resolve(REPO_ROOT, "agent/dist/bridge/server.js")], {
-      env: { ...process.env, POSTPILOT_HOME: bridgeHome, POSTPILOT_BRIDGE_PORT: String(bridgePort) },
+      env: {
+        ...process.env,
+        POSTPILOT_HOME: bridgeHome,
+        POSTPILOT_BRIDGE_PORT: String(bridgePort),
+        POSTPILOT_ALLOW_AUTO_OFFLINE_CLOUD_FAILOVER: "1",
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     try {
@@ -579,11 +610,11 @@ try {
     }
   });
 
-  // 4. 55 Annotated MCP Tools + 25/25 A2A Parity + CLI Colon Commands + Skill Manifest
-  await runSection("4_mcp_55_tools_a2a_25_parity_and_cli", async () => {
+  // 4. 57 Annotated MCP Tools + 26/26 A2A Parity + CLI Colon Commands + Skill Manifest
+  await runSection("4_mcp_57_tools_a2a_26_parity_and_cli", async () => {
     const mcpSrc = await readFile(join(REPO_ROOT, "agent/mcp/server.ts"), "utf8");
     const toolNames = [...mcpSrc.matchAll(/name:\s*"(postpilot_[^"]+)"/g)].map((m) => m[1]);
-    assert.equal(toolNames.length, 55, `Expected exactly 55 MCP tools, got ${toolNames.length}`);
+    assert.equal(toolNames.length, 57, `Expected exactly 57 MCP tools, got ${toolNames.length}`);
     for (const expected of [
       "postpilot_hybrid_route_preview",
       "postpilot_cloud_runner_status",
@@ -595,9 +626,9 @@ try {
     assert.ok(mcpSrc.includes("destructiveHint"));
     assert.ok(mcpSrc.includes("idempotentHint"));
 
-    // Live MCP stdio tools/list check confirming all 55 tools carry safety annotations
+    // Live MCP stdio tools/list check confirming all 57 tools carry safety annotations
     const mcpProc = spawn(process.execPath, [resolve(REPO_ROOT, "agent/dist/mcp/server.js")], {
-      env: { ...process.env, POSTPILOT_HOME: tempHome },
+      env: { ...process.env, POSTPILOT_HOME: tempHome, POSTPILOT_ALLOW_AUTO_OFFLINE_CLOUD_FAILOVER: "1" },
       stdio: ["pipe", "pipe", "pipe"],
     });
     try {
@@ -635,7 +666,7 @@ try {
       mcpProc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`);
       const listResp = await waitForId(2);
       const liveTools = listResp.result.tools;
-      assert.equal(liveTools.length, 55, `Expected 55 live MCP tools, got ${liveTools.length}`);
+      assert.equal(liveTools.length, 57, `Expected 57 live MCP tools, got ${liveTools.length}`);
       for (const t of liveTools) {
         assert.equal(typeof t.annotations?.readOnlyHint, "boolean", `Tool ${t.name} missing readOnlyHint`);
         assert.equal(typeof t.annotations?.destructiveHint, "boolean", `Tool ${t.name} missing destructiveHint`);
@@ -666,7 +697,7 @@ try {
       mcpProc.kill("SIGTERM");
     }
 
-    // 25/25 A2A parity
+    // 26/26 A2A parity
     const cardRaw = JSON.parse(await readFile(join(REPO_ROOT, "agent/a2a/agent-card.json"), "utf8"));
     const a2aSrc = await readFile(join(REPO_ROOT, "agent/a2a/server.ts"), "utf8");
     const cardIds = cardRaw.skills.map((s) => s.id).sort();
@@ -674,7 +705,7 @@ try {
     assert.ok(serverSkillsBlock, "Missing AGENT_CARD.skills in agent/a2a/server.ts");
     const serverIds = [...serverSkillsBlock[1].matchAll(/id:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
     assert.deepEqual(cardIds, serverIds, "A2A agent-card.json and server.ts skills must match 1:1");
-    assert.equal(cardIds.length, 25, `Expected 25 A2A skills, got ${cardIds.length}`);
+    assert.equal(cardIds.length, 26, `Expected 26 A2A skills, got ${cardIds.length}`);
     assert.ok(cardIds.includes("hybrid-cloud-residential-routing"));
 
     // CLI routing:preview & cloud:status smoke
@@ -682,7 +713,10 @@ try {
     const routeCli = spawnSync(
       process.execPath,
       [cliJs, "routing:preview", "VIDEO_REDNOTE", "-c", "Night post", "--has-residential-slot", "--offline"],
-      { env: { ...process.env, POSTPILOT_HOME: tempHome }, encoding: "utf8" },
+      {
+        env: { ...process.env, POSTPILOT_HOME: tempHome, POSTPILOT_ALLOW_AUTO_OFFLINE_CLOUD_FAILOVER: "1" },
+        encoding: "utf8",
+      },
     );
     assert.equal(routeCli.status, 0, routeCli.stderr || routeCli.stdout);
     const routeOut = JSON.parse(routeCli.stdout);

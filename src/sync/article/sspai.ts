@@ -54,9 +54,7 @@ export async function ArticleSSPai(data: SyncData) {
     }
 
     // 参考实现不截断标题。
-    const titleTextarea = document.querySelector(
-      'textarea[placeholder="请输入标题..."]',
-    ) as HTMLTextAreaElement | null;
+    const titleTextarea = document.querySelector('textarea[placeholder="请输入标题..."]') as HTMLTextAreaElement | null;
     if (titleTextarea) {
       titleTextarea.value = articleData.title || "";
       titleTextarea.dispatchEvent(new Event("input", { bubbles: true }));

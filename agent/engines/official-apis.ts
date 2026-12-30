@@ -8,8 +8,8 @@
 import { createHash } from "node:crypto";
 import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
-import { resolvePostPilotHome } from "./wechat-mp.js";
 import { detectExternalUrls, shouldFallbackToBrowserForProvider } from "./hybrid-router.js";
+import { resolvePostPilotHome } from "./wechat-mp.js";
 
 export type OfficialApiProvider =
   | "youtube"
@@ -534,13 +534,13 @@ export function classifyPlatformError(status: number | undefined, bodyOrMessage:
       category: "rate_limit",
       retryable: true,
       needsReauth: false,
-      fallbackToBrowser: true,
+      fallbackToBrowser: false,
       ...(status !== undefined ? { status } : {}),
       ...(subcode !== undefined ? { subcode } : {}),
       ...(code ? { code } : {}),
       message,
-      hintZh: "触发平台频率限制，请稍后重试或交由调度器自动错峰。",
-      hintEn: "Platform rate limit triggered; retry later or let the scheduler stagger delivery.",
+      hintZh: "触发平台频率限制，为防风控不会回退浏览器，请稍后由调度器自动错峰重试。",
+      hintEn: "Platform rate limit triggered; browser fallback is disabled for ban protection—retry later.",
     };
   }
 
@@ -555,13 +555,14 @@ export function classifyPlatformError(status: number | undefined, bodyOrMessage:
       category: "platform_policy",
       retryable: false,
       needsReauth: false,
-      fallbackToBrowser: true,
+      fallbackToBrowser: false,
       ...(status !== undefined ? { status } : {}),
       ...(subcode !== undefined ? { subcode } : {}),
       ...(code ? { code } : {}),
       message,
-      hintZh: "平台接口策略或权限拦截了该发布请求，请检查内容合规性或改用已登录浏览器发布。",
-      hintEn: "Blocked by platform API policy or app permissions; verify compliance or fall back to signed-in browser.",
+      hintZh: "平台接口策略或权限拦截了该发布请求，为防风控不会回退浏览器，请先排查内容合规性或应用权限。",
+      hintEn:
+        "Blocked by platform API policy or app permissions; browser fallback is disabled—review compliance or scopes.",
     };
   }
 
@@ -615,13 +616,13 @@ export function classifyPlatformError(status: number | undefined, bodyOrMessage:
       category: "platform_policy",
       retryable: false,
       needsReauth: false,
-      fallbackToBrowser: true,
+      fallbackToBrowser: false,
       status,
       ...(subcode !== undefined ? { subcode } : {}),
       ...(code ? { code } : {}),
       message,
-      hintZh: "接口访问被平台拒绝 (HTTP 403)，请检查权限或回退本地浏览器。",
-      hintEn: "Platform API access forbidden (HTTP 403); check permissions or fall back to browser.",
+      hintZh: "接口访问被平台拒绝 (HTTP 403)，为防风控不会回退浏览器，请检查应用权限。",
+      hintEn: "Platform API access forbidden (HTTP 403); browser fallback is disabled—verify app permissions.",
     };
   }
 
@@ -947,6 +948,53 @@ async function resolveAccessToken(
     }
   }
 
+  // Meta (Facebook / Instagram) long-lived token exchange via grant_type=fb_exchange_token
+  if (
+    (cfg.provider === "facebook" || cfg.provider === "instagram") &&
+    cfg.clientId &&
+    cfg.clientSecret &&
+    cfg.accessToken &&
+    !cfg.refreshToken
+  ) {
+    const baseTokenUrl = opts?.tokenUrl || cfg.tokenUrl || DEFAULT_TOKEN_URLS[cfg.provider];
+    const sep = baseTokenUrl.includes("?") ? "&" : "?";
+    const exchangeEndpoint =
+      `${baseTokenUrl}${sep}grant_type=fb_exchange_token` +
+      `&client_id=${encodeURIComponent(cfg.clientId)}` +
+      `&client_secret=${encodeURIComponent(cfg.clientSecret)}` +
+      `&fb_exchange_token=${encodeURIComponent(cfg.accessToken)}`;
+    try {
+      const res = await fetchFn(exchangeEndpoint, {
+        method: "GET",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      const data = await parseJsonLoose(res);
+      const newToken = typeof data.access_token === "string" ? data.access_token.trim() : "";
+      if (res.ok && newToken) {
+        const expiresIn = typeof data.expires_in === "number" && data.expires_in > 0 ? data.expires_in : 5184000;
+        const expiresAtMs = now + expiresIn * 1000;
+        tokenCache.set(tokenKey, { token: newToken, expiresAtMs });
+        if (opts?.persistRefresh) {
+          await persistUpdatedTokenIfPresent(cfg.id, newToken, expiresAtMs);
+        }
+        return { ok: true, accessToken: newToken, refreshed: true, expiresAtMs };
+      }
+      return {
+        ok: false,
+        code: "OFFICIAL_API_TOKEN_REFRESH_FAILED",
+        errmsg: extractApiErrorMessage(data, `Meta fb_exchange_token HTTP ${res.status}`),
+        needsReauth: true,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        code: "OFFICIAL_API_TOKEN_NETWORK_ERROR",
+        errmsg: err instanceof Error ? err.message : String(err),
+        needsReauth: false,
+      };
+    }
+  }
+
   if (!cfg.refreshToken || !cfg.clientId) {
     if (cfg.accessToken && !opts?.forceRefresh) {
       return { ok: true, accessToken: cfg.accessToken, refreshed: false, expiresAtMs: cfg.tokenExpiresAtMs };
@@ -1044,7 +1092,13 @@ async function fetchJsonWith401Retry(
   }
 
   // Single retry on HTTP 401 when refresh credentials exist
-  if (res.status === 401 && ((cfg.refreshToken && cfg.clientId) || cfg.provider === "threads")) {
+  if (
+    res.status === 401 &&
+    ((cfg.refreshToken && cfg.clientId) ||
+      cfg.provider === "threads" ||
+      ((cfg.provider === "facebook" || cfg.provider === "instagram") &&
+        Boolean(cfg.clientId && cfg.clientSecret && cfg.accessToken)))
+  ) {
     const retryToken = await resolveAccessToken(cfg, {
       tokenUrl: opts.tokenUrl,
       fetchFn: opts.fetchFn,
@@ -1396,7 +1450,14 @@ export async function checkOfficialApiHealth(opts?: {
 
     const expiresInMs = typeof cfg.tokenExpiresAtMs === "number" ? cfg.tokenExpiresAtMs - now : null;
     const withinPreExpiry = expiresInMs !== null && expiresInMs <= windowMs;
-    const canRefresh = Boolean((cfg.refreshToken && cfg.clientId) || (cfg.provider === "threads" && cfg.accessToken));
+    const canRefresh = Boolean(
+      (cfg.refreshToken && cfg.clientId) ||
+        (cfg.provider === "threads" && cfg.accessToken) ||
+        ((cfg.provider === "facebook" || cfg.provider === "instagram") &&
+          cfg.clientId &&
+          cfg.clientSecret &&
+          cfg.accessToken),
+    );
 
     if (withinPreExpiry) {
       if (canRefresh) {

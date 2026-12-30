@@ -58,9 +58,13 @@ export async function ArticleTencentyun(data: SyncData) {
   }
 
   async function hmacSha1(value: string, key: string): Promise<string> {
-    const cryptoKey = await crypto.subtle.importKey("raw", encoder.encode(key), { name: "HMAC", hash: "SHA-1" }, false, [
-      "sign",
-    ]);
+    const cryptoKey = await crypto.subtle.importKey(
+      "raw",
+      encoder.encode(key),
+      { name: "HMAC", hash: "SHA-1" },
+      false,
+      ["sign"],
+    );
     return toHex(await crypto.subtle.sign("HMAC", cryptoKey, encoder.encode(value)));
   }
 

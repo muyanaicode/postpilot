@@ -674,7 +674,7 @@ async function main() {
     await new Promise((resolve) => setTimeout(resolve, 250));
     await pp.evaluate(`document.querySelector('[data-action="generate-vertical-cover"]').click()`);
     await pp.waitFor(
-      `(() => { const image = document.querySelector('[data-cover-drop="cover"] img'); return Boolean(image && /generated-impact-portrait/.test(image.alt)); })()`,
+      `(() => { const image = document.querySelector('[data-cover-drop="cover"] img'); return Boolean(image && /generated-impact-portrait/.test(image.alt) && image.complete && image.naturalWidth > 0); })()`,
       20_000,
     );
     const generatedPortrait = await pp.evaluate(`(() => {
@@ -1070,7 +1070,7 @@ async function main() {
       help.contact,
     );
     const manifestVersion = await pp.evaluate(`chrome.runtime.getManifest().version`);
-    check("version matches the manifest (1.1.0)", manifestVersion === "1.1.0" && help.version.includes(manifestVersion), `${manifestVersion} / ${help.version}`);
+    check("version matches the manifest (1.1.1)", manifestVersion === "1.1.1" && help.version.includes(manifestVersion), `${manifestVersion} / ${help.version}`);
     await pp.evaluate(`document.querySelector(".pp-help details summary").click()`);
     await new Promise((resolve) => setTimeout(resolve, 300));
     check(

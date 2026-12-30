@@ -199,11 +199,7 @@ export async function DynamicWeixin(data: SyncData) {
   }
 
   // 创建动态
-  async function createDynamic(
-    content: string,
-    images: WeixinUploadResult[],
-    cropedImages: CropedImageWithRatio[],
-  ) {
+  async function createDynamic(content: string, images: WeixinUploadResult[], cropedImages: CropedImageWithRatio[]) {
     const formData = new FormData();
     // 参考实现：动态标题优先取 title，其次取正文首行，最多 20 字
     const title = (dynamicData.title || content?.trim().split("\n")[0] || "").slice(0, 20);
@@ -250,7 +246,8 @@ export async function DynamicWeixin(data: SyncData) {
     formData.append("open_fansmsg0", "0");
 
     // 封面裁剪结果（参考实现：cdn_url0 回落到 1:1）
-    const defaultCover = cropedImages.find((img) => img.ratio === "2.35:1" || img.ratio === "1:1")?.cropedImage.url || "";
+    const defaultCover =
+      cropedImages.find((img) => img.ratio === "2.35:1" || img.ratio === "1:1")?.cropedImage.url || "";
     formData.append("cdn_url0", defaultCover);
     formData.append("cdn_235_1_url0", defaultCover);
     formData.append("cdn_16_9_url0", cropedImages.find((img) => img.ratio === "16:9")?.cropedImage.url || "");

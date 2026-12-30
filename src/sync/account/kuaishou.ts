@@ -1,12 +1,19 @@
 import type { AccountInfo } from "~sync/common";
+import { detectRiskSignal, getPlatformRiskCooldown, tripPlatformRiskCooldown } from "./probe-policy";
 import {
   AccountProbeIndeterminateError,
   type TabExtractedAccount,
-  probeOpenTabAccountFallback,
-  probeSilentTabAccountDetailed,
+  probeOpenTabAccountDetailed,
 } from "./tab-probe-helper";
 
 function extractKuaishouFromPage(): TabExtractedAccount {
+  const bodyTxt = document.body?.innerText || "";
+  if (
+    /\/(?:checkpoint|challenge|suspended|disabled|locked|security\/check)(?:[/?#]|$)/i.test(location.href) ||
+    /账号异常|暂时停用|永久禁用|封禁|违反.{0,12}规则|账号受限|限制访问|安全验证/.test(bodyTxt)
+  ) {
+    return { loggedOut: true, riskReason: "kuaishou_checkpoint_or_suspended" };
+  }
   if (/passport\.kuaishou|\/login/i.test(location.href)) {
     return { loggedOut: true };
   }
@@ -47,38 +54,25 @@ function extractKuaishouFromPage(): TabExtractedAccount {
 }
 
 export async function getKuaishouAccountInfo(): Promise<AccountInfo | null> {
-  // Step 1: Instant probe if a Kuaishou Creator tab is already open
-  const fromOpenTab = await probeOpenTabAccountFallback(["https://cp.kuaishou.com/*"], extractKuaishouFromPage);
-  if (fromOpenTab) return { ...fromOpenTab, provider: "kuaishou" };
-
-  // Step 2: Fast logged-out short-circuit (0 tabs if redirected to passport/login)
-  try {
-    const res = await fetch("https://cp.kuaishou.com/profile", {
-      method: "GET",
-      credentials: "include",
-      redirect: "follow",
-      headers: { Accept: "text/html" },
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (/passport\.kuaishou|\/login/i.test(res.url)) {
-      return null;
-    }
-  } catch {
-    // Fall through to silent tab probe
+  const cooldown = await getPlatformRiskCooldown("kuaishou");
+  if (cooldown.active) {
+    throw new AccountProbeIndeterminateError("kuaishou", "risk_cooldown_active");
   }
 
-  // Step 3: Silent unfocused background tab probe on cp.kuaishou.com/profile
-  const silentOutcome = await probeSilentTabAccountDetailed(
-    "https://cp.kuaishou.com/profile",
-    extractKuaishouFromPage,
-    {
-      initialDelayMs: 600,
-      maxAttempts: 7,
-      intervalMs: 450,
-      timeoutMs: 9_500,
-    },
-  );
-  if (silentOutcome.status === "authenticated") return { ...silentOutcome.account, provider: "kuaishou" };
-  if (silentOutcome.status === "logged_out") return null;
-  throw new AccountProbeIndeterminateError("kuaishou", silentOutcome.reason);
+  // Strictly passive: inspect only an already-open Kuaishou Creator tab. Zero SW fetches, zero hidden tabs.
+  const openOutcome = await probeOpenTabAccountDetailed(["https://cp.kuaishou.com/*"], extractKuaishouFromPage);
+  if (openOutcome.status === "risk_blocked") {
+    await tripPlatformRiskCooldown("kuaishou", openOutcome.reason, { manualResetOnly: true });
+    return null;
+  }
+  if (openOutcome.status === "authenticated") {
+    const risk = detectRiskSignal(openOutcome.account.profileUrl || "", openOutcome.account.description);
+    if (risk) {
+      await tripPlatformRiskCooldown("kuaishou", risk, { manualResetOnly: true });
+      return null;
+    }
+    return { ...openOutcome.account, provider: "kuaishou" };
+  }
+  if (openOutcome.status === "logged_out") return null;
+  throw new AccountProbeIndeterminateError("kuaishou", openOutcome.reason || "strict_passive_only_no_open_tab");
 }

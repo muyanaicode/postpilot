@@ -125,9 +125,10 @@ export async function VideoToutiaohao(data: SyncData) {
     changeCoverButton.click();
     await sleep(1000);
 
-    const fileInput = (await waitForElementOptional('input[type="file"].byte-upload-input', 5000)) as
-      | HTMLInputElement
-      | null;
+    const fileInput = (await waitForElementOptional(
+      'input[type="file"].byte-upload-input',
+      5000,
+    )) as HTMLInputElement | null;
     if (!fileInput) return false;
 
     if (cover.type && !cover.type.includes("image/")) {
@@ -170,10 +171,7 @@ export async function VideoToutiaohao(data: SyncData) {
     // 处理视频上传
     if (video) {
       const extension = video.name.split(".").pop() || "mp4";
-      const videoFile = await fileFromUrl(
-        { ...video, name: `${title || "video"}.${extension}` },
-        "video/mp4",
-      );
+      const videoFile = await fileFromUrl({ ...video, name: `${title || "video"}.${extension}` }, "video/mp4");
       console.log(`视频文件: ${videoFile.name} ${videoFile.type} ${videoFile.size}`);
 
       await uploadVideo(videoFile);
@@ -265,8 +263,7 @@ export async function VideoToutiaohao(data: SyncData) {
 
     // 有界等待按钮可用(视频处理完成后才会解除禁用)
     for (let attempt = 0; attempt < 120; attempt++) {
-      const disabled =
-        publishButton.disabled || publishButton.getAttribute("aria-disabled") === "true";
+      const disabled = publishButton.disabled || publishButton.getAttribute("aria-disabled") === "true";
       if (!disabled) break;
       console.log("发布按钮不可用，等待...");
       await sleep(1000);

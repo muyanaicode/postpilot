@@ -1,12 +1,19 @@
 import type { AccountInfo } from "~sync/common";
+import { getPlatformRiskCooldown, tripPlatformRiskCooldown } from "./probe-policy";
 import {
   AccountProbeIndeterminateError,
   type TabExtractedAccount,
   probeOpenTabAccountDetailed,
-  probeSilentTabAccountDetailed,
 } from "./tab-probe-helper";
 
 function extractThreadsAccountFromTab(): TabExtractedAccount {
+  const bodyText = document.body?.innerText || "";
+  if (
+    /\/challenge|\/checkpoint|\/suspended|\/disabled/i.test(location.href) ||
+    /we suspended your account|your account has been disabled|暂时停用|永久禁用|违反.{0,12}规则/i.test(bodyText)
+  ) {
+    return { loggedOut: true, riskReason: "threads_checkpoint_or_suspended" };
+  }
   if (/\/login(?:[/?#]|$)/i.test(location.href)) return { loggedOut: true };
   const reserved = new Set([
     "",
@@ -102,60 +109,21 @@ function extractThreadsAccountFromTab(): TabExtractedAccount {
 }
 
 export async function getThreadsAccountInfo(): Promise<AccountInfo | null> {
-  // 1) Open-tab first (instant when Threads is already open)
+  const cooldown = await getPlatformRiskCooldown("threads");
+  if (cooldown.active) {
+    throw new AccountProbeIndeterminateError("threads", "risk_cooldown_active");
+  }
+
+  // Strictly passive: inspect only an already-open Threads tab. Zero SW fetches, zero hidden tabs.
   const openOutcome = await probeOpenTabAccountDetailed(
     ["https://www.threads.com/*", "https://www.threads.net/*"],
     extractThreadsAccountFromTab,
   );
+  if (openOutcome.status === "risk_blocked") {
+    await tripPlatformRiskCooldown("threads", openOutcome.reason);
+    return null;
+  }
   if (openOutcome.status === "authenticated") return { ...openOutcome.account, provider: "threads" };
   if (openOutcome.status === "logged_out") return null;
-
-  // 2) Fast HTML check
-  try {
-    const response = await fetch("https://www.threads.com/", {
-      method: "GET",
-      credentials: "include",
-      headers: { Accept: "text/html" },
-      signal: AbortSignal.timeout(4_000),
-    });
-    if (/\/login(?:[/?#]|$)/i.test(response.url)) {
-      return null;
-    }
-    if (response.ok) {
-      const html = await response.text();
-      const hasViewerUsername = /"viewer"\s*:\s*\{[^}]*"username"\s*:/i.test(html);
-      if (/"is_logged_in"\s*:\s*false/i.test(html) && !hasViewerUsername) {
-        return null;
-      }
-      const isLoggedIn = /"is_logged_in"\s*:\s*true/i.test(html) || hasViewerUsername;
-      if (isLoggedIn) {
-        const viewerBlock = html.match(/"viewer"\s*:\s*\{([^}]{10,600})\}/)?.[1] || html;
-        const username = viewerBlock.match(/"username"\s*:\s*"([a-zA-Z0-9._]{2,40})"/)?.[1];
-        const pk = viewerBlock.match(/"(?:pk|id)"\s*:\s*"?(\d{4,})"?/)?.[1] || username;
-        if (username && pk) {
-          return {
-            provider: "threads",
-            accountId: pk,
-            username: username.trim(),
-            profileUrl: `https://www.threads.com/@${username.trim()}`,
-            extraData: { pk },
-          };
-        }
-      }
-    }
-  } catch {
-    // Fall through to silent-tab fallback
-  }
-
-  // 3) Silent unfocused background tab probe with probeWhileLoading
-  const silentOutcome = await probeSilentTabAccountDetailed("https://www.threads.com/", extractThreadsAccountFromTab, {
-    initialDelayMs: 500,
-    maxAttempts: 10,
-    intervalMs: 500,
-    timeoutMs: 10_500,
-    probeWhileLoading: true,
-  });
-  if (silentOutcome.status === "authenticated") return { ...silentOutcome.account, provider: "threads" };
-  if (silentOutcome.status === "logged_out") return null;
-  throw new AccountProbeIndeterminateError("threads", silentOutcome.reason);
+  throw new AccountProbeIndeterminateError("threads", "strict_passive_only_no_open_tab");
 }

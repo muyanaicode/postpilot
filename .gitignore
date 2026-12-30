@@ -33,3 +33,11 @@ yarn-error.log*
 next-env.d.ts
 
 .idea/
+
+# local generated builds, large video assets, and agent metadata
+/agent/dist/
+/apps/web-postpilot/dist/
+/apps/web-postpilot/node_modules/
+/video/
+/release/
+/.cursor/rules/egc-context.mdc

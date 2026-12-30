@@ -60,7 +60,7 @@ import { getPlatformRateLimitPolicy } from "../../agent/core/rate-limits";
 import PlatformLogo from "./PlatformLogo";
 import WorkspaceCalendar, { type CalendarJob } from "./WorkspaceCalendar";
 
-const DEFAULT_STUDIO_ENDPOINT = "https://studio.pulseagent.io";
+const DEFAULT_STUDIO_ENDPOINT = "https://cast.pulseagent.io";
 const DEFAULT_HYBRID_CLOUD_ORIGIN = "https://cast.pulseagent.io";
 
 interface CloudRunnerStatusView {
@@ -4085,7 +4085,7 @@ export default function WorkspaceAgents({
                 {isZh ? "打开云端社媒矩阵 (/social) ↗" : "Open Cloud Social Matrix ↗"}
               </a>
               <a
-                href={resolveConsoleSuiteUrl({ preferredBrand: consoleBrand, lang: locale, surface: "geo-operator" })}
+                href={resolveConsoleSuiteUrl({ preferredBrand: consoleBrand, lang: locale, surface: "geo-content" })}
                 target="_blank"
                 rel="noopener noreferrer">
                 {isZh ? "打开 GEO 内容运营官 ↗" : "Open GEO Content Operator ↗"}

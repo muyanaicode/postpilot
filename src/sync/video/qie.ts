@@ -424,9 +424,9 @@ export async function VideoQiE(data: SyncData) {
       private async attemptAutoPublish(): Promise<void> {
         // 参考实现按文案精确匹配「发布」;类名匹配仅作兜底
         const publishButton =
-          (Array.from(document.querySelectorAll("button")).find(
-            (button) => button.textContent === "发布",
-          ) as HTMLElement | undefined) ||
+          (Array.from(document.querySelectorAll("button")).find((button) => button.textContent === "发布") as
+            | HTMLElement
+            | undefined) ||
           (document.querySelector('button[class*="publish"], button[class*="submit"]') as HTMLElement | null);
         if (publishButton) {
           console.log("点击企鹅号发布按钮");

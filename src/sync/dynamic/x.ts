@@ -260,16 +260,39 @@ export async function DynamicX(data: SyncData) {
     }
 
     // 自动发布前核对媒体确实已经附着；只看到文件输入完成不等于媒体可用。
+    // 注意：DynamicX 会被 chrome.scripting.executeScript 序列化注入页面执行，
+    // 所有辅助函数必须内联在本函数体内，禁止依赖外部运行时导入。
+    const countAttachedMedia = (scope: Document | Element | null): number => {
+      if (!scope) return 0;
+      const legacyCount = new Set([
+        ...scope.querySelectorAll(
+          '[data-testid="attachments"] img, [data-testid="attachments"] video, [data-testid="videoPlayer"], [data-testid="attachments"] [aria-label="Media"]',
+        ),
+      ]).size;
+      // X 2026 移除了大部分 data-testid；附件预览使用 blob: URL，不会误匹配头像等 https://pbs.twimg.com 图片。
+      const blobMediaCount = new Set([...scope.querySelectorAll('video[src^="blob:"], img[src^="blob:"]')]).size;
+      const removeBtnCount = Array.from(scope.querySelectorAll<HTMLButtonElement>("button[aria-label]")).filter((btn) =>
+        /^(?:Remove|移除|删除|刪除|削除|제거)\s+\S+/i.test((btn.getAttribute("aria-label") ?? "").trim()),
+      ).length;
+      return Math.max(legacyCount, blobMediaCount, removeBtnCount);
+    };
+
+    const hasPendingMediaUpload = (scope: Document | Element | null): boolean => {
+      if (!scope) return false;
+      // 注意：X 2026 的字数圆环进度条使用 [role="progressbar"] 且有文字时常驻存在；
+      // 媒体上传/转码进度条使用原生 <progress> 元素与 uploading/processing aria-label。
+      if (scope.querySelector("progress")) return true;
+      return Array.from(scope.querySelectorAll("[aria-label]")).some((el) =>
+        /正在上传|正在处理|上傳中|處理中|uploading|processing media/i.test(el.getAttribute("aria-label") ?? ""),
+      );
+    };
+
     if (expectedMedia > 0) {
       let attached = 0;
       for (let attempt = 0; attempt < 90; attempt += 1) {
-        attached = new Set([
-          ...(root?.querySelectorAll(
-            '[data-testid="attachments"] img, [data-testid="attachments"] video, [data-testid="videoPlayer"], [data-testid="attachments"] [aria-label="Media"]',
-          ) ?? []),
-        ]).size;
+        attached = countAttachedMedia(root);
         if (attached >= expectedMedia) break;
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        await sleep(1000);
       }
       if (attached < expectedMedia) {
         console.debug(`X media attached ${attached}/${expectedMedia}; skipping auto-publish`);
@@ -280,20 +303,27 @@ export async function DynamicX(data: SyncData) {
     // 判断是否自动发布
     if (!data.isAutoPublish) return { postpilotPrepared: true };
 
-    // X 在视频上传/处理期间通过 aria-disabled 禁用发帖按钮。
-    // 轮询到连续两次可用后再点击，避免大文件还没处理完就点。
-    const findPostButton = () =>
-      Array.from(
+    // X 在视频上传/处理期间通过 disabled/aria-disabled 或 progress 元素阻止发布。
+    // 轮询到上传/转码结束且按钮连续两次可用后再点击，避免大文件还没处理完就点。
+    const isEnabledButton = (button: HTMLButtonElement) =>
+      button.getAttribute("aria-disabled") !== "true" && !button.disabled;
+
+    const findPostButton = () => {
+      if (hasPendingMediaUpload(root)) return undefined;
+      const byTestId = Array.from(
         root.querySelectorAll<HTMLButtonElement>('[data-testid="tweetButtonInline"], [data-testid="tweetButton"]'),
-      ).find((button) => button.getAttribute("aria-disabled") !== "true" && !button.disabled) ??
-      Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
+      ).find(isEnabledButton);
+      if (byTestId) return byTestId;
+      const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).filter(isEnabledButton);
+      const exactMatch = buttons.find((button) => /^(?:发帖|发布|發佈|Post)$/i.test((button.textContent ?? "").trim()));
+      if (exactMatch) return exactMatch;
+      return buttons.find(
         (button) =>
-          (button.textContent?.includes("发帖") ||
-            button.textContent?.includes("Post") ||
-            button.textContent?.includes("發佈")) &&
-          button.getAttribute("aria-disabled") !== "true" &&
-          !button.disabled,
+          button.textContent?.includes("发帖") ||
+          button.textContent?.includes("Post") ||
+          button.textContent?.includes("發佈"),
       );
+    };
 
     let readyChecks = 0;
     let publishButton: HTMLButtonElement | undefined;
@@ -305,7 +335,7 @@ export async function DynamicX(data: SyncData) {
       } else {
         readyChecks = 0;
       }
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await sleep(2000);
     }
 
     if (!publishButton || readyChecks < 2) {
@@ -318,13 +348,31 @@ export async function DynamicX(data: SyncData) {
     // Only a platform-side signal counts as published. The old check looked for
     // the composer textarea, but X's home page also has an inline composer, so
     // that signal both false-positived and false-negatived. On /home the path
-    // does not change, so a toast is required there.
+    // does not change, so a toast/status signal is required there.
     let published = false;
+    let postpilotUrl: string | undefined;
+    const statusPathRe = /^\/[^/]+\/status\/\d+/;
+    const sentToastRe =
+      /your post was sent|post was sent|was sent|帖子已发送|帖子已發送|已发送|已發送|發佈成功|发布成功/i;
     for (let attempt = 0; attempt < 30; attempt += 1) {
-      const toast = document.querySelector('[data-testid="toast"]')?.textContent ?? "";
-      const changedToHome = startedPath.startsWith("/compose/") && location.pathname === "/home";
-      if (changedToHome || /sent|posted|published|已发送|已發送|發佈成功|发布成功/i.test(toast)) {
+      const noticeNodes = Array.from(
+        document.querySelectorAll('[data-testid="toast"], [role="status"], [role="alert"]'),
+      );
+      const noticeText = noticeNodes.map((n) => n.textContent ?? "").join(" ");
+      const statusLink = noticeNodes
+        .map((n) => n.querySelector('a[href*="/status/"]'))
+        .find((el): el is HTMLAnchorElement => el instanceof HTMLAnchorElement);
+      const changedToHome =
+        startedPath.startsWith("/compose/") && (location.pathname === "/home" || statusPathRe.test(location.pathname));
+      if (changedToHome || sentToastRe.test(noticeText)) {
         published = true;
+        if (statusPathRe.test(location.pathname)) {
+          postpilotUrl = location.href;
+        } else if (statusLink?.getAttribute("href")) {
+          try {
+            postpilotUrl = new URL(statusLink.getAttribute("href")!, location.origin).toString();
+          } catch {}
+        }
         break;
       }
       await sleep(1000);
@@ -333,7 +381,12 @@ export async function DynamicX(data: SyncData) {
       console.debug("X publish outcome was not confirmed; leaving the target for review");
       return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_unconfirmed" };
     }
-    return { postpilotPrepared: true, postpilotPublished: true, postpilotReason: "published_confirmed" };
+    return {
+      postpilotPrepared: true,
+      postpilotPublished: true,
+      ...(postpilotUrl ? { postpilotUrl } : {}),
+      postpilotReason: "published_confirmed",
+    };
   } catch (error) {
     console.error("X 发布过程中出错:", error);
     return {

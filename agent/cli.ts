@@ -88,6 +88,11 @@ import {
   bridgeWeChatMpGetConfig,
   bridgeWeChatMpPublish,
   bridgeWeChatMpSaveConfig,
+  bridgeWeComMomentsDeleteConfig,
+  bridgeWeComMomentsGetConfig,
+  bridgeWeComMomentsListStaff,
+  bridgeWeComMomentsPublish,
+  bridgeWeComMomentsSaveConfig,
   bridgeWorkspaceUi,
 } from "./bridge/client.js";
 import {
@@ -506,6 +511,9 @@ async function main() {
         "extension-reload",
         "wechat-mp-config",
         "wechat-mp-publish",
+        "wecom-moments-config",
+        "wecom-moments-staff",
+        "wecom-moments-publish",
         "official-api-config",
         "official-api-publish",
         "official-api:health",
@@ -571,7 +579,7 @@ async function main() {
         ai: "local-byok-or-rule-fallback",
         iam: "rfc8628-device-flow",
         recipes: "ed25519-cloud",
-        engines: ["dom-recipe", "biliup", "cdp", "wechat-mp-api", "official-apis-8"],
+        engines: ["dom-recipe", "biliup", "cdp", "wechat-mp-api", "wecom-moments-api", "official-apis-8"],
         drafts: "bridge",
         publish: "bridge",
         accounts: "bridge",
@@ -2123,6 +2131,23 @@ async function main() {
   if (command === "wechat-mp-publish") {
     const data = await readInput(values);
     return await bridgeWeChatMpPublish(data);
+  }
+  if (command === "wecom-moments-config") {
+    const data = await readOptionalInput(values);
+    if (Object.keys(data).length === 0) {
+      return await bridgeWeComMomentsGetConfig();
+    }
+    if (data.delete === true) {
+      return await bridgeWeComMomentsDeleteConfig();
+    }
+    return await bridgeWeComMomentsSaveConfig(data);
+  }
+  if (command === "wecom-moments-staff") {
+    return await bridgeWeComMomentsListStaff();
+  }
+  if (command === "wecom-moments-publish") {
+    const data = await readInput(values);
+    return await bridgeWeComMomentsPublish(data);
   }
   if (command === "official-api-config") {
     const data = await readOptionalInput(values);

@@ -1,6 +1,7 @@
 import { commitDraft } from "~drafts/storage";
 import type { Draft } from "~drafts/types";
 import { ruleAdaptAll } from "~postpilot/ai";
+import { resolveAccountKeyForPlatformName } from "~postpilot/connected-accounts";
 import { STAGED_DRAFT_STORAGE_KEY } from "~postpilot/gtm";
 import { LocalizedError, uiError } from "~postpilot/i18n";
 import { mergePreparedPlatformAssets } from "~postpilot/platform-assets";
@@ -25,7 +26,6 @@ import {
   getPlatformInfos,
   getPublishTargets,
 } from "~sync/common";
-import QuantumEntanglementKeepAlive from "../utils/keep-alive";
 import { imageGenMessageHandler } from "./services/image-gen";
 import {
   dispatchRemoteProfilePublish,
@@ -53,10 +53,38 @@ const publicationRecovery = recoverInterruptedPublications(Date.now());
 void publicationRecovery.catch((error) =>
   console.error("PostPilot publication recovery failed", error instanceof Error ? error.name : "Error"),
 );
-startLocalBridge({
-  publish: (data, sourceWindowId) => startPublicationDelivery(data, { sourceWindowId, internal: true }),
-  getWorkerWindowId: getOrCreatePublishWorkerWindow,
-});
+const BUILD_CHANNEL = process.env.PLASMO_PUBLIC_BUILD_CHANNEL || "dev";
+const PROFILE_TIER_STORAGE_KEY = "postpilot.profile.tier";
+const DOM_BLOCKED_PUBLISH_PLATFORMS = new Set(["facebook", "instagram", "threads", "linkedin"]);
+
+function isDomPublishBlocked(platformName: string): boolean {
+  const key = resolveAccountKeyForPlatformName(platformName);
+  return DOM_BLOCKED_PUBLISH_PLATFORMS.has(key) || DOM_BLOCKED_PUBLISH_PLATFORMS.has(platformName.trim().toLowerCase());
+}
+
+async function startGuardedBackgroundLoops(): Promise<void> {
+  let profileTier: string | undefined;
+  try {
+    const bag = await chrome.storage.local.get(PROFILE_TIER_STORAGE_KEY);
+    if (typeof bag?.[PROFILE_TIER_STORAGE_KEY] === "string") {
+      profileTier = bag[PROFILE_TIER_STORAGE_KEY];
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  if (BUILD_CHANNEL === "dev" && profileTier === "main") {
+    console.error("[postpilot][ALERT] Refusing to start dev build background loops on main profile.");
+    await chrome.action?.setBadgeBackgroundColor?.({ color: "#dc2626" }).catch(() => undefined);
+    await chrome.action?.setBadgeText?.({ text: "DEV!" }).catch(() => undefined);
+    await chrome.action?.setTitle?.({ title: "PostPilot DEV build blocked on main profile" }).catch(() => undefined);
+    return;
+  }
+  startLocalBridge({
+    publish: (data, sourceWindowId) => startPublicationDelivery(data, { sourceWindowId, internal: true }),
+    getWorkerWindowId: getOrCreatePublishWorkerWindow,
+  });
+  await startSessionKeeper();
+}
 
 chrome.runtime.onInstalled.addListener((object) => {
   if (object.reason === chrome.runtime.OnInstalledReason.INSTALL) {
@@ -167,6 +195,31 @@ export async function startPublicationDelivery(
     throw uiError("wsPublicationInvalid");
   }
   let data: SyncData = { ...input };
+  const blockedPlatforms: string[] = [];
+  const allowedPlatforms: SyncDataPlatform[] = [];
+  for (const plat of data.platforms) {
+    const name = typeof plat?.name === "string" ? plat.name : "";
+    if (name && isDomPublishBlocked(name)) {
+      blockedPlatforms.push(name);
+    } else {
+      allowedPlatforms.push(plat);
+    }
+  }
+  if (blockedPlatforms.length > 0) {
+    console.warn(
+      "[postpilot] Blocked Meta/LinkedIn DOM injection in startPublicationDelivery; connect Official OAuth API instead:",
+      blockedPlatforms.join(", "),
+    );
+  }
+  if (!allowedPlatforms.length) {
+    return {
+      status: "received",
+      taskId: data.publication?.id,
+      failedPlatforms: blockedPlatforms,
+      extensionId: chrome.runtime.id,
+    };
+  }
+  data = { ...data, platforms: allowedPlatforms };
   // Never bounce a Bridge-dispatched job back to /v1/extension/publish-profile:
   // Bridge already resolved and routed it to this exact browser session.
   if (options.internal && !data.publication?.bridge) {
@@ -288,7 +341,7 @@ export async function startPublicationDelivery(
       return {
         status: "received",
         taskId: data.publication?.id,
-        failedPlatforms: [],
+        failedPlatforms: blockedPlatforms,
         extensionId: chrome.runtime.id,
       };
     } catch (error) {
@@ -525,10 +578,5 @@ const defaultMessageHandler = (request, sender: chrome.runtime.MessageSender, se
 };
 // Message Handler || 消息处理器 || END
 
-// Keep Alive || 保活机制 || START
-const quantumKeepAlive = new QuantumEntanglementKeepAlive();
-quantumKeepAlive.startEntanglementProcess();
-// Keep Alive || 保活机制 || END
-
-// PostPilot：平台登录态保活与掉线提示
-startSessionKeeper();
+// PostPilot：受 BUILD_CHANNEL 守卫的后台循环（含 6 小时会话保活与本地 Bridge）
+void startGuardedBackgroundLoops();

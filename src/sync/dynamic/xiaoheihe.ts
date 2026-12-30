@@ -105,7 +105,9 @@ export async function DynamicXiaoheihe(data: SyncData) {
       // 参考实现：等待图片上传完成（进度条消失）再继续
       await new Promise((resolve) => setTimeout(resolve, 2000));
       for (let attempt = 0; attempt < 30; attempt++) {
-        const uploadingProgress = document.querySelector(".hb-cpt__progress.editor-image-wrapper__box-uploading-progess");
+        const uploadingProgress = document.querySelector(
+          ".hb-cpt__progress.editor-image-wrapper__box-uploading-progess",
+        );
         if (!uploadingProgress) break;
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }

@@ -1,7 +1,17 @@
 // Draft Manager — Auto-save, Version History, Crash Recovery
 
-import type { Draft, DraftStatus, DraftVersion, RecoveryState } from "./types";
-import { saveDraft, getDraft, listDrafts, deleteDraft, saveVersion, getVersions, saveRecovery, getRecovery, clearRecovery } from "./storage";
+import {
+  clearRecovery,
+  deleteDraft,
+  getDraft,
+  getRecovery,
+  getVersions,
+  listDrafts,
+  saveDraft,
+  saveRecovery,
+  saveVersion,
+} from "./storage";
+import type { Draft, DraftVersion, RecoveryState } from "./types";
 
 const AUTOSAVE_DELAY = 500; // ms
 const MAX_VERSIONS = 50;
@@ -38,11 +48,7 @@ export async function createDraft(
   return draft;
 }
 
-export async function updateDraft(
-  id: string,
-  updates: Partial<Draft>,
-  changeSummary?: string,
-): Promise<Draft> {
+export async function updateDraft(id: string, updates: Partial<Draft>, changeSummary?: string): Promise<Draft> {
   const draft = await getDraft(id);
   if (!draft) throw new Error(`Draft not found: ${id}`);
 
@@ -51,7 +57,10 @@ export async function updateDraft(
   Object.assign(draft, updates, { updatedAt: Date.now() });
 
   // Save version if content changed
-  if (updates.content !== undefined && updates.content !== oldContent || updates.title !== undefined && updates.title !== oldTitle) {
+  if (
+    (updates.content !== undefined && updates.content !== oldContent) ||
+    (updates.title !== undefined && updates.title !== oldTitle)
+  ) {
     const versions = await getVersions(id);
     if (versions.length >= MAX_VERSIONS) {
       // Keep only latest MAX_VERSIONS - 1
@@ -112,12 +121,16 @@ export async function restoreVersion(draftId: string, version: number): Promise<
   const versions = await getVersions(draftId);
   const v = versions.find((ver) => ver.version === version);
   if (!v) throw new Error(`Version ${version} not found for draft ${draftId}`);
-  return updateDraft(draftId, {
-    title: v.title,
-    content: v.content,
-    tags: v.tags,
-    variants: v.variants,
-  }, `Restored from version ${version}`);
+  return updateDraft(
+    draftId,
+    {
+      title: v.title,
+      content: v.content,
+      tags: v.tags,
+      variants: v.variants,
+    },
+    `Restored from version ${version}`,
+  );
 }
 
 export async function checkRecovery(): Promise<RecoveryState | undefined> {

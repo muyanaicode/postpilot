@@ -1,7 +1,7 @@
 {
   "name": "PostPilot Agent",
   "description": "PostPilot v1.1 多渠道适配、Ed25519 云端签名 DOM Recipes 热更新、静默排期发布与 CDP/biliup 双引擎调度",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "url": "http://127.0.0.1:8796",
   "capabilities": {
     "streaming": false,
@@ -128,6 +128,12 @@
       "name": "素材草稿包与本地媒体库",
       "description": "管理可复用发布素材包与 SHA-256 去重媒体库，支持最少使用优先智能选包与达上限自动归档",
       "tags": ["materials", "media-library", "cow", "dedup"]
+    },
+    {
+      "id": "wecom-moments-publish",
+      "name": "企业微信官方客户朋友圈发布",
+      "description": "通过企业微信官方 API 向全部或指定员工推送客户朋友圈图文/短视频任务（零模拟个人微信）",
+      "tags": ["wecom", "moments", "scrm", "official-api"]
     },
     {
       "id": "brand-voice-and-style-memory",

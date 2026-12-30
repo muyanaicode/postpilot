@@ -6,6 +6,8 @@ const ALARM = "postpilot.sessions";
 const PERIOD_MIN = 6 * 60; // ponytail: 固定 6 小时；平台会话更短时再按平台配置
 export const SESSIONS_KEY = "postpilot.sessions";
 const storage = new Storage({ area: "local" });
+let sessionAlarmBound = false;
+let sessionCheckInFlight: Promise<SessionStatus> | null = null;
 
 export interface SessionStatus {
   checkedAt: number;
@@ -14,26 +16,38 @@ export interface SessionStatus {
 }
 
 export async function checkSessions(): Promise<SessionStatus> {
-  const before = Object.keys((await getAllAccountInfo()) ?? {});
-  const { errors, unconfirmed } = await refreshAllAccountInfo();
-  const status = {
-    checkedAt: Date.now(),
-    lost: before.filter((key) => unconfirmed.includes(key)),
-    unavailable: before.filter((key) => key in errors && !unconfirmed.includes(key)),
-  };
-  await storage.set(SESSIONS_KEY, status);
-  await chrome.action.setBadgeBackgroundColor({ color: "#dc2626" });
-  const count = status.lost.length + status.unavailable.length;
-  await chrome.action.setBadgeText({ text: count ? String(count) : "" });
-  await chrome.action.setTitle({
-    title: count ? chrome.i18n.getMessage("wsSessionAccountsReview", [String(count)]) : "PostPilot",
+  if (sessionCheckInFlight) return sessionCheckInFlight;
+  sessionCheckInFlight = (async () => {
+    const before = Object.keys((await getAllAccountInfo()) ?? {});
+    const { errors, unconfirmed } = await refreshAllAccountInfo();
+    const status = {
+      checkedAt: Date.now(),
+      lost: before.filter((key) => unconfirmed.includes(key)),
+      unavailable: before.filter((key) => key in errors && !unconfirmed.includes(key)),
+    };
+    await storage.set(SESSIONS_KEY, status);
+    await chrome.action.setBadgeBackgroundColor({ color: "#dc2626" });
+    const count = status.lost.length + status.unavailable.length;
+    await chrome.action.setBadgeText({ text: count ? String(count) : "" });
+    await chrome.action.setTitle({
+      title: count ? chrome.i18n.getMessage("wsSessionAccountsReview", [String(count)]) : "PostPilot",
+    });
+    return status;
+  })().finally(() => {
+    sessionCheckInFlight = null;
   });
-  return status;
+  return sessionCheckInFlight;
 }
 
-export function startSessionKeeper() {
-  chrome.alarms.create(ALARM, { periodInMinutes: PERIOD_MIN, delayInMinutes: 1 });
-  chrome.alarms.onAlarm.addListener((a) => {
-    if (a.name === ALARM) checkSessions().catch((e) => console.error("session check failed", e));
-  });
+export async function startSessionKeeper(): Promise<void> {
+  if (!sessionAlarmBound) {
+    sessionAlarmBound = true;
+    chrome.alarms.onAlarm.addListener((a) => {
+      if (a.name === ALARM) void checkSessions().catch((e) => console.error("session check failed", e));
+    });
+  }
+  const existing = await chrome.alarms.get(ALARM);
+  if (!existing) {
+    chrome.alarms.create(ALARM, { periodInMinutes: PERIOD_MIN, delayInMinutes: PERIOD_MIN });
+  }
 }

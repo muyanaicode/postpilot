@@ -175,9 +175,13 @@ export async function ArticleWoshipm(data: SyncData) {
 
     const copyright = document.querySelector('input[type="checkbox"][name="copyright"]') as HTMLInputElement | null;
     copyright?.click();
-    const copyrightOther = document.querySelector('input[type="checkbox"][name="copyright_other"]') as HTMLInputElement | null;
+    const copyrightOther = document.querySelector(
+      'input[type="checkbox"][name="copyright_other"]',
+    ) as HTMLInputElement | null;
     copyrightOther?.click();
-    const copyrightPm = document.querySelector('input[type="checkbox"][name="copyright_pm"]') as HTMLInputElement | null;
+    const copyrightPm = document.querySelector(
+      'input[type="checkbox"][name="copyright_pm"]',
+    ) as HTMLInputElement | null;
     copyrightPm?.click();
 
     const coverUploaded = await uploadCover(cover);

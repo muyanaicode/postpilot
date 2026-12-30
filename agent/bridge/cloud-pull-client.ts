@@ -17,7 +17,7 @@ import {
   listCoreChannelIds,
   resolveCoreChannelId,
 } from "../core/top18-channels.js";
-import { type XUrlLinkMode, isLinkedInDomInjectionBlocked } from "../engines/hybrid-router.js";
+import { type XUrlLinkMode, banProtectionReason } from "../engines/hybrid-router.js";
 import { resolvePostPilotHome } from "../engines/wechat-mp.js";
 
 export const DEFAULT_CLOUD_CONTROL_ORIGIN = "https://cast.pulseagent.io" as const;
@@ -65,8 +65,10 @@ export function maskCloudApiKey(apiKey: string): string {
   return `${trimmed.slice(0, 4)}****${trimmed.slice(-4)}`;
 }
 
+const EXCLUDED_RUNNER_CHANNELS = new Set<CoreChannelId>(["linkedin", "facebook", "instagram", "threads"]);
+
 export function defaultRunnerChannels(): CoreChannelId[] {
-  return listCoreChannelIds().filter((c) => c !== "linkedin");
+  return listCoreChannelIds().filter((c) => !EXCLUDED_RUNNER_CHANNELS.has(c));
 }
 
 export async function saveCloudRunnerConfig(input: {
@@ -88,7 +90,7 @@ export async function saveCloudRunnerConfig(input: {
   }-companion`;
   const runnerId = String(input.runnerId || "").trim() || defaultId;
   const filteredChannels = (input.channels?.length ? input.channels : defaultRunnerChannels()).filter(
-    (c): c is CoreChannelId => isCoreChannel(c) && c !== "linkedin",
+    (c): c is CoreChannelId => isCoreChannel(c) && !EXCLUDED_RUNNER_CHANNELS.has(c),
   );
   const channels = filteredChannels.length > 0 ? filteredChannels : defaultRunnerChannels();
   const cfg: CloudRunnerConfig = {
@@ -126,7 +128,9 @@ export async function readCloudRunnerConfig(): Promise<CloudRunnerConfig | null>
     if (typeof raw.origin !== "string" || !raw.origin.trim()) return null;
     if (typeof raw.runnerId !== "string" || !raw.runnerId.trim()) return null;
     const channels = Array.isArray(raw.channels)
-      ? raw.channels.filter((c): c is CoreChannelId => typeof c === "string" && isCoreChannel(c) && c !== "linkedin")
+      ? raw.channels.filter(
+          (c): c is CoreChannelId => typeof c === "string" && isCoreChannel(c) && !EXCLUDED_RUNNER_CHANNELS.has(c),
+        )
       : defaultRunnerChannels();
     return {
       schema: "postpilot.cloud-runner/v1",
@@ -657,9 +661,13 @@ export class CloudPullClient {
       throw new Error("CLOUD_RESIDENTIAL_CHANNEL_REQUIRED");
     }
     const coreId = resolveCoreChannelId(channelRaw) ?? channelRaw.toLowerCase();
-    if (isLinkedInDomInjectionBlocked(coreId, this.env)) {
+    const slotBlock = banProtectionReason(coreId, this.env);
+    if (slotBlock) {
+      const isMeta = slotBlock === "meta_dom_blocked_ban_protection";
       throw new Error(
-        "LINKEDIN_DOM_BLOCKED_BAN_PROTECTION: LinkedIn browser/container automation is blocked by default. Connect LinkedIn Official OAuth API instead.",
+        isMeta
+          ? "META_DOM_BLOCKED_BAN_PROTECTION: Meta browser/container automation is blocked by default. Connect Official Meta Graph / Threads OAuth API instead."
+          : "LINKEDIN_DOM_BLOCKED_BAN_PROTECTION: LinkedIn browser/container automation is blocked by default. Connect LinkedIn Official OAuth API instead.",
       );
     }
     const accountLabel = input.accountLabel?.trim() || `${coreId}-residential-slot`;
@@ -885,19 +893,19 @@ export class CloudPullClient {
       return { processed: false, pollAfterMs: defaultPoll };
     }
 
-    // Hard safety invariant: refuse any LinkedIn DOM job leased to Channel B unless explicitly opted in.
-    if (
-      isLinkedInDomInjectionBlocked(job.channel, this.env) ||
-      isLinkedInDomInjectionBlocked(job.legacyPlatformKey, this.env)
-    ) {
+    // Hard safety invariant: refuse any LinkedIn or Meta DOM job leased to Channel B unless explicitly opted in.
+    const jobBlock = banProtectionReason(job.channel, this.env) ?? banProtectionReason(job.legacyPlatformKey, this.env);
+    if (jobBlock) {
+      const isMeta = jobBlock === "meta_dom_blocked_ban_protection";
       await this.reportJob(
         job.id,
         {
           leaseToken: job.leaseToken,
           outcome: "failed",
-          errorCode: "LINKEDIN_DOM_BLOCKED_BAN_PROTECTION",
-          errorMessage:
-            "Refused LinkedIn browser DOM execution on local companion runner to prevent account fingerprint bans. Route via Channel A Official OAuth.",
+          errorCode: isMeta ? "META_DOM_BLOCKED_BAN_PROTECTION" : "LINKEDIN_DOM_BLOCKED_BAN_PROTECTION",
+          errorMessage: isMeta
+            ? "Refused Meta browser DOM execution on local companion runner to prevent Accounts Center cascade bans. Route via Channel A Official OAuth."
+            : "Refused LinkedIn browser DOM execution on local companion runner to prevent account fingerprint bans. Route via Channel A Official OAuth.",
           retryable: false,
         },
         { signal },

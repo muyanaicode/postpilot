@@ -26,13 +26,22 @@ import {
   resolveCoreChannelId,
 } from "../core/top18-channels.js";
 import {
+  assertPlatformAllowed,
+  banProtectionReason,
   detectExternalUrls,
+  isDomInjectionBanProtected,
   isLinkedInDomInjectionBlocked,
+  isMetaDomInjectionBlocked,
   routePublishExecution,
   shouldFallbackToBrowserForProvider,
   stripUrlsToFirstComment,
 } from "../engines/hybrid-router.js";
-import { executeLocalOfficialApiPublish } from "../engines/official-apis.js";
+import {
+  checkOfficialApiHealth,
+  classifyPlatformError,
+  executeLocalOfficialApiPublish,
+  saveLocalOfficialApiConfig,
+} from "../engines/official-apis.js";
 
 let tempHome = "";
 let sampleCover = "";
@@ -149,6 +158,76 @@ describe("LinkedIn Ban Protection", () => {
     const tickRes = await sched.tick();
     assert.equal(tickRes.status, "paused_human_action");
     assert.equal(tickRes.reason, "linkedin_dom_blocked_ban_protection");
+    assert.equal(browserCalls, 0);
+  });
+});
+
+describe("Meta Family Ban Protection", () => {
+  it("forces Instagram, Facebook, and Threads to Channel A with fallbackToBrowser=false and DOM blocked by default", () => {
+    for (const plat of ["DYNAMIC_INSTAGRAM", "DYNAMIC_FACEBOOK", "DYNAMIC_THREADS"]) {
+      const configured = routePublishExecution({
+        platform: plat,
+        content: "Meta product update",
+        officialApiConfigured: true,
+        env: {},
+      });
+      assert.equal(configured.tier, "channel_a_cloud_oauth");
+      assert.equal(configured.strategy, "official_api");
+      assert.equal(configured.allowDomInjection, false);
+      assert.equal(configured.fallbackToBrowser, false);
+      assert.equal(configured.metaProtected, true);
+      assert.equal(configured.reason, "meta_forced_official_api");
+
+      const unconfigured = routePublishExecution({
+        platform: plat,
+        content: "Meta product update",
+        officialApiConfigured: false,
+        env: {},
+      });
+      assert.equal(unconfigured.strategy, "blocked_requires_official_api");
+      assert.equal(unconfigured.allowDomInjection, false);
+      assert.equal(unconfigured.fallbackToBrowser, false);
+      assert.equal(unconfigured.reason, "meta_dom_blocked_ban_protection");
+      assert.equal(isMetaDomInjectionBlocked(plat, {}), true);
+      assert.equal(isDomInjectionBanProtected(plat, {}), true);
+      assert.equal(banProtectionReason(plat, {}), "meta_dom_blocked_ban_protection");
+      assert.equal(isMetaDomInjectionBlocked(plat, { POSTPILOT_ALLOW_UNSAFE_META_DOM: "1" }), false);
+    }
+
+    for (const prov of ["instagram", "facebook", "threads"]) {
+      assert.equal(shouldFallbackToBrowserForProvider(prov, true, {}), false);
+      assert.equal(shouldFallbackToBrowserForProvider(prov, true, { POSTPILOT_ALLOW_UNSAFE_META_DOM: "1" }), true);
+    }
+  });
+
+  it("blocks Meta DOM extension dispatch in AutonomousDripScheduler by default", async () => {
+    await rm(join(tempHome, "autonomous-queue.json"), { force: true });
+    Reflect.deleteProperty(process.env, "POSTPILOT_ALLOW_UNSAFE_META_DOM");
+    let browserCalls = 0;
+    const sched = new AutonomousDripScheduler({
+      isExtensionConnected: () => true,
+      isWeChatMpConfigured: async () => false,
+      isOfficialApiConfigured: async () => false,
+      dispatchBrowserPublish: async () => {
+        browserCalls += 1;
+        return { ok: true, taskId: "should_not_run_meta", targetStatus: "confirmed_published" };
+      },
+      nowMs: () => Date.parse("2026-12-25T10:00:00Z"),
+      pacingMs: 0,
+    });
+    await sched.enqueue({
+      scheduledPublishTime: Date.parse("2026-12-25T10:00:00Z"),
+      platforms: ["DYNAMIC_INSTAGRAM", "DYNAMIC_FACEBOOK", "DYNAMIC_THREADS"],
+      content: "Never inject Meta DOM by default",
+    });
+
+    const r1 = await sched.tick();
+    const r2 = await sched.tick();
+    const r3 = await sched.tick();
+    for (const res of [r1, r2, r3]) {
+      assert.equal(res.status, "paused_human_action");
+      assert.equal(res.reason, "meta_dom_blocked_ban_protection");
+    }
     assert.equal(browserCalls, 0);
   });
 });
@@ -509,6 +588,9 @@ describe("Cloud Control Plane Pull-Worker Client Contract", () => {
     assert.equal(saved.apiKeyMasked, "cwn_****7654");
     assert.equal(JSON.stringify(saved).includes(rawSecret), false);
     assert.equal(saved.channels.includes("linkedin"), false);
+    assert.equal(saved.channels.includes("facebook"), false);
+    assert.equal(saved.channels.includes("instagram"), false);
+    assert.equal(saved.channels.includes("threads"), false);
 
     const fileStat = await stat(cloudRunnerConfigPath());
     assert.equal(fileStat.mode & 0o777, 0o600, "cloud-runner.json must be strictly 0600");
@@ -608,12 +690,25 @@ describe("3-Tier Hybrid Router & Channel C Cloud Static Residential IP Container
       hasActiveResidentialSlot: true,
       localExtensionOnline: false,
       officialApiConfigured: true,
+      env: { POSTPILOT_ALLOW_AUTO_OFFLINE_CLOUD_FAILOVER: "1" },
     });
     assert.equal(channelCOfflineFailover.tier, "channel_c_cloud_residential");
     assert.equal(channelCOfflineFailover.strategy, "cloud_residential");
     assert.equal(channelCOfflineFailover.linkHandlingMode, "route_cloud_residential");
     assert.equal(channelCOfflineFailover.estimatedTaxSavedUsd, 0.2);
     assert.equal(channelCOfflineFailover.offlineFailoverUsed, true);
+
+    const channelCOfflineBlockedByDefault = routePublishExecution({
+      platform: "DYNAMIC_X",
+      content: "3 AM launch post https://cast.pulseagent.io",
+      executionPreference: "auto",
+      hasActiveResidentialSlot: true,
+      localExtensionOnline: false,
+      officialApiConfigured: true,
+      env: {},
+    });
+    assert.equal(channelCOfflineBlockedByDefault.tier, "channel_b_local_extension");
+    assert.equal(channelCOfflineBlockedByDefault.offlineFailoverUsed, undefined);
 
     const channelBOnline = routePublishExecution({
       platform: "DYNAMIC_X",
@@ -660,9 +755,26 @@ describe("3-Tier Hybrid Router & Channel C Cloud Static Residential IP Container
         executionPreference: "auto",
         hasActiveResidentialSlot: true,
         localExtensionOnline: false,
+        env: { POSTPILOT_ALLOW_AUTO_OFFLINE_CLOUD_FAILOVER: "1" },
       });
       assert.equal(offlineFailover.tier, "channel_c_cloud_residential", `${plat} offline failover to Channel C`);
       assert.equal(offlineFailover.offlineFailoverUsed, true);
+
+      const offlineDefaultDisabled = routePublishExecution({
+        platform: plat,
+        content: "3 AM unattended post",
+        scheduledAtMs: overTwoHours,
+        nowMs,
+        executionPreference: "auto",
+        hasActiveResidentialSlot: true,
+        localExtensionOnline: false,
+        env: {},
+      });
+      assert.equal(
+        offlineDefaultDisabled.tier,
+        "channel_b_local_extension",
+        `${plat} auto offline failover must default off`,
+      );
 
       const onlineLocal = routePublishExecution({
         platform: plat,
@@ -850,5 +962,67 @@ describe("3-Tier Hybrid Router & Channel C Cloud Static Residential IP Container
     assert.ok(seen.some((r) => r.method === "GET" && r.path === "/api/v1/residential-slots?channel=rednote"));
     assert.ok(seen.some((r) => r.method === "POST" && r.path === "/api/v1/residential-slots"));
     assert.ok(seen.some((r) => r.method === "POST" && r.path === "/api/v1/routing/preview"));
+  });
+
+  it("enforces assertPlatformAllowed, disables browser fallback on 429/403, and exchanges Meta fb_exchange_token", async () => {
+    assert.deepEqual(assertPlatformAllowed("DYNAMIC_LINKEDIN", {}), {
+      allowed: false,
+      reason: "linkedin_dom_blocked_ban_protection",
+    });
+    assert.deepEqual(assertPlatformAllowed("DYNAMIC_INSTAGRAM", {}), {
+      allowed: false,
+      reason: "meta_dom_blocked_ban_protection",
+    });
+    assert.deepEqual(assertPlatformAllowed("DYNAMIC_FACEBOOK", {}), {
+      allowed: false,
+      reason: "meta_dom_blocked_ban_protection",
+    });
+    assert.deepEqual(assertPlatformAllowed("DYNAMIC_THREADS", {}), {
+      allowed: false,
+      reason: "meta_dom_blocked_ban_protection",
+    });
+    assert.deepEqual(assertPlatformAllowed("DYNAMIC_X", {}), { allowed: true, reason: null });
+
+    const err429 = classifyPlatformError(429, "Too Many Requests");
+    assert.equal(err429.category, "rate_limit");
+    assert.equal(err429.fallbackToBrowser, false);
+
+    const err403Policy = classifyPlatformError(403, "violates policy");
+    assert.equal(err403Policy.category, "platform_policy");
+    assert.equal(err403Policy.fallbackToBrowser, false);
+
+    const err403Plain = classifyPlatformError(403, "Access denied");
+    assert.equal(err403Plain.category, "platform_policy");
+    assert.equal(err403Plain.fallbackToBrowser, false);
+
+    // fb_exchange_token exchange for expiring Meta token
+    let exchangeUrl = "";
+    const metaSave = await saveLocalOfficialApiConfig({
+      id: "facebook:api:exchange-test",
+      provider: "facebook",
+      clientId: "meta_app_123",
+      clientSecret: "meta_secret_456",
+      accessToken: "short_lived_tok_789",
+      tokenExpiresAtMs: Date.now() + 60_000,
+      pageId: "1234567890",
+      verify: false,
+    });
+    assert.equal(metaSave.saved, true);
+    const health = await checkOfficialApiHealth({
+      provider: "facebook",
+      accountId: "facebook:api:exchange-test",
+      fetchFn: async (input) => {
+        exchangeUrl = typeof input === "string" ? input : "href" in input ? input.href : input.url;
+        return new Response(JSON.stringify({ access_token: "long_lived_meta_tok_999", expires_in: 5184000 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    assert.equal(health.refreshedCount, 1);
+    assert.match(exchangeUrl, /grant_type=fb_exchange_token/);
+    assert.match(exchangeUrl, /client_id=meta_app_123/);
+    assert.match(exchangeUrl, /client_secret=meta_secret_456/);
+    assert.match(exchangeUrl, /fb_exchange_token=short_lived_tok_789/);
   });
 });

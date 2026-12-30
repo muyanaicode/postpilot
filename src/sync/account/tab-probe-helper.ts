@@ -2,6 +2,7 @@
 // (e.g. YouTube Studio, LinkedIn, Kuaishou, RedNote Creator) when Service Worker fetch
 // cannot read client-rendered user state or signed API headers.
 import type { AccountInfo } from "~sync/common";
+import { detectRiskSignal, isStrictAntiAutomationUrl } from "./probe-policy";
 
 export type TabExtractedAccount = {
   accountId?: string;
@@ -10,6 +11,7 @@ export type TabExtractedAccount = {
   profileUrl?: string;
   description?: string;
   loggedOut?: boolean;
+  riskReason?: string;
 } | null;
 
 export interface SilentTabProbeOptions {
@@ -23,6 +25,7 @@ export interface SilentTabProbeOptions {
 export type SilentTabProbeOutcome =
   | { status: "authenticated"; account: AccountInfo }
   | { status: "logged_out" }
+  | { status: "risk_blocked"; reason: string }
   | { status: "indeterminate"; reason: string };
 
 export class AccountProbeIndeterminateError extends Error {
@@ -166,11 +169,18 @@ export async function probeOpenTabAccountDetailed(
     const tabs = await chrome.tabs.query({ url: urlPatterns });
     const candidate = tabs.find((tab) => typeof tab.id === "number" && tab.status === "complete") ?? tabs[0];
     if (!candidate?.id) return { status: "indeterminate", reason: "no_open_tab" };
+    const urlRisk = detectRiskSignal(candidate.url || "");
+    if (urlRisk) {
+      return { status: "risk_blocked", reason: urlRisk };
+    }
     const results = await chrome.scripting.executeScript({
       target: { tabId: candidate.id },
       func: extractFn,
     });
     const raw = results?.[0]?.result as TabExtractedAccount | undefined;
+    if (raw && typeof raw === "object" && typeof raw.riskReason === "string" && raw.riskReason.trim()) {
+      return { status: "risk_blocked", reason: raw.riskReason.trim() };
+    }
     if (raw && typeof raw === "object" && raw.loggedOut === true) {
       return { status: "logged_out" };
     }
@@ -195,6 +205,9 @@ export async function probeSilentTabAccountDetailed(
   extractFn: () => TabExtractedAccount | Promise<TabExtractedAccount>,
   options?: SilentTabProbeOptions,
 ): Promise<SilentTabProbeOutcome> {
+  if (isStrictAntiAutomationUrl(targetUrl)) {
+    return { status: "indeterminate", reason: "strict_anti_automation_silent_tab_blocked" };
+  }
   if (IS_HEADLESS_BROWSER) {
     return { status: "indeterminate", reason: "headless" };
   }

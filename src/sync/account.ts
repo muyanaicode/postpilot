@@ -19,6 +19,7 @@ import { getKuaishouAccountInfo } from "./account/kuaishou";
 import { LINKEDIN_PUBLISH_URL, getLinkedinAccountInfo } from "./account/linkedin";
 import { getNeteaseAccountInfo } from "./account/netease";
 import { getPinduoduoAccountInfo } from "./account/pinduoduo";
+import { getPlatformRiskCooldown } from "./account/probe-policy";
 import { getQiEAccountInfo } from "./account/qie";
 import { getRednoteAccountInfo } from "./account/rednote";
 import { getSohuAccountInfo } from "./account/sohu";
@@ -330,15 +331,32 @@ export interface RefreshResult {
   indeterminate: string[];
 }
 
+const MAX_CONCURRENT_PROBES = 3;
+const PROBE_STAGGER_MS = 250;
+
 async function refreshAccountKeyList(keys: readonly string[]): Promise<RefreshResult> {
   const results: Record<string, AccountInfo> = {};
   const errors: Record<string, string> = {};
   const unconfirmed: string[] = [];
   const indeterminate: string[] = [];
+  const queue = keys.filter((k) => Boolean(k) && Object.prototype.hasOwnProperty.call(refreshAccountInfoMap, k));
+  let cursor = 0;
 
-  await Promise.allSettled(
-    keys.map(async (accountKey) => {
-      if (!accountKey || !Object.prototype.hasOwnProperty.call(refreshAccountInfoMap, accountKey)) return;
+  const runWorker = async () => {
+    while (cursor < queue.length) {
+      const idx = cursor;
+      cursor += 1;
+      const accountKey = queue[idx];
+      if (!accountKey) continue;
+      if (idx > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, PROBE_STAGGER_MS));
+      }
+      const cooldown = await getPlatformRiskCooldown(accountKey);
+      if (cooldown.active) {
+        indeterminate.push(accountKey);
+        errors[accountKey] = chrome.i18n.getMessage("wsAccountCheckUnavailable");
+        continue;
+      }
       try {
         const accountInfo = await refreshAccountInfo(accountKey);
         if (accountInfo) {
@@ -352,8 +370,11 @@ async function refreshAccountKeyList(keys: readonly string[]): Promise<RefreshRe
         indeterminate.push(accountKey);
         errors[accountKey] = chrome.i18n.getMessage("wsAccountCheckUnavailable");
       }
-    }),
-  );
+    }
+  };
+
+  const workerCount = Math.min(MAX_CONCURRENT_PROBES, queue.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
   return {
     accounts: results,

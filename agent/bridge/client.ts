@@ -991,6 +991,49 @@ export async function bridgeWeChatMpPublish(payload: Record<string, unknown>): P
   });
 }
 
+export async function bridgeWeComMomentsGetConfig(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/wecom-moments/config");
+}
+
+export async function bridgeWeComMomentsSaveConfig(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/wecom-moments/config", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeWeComMomentsDeleteConfig(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/wecom-moments/config", {
+    method: "DELETE",
+  });
+}
+
+export async function bridgeWeComMomentsListStaff(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/wecom-moments/staff");
+}
+
+export async function bridgeWeComMomentsPublish(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const next = { ...payload };
+  if (typeof next.videoPath === "string" && extractLocalFileCandidate(next.videoPath)) {
+    next.videoPath = await stageLocalFileForBridge(next.videoPath);
+  }
+  if (Array.isArray(next.imagePaths)) {
+    const staged: string[] = [];
+    for (const p of next.imagePaths) {
+      if (typeof p === "string" && extractLocalFileCandidate(p)) {
+        staged.push(await stageLocalFileForBridge(p));
+      } else if (typeof p === "string") {
+        staged.push(p);
+      }
+    }
+    next.imagePaths = staged;
+  }
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/wecom-moments/publish", {
+    method: "POST",
+    body: JSON.stringify(next),
+  });
+}
+
 export async function bridgeOfficialApiGetConfig(): Promise<Record<string, unknown>> {
   return request<Record<string, unknown>>(await ensureBridge(), "/v1/official-apis/config");
 }

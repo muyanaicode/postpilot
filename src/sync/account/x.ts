@@ -1,12 +1,21 @@
 import type { AccountInfo } from "~sync/common";
+import { detectRiskSignal, getPlatformRiskCooldown, tripPlatformRiskCooldown } from "./probe-policy";
 import {
   AccountProbeIndeterminateError,
   type TabExtractedAccount,
   probeOpenTabAccountDetailed,
-  probeSilentTabAccountDetailed,
 } from "./tab-probe-helper";
 
 async function extractXAccountFromTab(): Promise<TabExtractedAccount> {
+  const bodyText = document.body?.innerText || "";
+  if (
+    /\/(?:account\/access|checkpoint|suspended|locked|challenge)(?:[/?#]|$)/i.test(location.href) ||
+    /your account (?:is|has been) (?:suspended|locked)|temporarily locked|unusual activity|confirm your identity|账号受限|暂时停用|永久禁用|安全验证/i.test(
+      bodyText,
+    )
+  ) {
+    return { loggedOut: true, riskReason: "x_checkpoint_or_suspended" };
+  }
   if (/\/i\/flow\/login|\/login/i.test(location.href)) return { loggedOut: true };
 
   const reserved = new Set([
@@ -126,26 +135,9 @@ async function extractXAccountFromTab(): Promise<TabExtractedAccount> {
         return readSwitcherMeta(handleMatch);
       }
     }
-
-    // 5) Same-origin zero-secret redirect fallback: /i/user/<twid> -> https://x.com/<handle>
-    try {
-      const redirectRes = await fetch(`/i/user/${twid}`, {
-        method: "GET",
-        credentials: "include",
-        redirect: "follow",
-        signal: AbortSignal.timeout(3_500),
-      });
-      const redirectedHandle =
-        redirectRes.url.match(/^https:\/\/(?:x|twitter)\.com\/([A-Za-z0-9_]{1,20})(?:[/?#]|$)/i)?.[1] || "";
-      if (isValidHandle(redirectedHandle)) {
-        return readSwitcherMeta(redirectedHandle);
-      }
-    } catch {
-      // Ignore redirect fallback failure and allow next polling attempt
-    }
   }
 
-  // 6) Report loggedOut ONLY when login UI is present AND twid cookie is absent
+  // 5) Report loggedOut ONLY when login UI is present AND twid cookie is absent
   if (!twid && document.querySelector('a[data-testid="loginButton"], input[autocomplete="username"]')) {
     return { loggedOut: true };
   }
@@ -153,120 +145,28 @@ async function extractXAccountFromTab(): Promise<TabExtractedAccount> {
 }
 
 export async function getXAccountInfo(): Promise<AccountInfo | null> {
-  // 1) Open-tab first (~150ms when x.com / twitter.com is already open; avoids 5s SW fetch penalty)
+  const cooldown = await getPlatformRiskCooldown("x");
+  if (cooldown.active) {
+    throw new AccountProbeIndeterminateError("x", "risk_cooldown_active");
+  }
+
+  // Strictly passive: inspect only an already-open X/Twitter tab. Zero SW fetches, zero hidden tabs.
   const openOutcome = await probeOpenTabAccountDetailed(
     ["https://x.com/*", "https://twitter.com/*"],
     extractXAccountFromTab,
   );
-  if (openOutcome.status === "authenticated") return { ...openOutcome.account, provider: "x" };
-  if (openOutcome.status === "logged_out") return null;
-
-  // 2) Service Worker HTML fetch (3s cap so silent-tab fallback still has ample budget)
-  try {
-    const response = await fetch("https://x.com/home", {
-      method: "GET",
-      headers: {
-        Accept: "text/html",
-        "Content-Type": "text/html",
-      },
-      credentials: "include",
-      signal: AbortSignal.timeout(3_000),
-    });
-
-    if (response.ok && !/\/i\/flow\/login|\/login/i.test(response.url)) {
-      const htmlText = await response.text();
-
-      const initialStateMatch = htmlText.match(/window\.__INITIAL_STATE__\s*=\s*(\{.+?\})(?:\s*;|\s*<\/script>)/s);
-      if (initialStateMatch?.[1]) {
-        const jsonStr = initialStateMatch[1];
-        let initialState: {
-          session?: { user_id?: string };
-          entities?: {
-            users?: {
-              entities?: Record<
-                string,
-                {
-                  screen_name?: string;
-                  name?: string;
-                  description?: string;
-                  profile_image_url_https?: string;
-                  followers_count?: number;
-                }
-              >;
-            };
-          };
-        } | null = null;
-        try {
-          initialState = JSON.parse(jsonStr);
-        } catch {
-          const cleanedJsonStr = jsonStr
-            .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
-            .replace(/:undefined,/g, ":null,")
-            .replace(/:undefined}/g, ":null}");
-          try {
-            initialState = JSON.parse(cleanedJsonStr);
-          } catch {
-            initialState = null;
-          }
-        }
-        const usersEntities = initialState?.entities?.users?.entities;
-        if (usersEntities && Object.keys(usersEntities).length > 0) {
-          const sessionUserId = initialState?.session?.user_id;
-          const userId = sessionUserId && usersEntities[sessionUserId] ? sessionUserId : Object.keys(usersEntities)[0];
-          const userInfo = usersEntities[userId];
-          if (userInfo?.screen_name) {
-            return {
-              provider: "x",
-              accountId: userInfo.screen_name,
-              username: userInfo.name || `@${userInfo.screen_name}`,
-              description: userInfo.description,
-              profileUrl: `https://x.com/${userInfo.screen_name}`,
-              avatarUrl: userInfo.profile_image_url_https,
-              followerCount: typeof userInfo.followers_count === "number" ? userInfo.followers_count : undefined,
-              extraData: { screen_name: userInfo.screen_name },
-            };
-          }
-        }
-      }
-
-      // Secondary: script-tag screen_name extraction when X returns CSR shell
-      const screenNameMatch = htmlText.match(/"screen_name"\s*:\s*"([A-Za-z0-9_]{1,20})"/);
-      const nameMatch = htmlText.match(/"name"\s*:\s*"((?:\\.|[^"\\]){1,60})"/);
-      if (
-        screenNameMatch?.[1] &&
-        !/^(home|explore|notifications|messages|login|i|unknown)$/i.test(screenNameMatch[1])
-      ) {
-        const handle = screenNameMatch[1];
-        let displayName = `@${handle}`;
-        if (nameMatch?.[1]) {
-          try {
-            displayName = JSON.parse(`"${nameMatch[1]}"`);
-          } catch {
-            displayName = nameMatch[1];
-          }
-        }
-        return {
-          provider: "x",
-          accountId: handle,
-          username: displayName,
-          profileUrl: `https://x.com/${handle}`,
-          extraData: { screen_name: handle },
-        };
-      }
-    }
-  } catch {
-    // Fall through to silent-tab fallback
+  if (openOutcome.status === "risk_blocked") {
+    await tripPlatformRiskCooldown("x", openOutcome.reason, { manualResetOnly: true });
+    return null;
   }
-
-  // 3) Silent background tab probe with probeWhileLoading for heavy infinite-scroll SPA
-  const silentOutcome = await probeSilentTabAccountDetailed("https://x.com/home", extractXAccountFromTab, {
-    timeoutMs: 10_500,
-    initialDelayMs: 400,
-    maxAttempts: 12,
-    intervalMs: 500,
-    probeWhileLoading: true,
-  });
-  if (silentOutcome.status === "authenticated") return { ...silentOutcome.account, provider: "x" };
-  if (silentOutcome.status === "logged_out") return null;
-  throw new AccountProbeIndeterminateError("x", silentOutcome.reason);
+  if (openOutcome.status === "authenticated") {
+    const risk = detectRiskSignal(openOutcome.account.profileUrl || "", openOutcome.account.description);
+    if (risk) {
+      await tripPlatformRiskCooldown("x", risk, { manualResetOnly: true });
+      return null;
+    }
+    return { ...openOutcome.account, provider: "x" };
+  }
+  if (openOutcome.status === "logged_out") return null;
+  throw new AccountProbeIndeterminateError("x", openOutcome.reason || "strict_passive_only_no_open_tab");
 }

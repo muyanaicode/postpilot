@@ -1,13 +1,19 @@
 import type { AccountInfo } from "~sync/common";
+import { detectRiskSignal, getPlatformRiskCooldown, tripPlatformRiskCooldown } from "./probe-policy";
 import {
   AccountProbeIndeterminateError,
   type TabExtractedAccount,
-  probeOpenTabAccountFallback,
-  probeSilentTabAccountDetailed,
+  probeOpenTabAccountDetailed,
 } from "./tab-probe-helper";
 
 function extractRednoteCreatorFromPage(): TabExtractedAccount {
   const bodyTxt = document.body?.innerText || "";
+  if (
+    /\/(?:checkpoint|challenge|suspended|disabled|locked|security\/check)(?:[/?#]|$)/i.test(location.href) ||
+    /账号异常|暂时停用|永久禁用|封禁|违反.{0,12}规则|账号受限|限制访问|安全验证/.test(bodyTxt)
+  ) {
+    return { loggedOut: true, riskReason: "rednote_checkpoint_or_suspended" };
+  }
   if (/\/login/i.test(location.href) || /短信登录|扫码登录|手机号登录/.test(bodyTxt)) {
     return { loggedOut: true };
   }
@@ -81,84 +87,28 @@ function extractRednoteCreatorFromPage(): TabExtractedAccount {
 }
 
 export async function getRednoteAccountInfo(): Promise<AccountInfo | null> {
-  // Step 1: Creator Center Galaxy user info API (fast 0-tab check; 401/403 short-circuits cleanly)
-  try {
-    const res = await fetch("https://creator.xiaohongshu.com/api/galaxy/user/info", {
-      method: "GET",
-      credentials: "include",
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (res.status === 401 || res.status === 403) {
-      return null;
-    }
-    if (res.ok) {
-      const json = (await res.json().catch(() => null)) as {
-        code?: number;
-        success?: boolean;
-        msg?: string;
-        message?: string;
-        data?: Record<string, unknown>;
-        result?: { code?: number; data?: Record<string, unknown> };
-      } | null;
-      if (
-        json?.code === 401 ||
-        json?.code === -100 ||
-        json?.result?.code === 401 ||
-        (json?.success === false && /登录|login|401|未授权/i.test(String(json?.msg || json?.message || "")))
-      ) {
-        return null;
-      }
-      const u = json?.data || json?.result?.data;
-      if (u && typeof u === "object") {
-        const username = String(u.userName || u.nickname || u.name || "").trim();
-        const rawUserId = String(u.userId || u.user_id || "").trim();
-        const accountId = String(rawUserId || u.redId || u.id || username).trim();
-        if (username && accountId) {
-          return {
-            provider: "rednote",
-            accountId,
-            username,
-            avatarUrl:
-              typeof u.userAvatar === "string"
-                ? u.userAvatar
-                : typeof u.avatar === "string"
-                  ? u.avatar
-                  : typeof u.images === "string"
-                    ? u.images
-                    : undefined,
-            description: typeof u.userDesc === "string" ? u.userDesc : typeof u.desc === "string" ? u.desc : undefined,
-            profileUrl: rawUserId
-              ? `https://www.xiaohongshu.com/user/profile/${encodeURIComponent(rawUserId)}`
-              : "https://creator.xiaohongshu.com/new/home",
-            extraData: { redId: u.redId, userId: rawUserId || accountId },
-          };
-        }
-      }
-    }
-  } catch {
-    // Fall through to tab probe fallbacks
+  const cooldown = await getPlatformRiskCooldown("rednote");
+  if (cooldown.active) {
+    throw new AccountProbeIndeterminateError("rednote", "risk_cooldown_active");
   }
 
-  // Step 2: Existing open RedNote Creator tab
-  const fromOpenTab = await probeOpenTabAccountFallback(
-    ["https://creator.xiaohongshu.com/*"],
+  // Strictly passive: inspect only an already-open RedNote Creator tab. Zero private API fetches, zero hidden tabs.
+  const openOutcome = await probeOpenTabAccountDetailed(
+    ["https://creator.xiaohongshu.com/*", "https://www.xiaohongshu.com/*"],
     extractRednoteCreatorFromPage,
   );
-  if (fromOpenTab) return { ...fromOpenTab, provider: "rednote" };
-
-  // Step 3: Silent unfocused background tab probe on creator.xiaohongshu.com/new/home
-  const silentOutcome = await probeSilentTabAccountDetailed(
-    "https://creator.xiaohongshu.com/new/home",
-    extractRednoteCreatorFromPage,
-    {
-      initialDelayMs: 1200,
-      maxAttempts: 5,
-      intervalMs: 500,
-      timeoutMs: 9_500,
-    },
-  );
-  if (silentOutcome.status === "authenticated") return { ...silentOutcome.account, provider: "rednote" };
-  if (silentOutcome.status === "logged_out") return null;
-  throw new AccountProbeIndeterminateError("rednote", silentOutcome.reason);
+  if (openOutcome.status === "risk_blocked") {
+    await tripPlatformRiskCooldown("rednote", openOutcome.reason, { manualResetOnly: true });
+    return null;
+  }
+  if (openOutcome.status === "authenticated") {
+    const risk = detectRiskSignal(openOutcome.account.profileUrl || "", openOutcome.account.description);
+    if (risk) {
+      await tripPlatformRiskCooldown("rednote", risk, { manualResetOnly: true });
+      return null;
+    }
+    return { ...openOutcome.account, provider: "rednote" };
+  }
+  if (openOutcome.status === "logged_out") return null;
+  throw new AccountProbeIndeterminateError("rednote", openOutcome.reason || "strict_passive_only_no_open_tab");
 }

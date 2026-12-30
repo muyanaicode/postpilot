@@ -14,6 +14,7 @@ import { CONSOLE_BRAND_STORAGE_KEY, resolveConsoleBrand, resolveConsoleOrigin } 
 import { AUTO_PUBLISH_CAPABILITIES } from "~postpilot/publish-capabilities";
 import { getPublication, publicationId } from "~publications/storage";
 import { type RefreshResult, getAllAccountInfo, refreshCoreAccountInfos } from "~sync/account";
+import { isStrictAntiAutomationPlatform } from "~sync/account/probe-policy";
 import { type SyncData, getPlatformInfos } from "~sync/common";
 import { postFirstCommentInTab } from "~sync/first-comment";
 import { TRUSTED_RECIPE_PUBLIC_KEYS } from "../../../agent/recipes/public-keys";
@@ -60,7 +61,7 @@ const CLOUD_RELAY_KEY_STORAGE = "postpilot.cloudRelayKey";
 const CLOUD_RELAY_ACTIVE_STORAGE = "postpilot.cloudRelayActive";
 const CLOUD_RELAY_STATE_STORAGE = "postpilot.cloudRelayState";
 const AUTONOMOUS_AGENT_PUBLISH_STORAGE = "postpilot.autonomousAgentPublish";
-const DEFAULT_RECIPE_CLOUD_URL = "https://studio.pulseagent.io/v1/dom-recipes";
+const DEFAULT_RECIPE_CLOUD_URL = "https://cast.pulseagent.io/v1/dom-recipes";
 const ALARM = "postpilot-local-bridge";
 const CLOUD_RELAY_PAIR_RE = /^pp_pair_[a-f0-9]{48}$/;
 const IS_HEADLESS_BROWSER =
@@ -291,7 +292,31 @@ function draftFromInput(value: unknown, existing?: Draft): Draft {
 }
 
 const storage = new Storage({ area: "local" });
+const INSTANCE_ID_SESSION_KEY = "postpilot.bridge.instance_id.v1";
+let cachedInstanceId: string | null = null;
 let handlers: BridgeHandlers | null = null;
+
+async function getExtensionInstanceId(): Promise<string> {
+  if (cachedInstanceId) return cachedInstanceId;
+  if (typeof chrome !== "undefined" && chrome.storage?.session?.get) {
+    try {
+      const bag = await chrome.storage.session.get(INSTANCE_ID_SESSION_KEY);
+      const existing = bag?.[INSTANCE_ID_SESSION_KEY];
+      if (typeof existing === "string" && existing.trim()) {
+        cachedInstanceId = existing.trim();
+        return cachedInstanceId;
+      }
+    } catch {
+      // Fall through to minting a session instanceId
+    }
+  }
+  const created = `${chrome.runtime.id}:${crypto.randomUUID()}`;
+  cachedInstanceId = created;
+  if (typeof chrome !== "undefined" && chrome.storage?.session?.set) {
+    await chrome.storage.session.set({ [INSTANCE_ID_SESSION_KEY]: created }).catch(() => undefined);
+  }
+  return created;
+}
 let started = false;
 let paired = false;
 let lastHelloAt = 0;
@@ -303,17 +328,48 @@ export function getBridgeAssignedProfileId(): string | null {
   return bridgeAssignedProfileId;
 }
 let wakeSleep: (() => void) | null = null;
+const POSTPILOT_LAST_CORE_PROBE_KEY = "postpilot.probe.last_core_at.v1";
+const _CORE_AUTO_PROBE_MIN_INTERVAL_MS = 6 * 60 * 60_000;
+const MANUAL_PROBE_MIN_INTERVAL_MS = 60_000;
+const HELLO_HEARTBEAT_INTERVAL_MS = 10 * 60_000;
+
 let lastCloudRelaySyncAt = 0;
 let lastCoreAccountProbeAt = 0;
 let activeCoreProbePromise: Promise<RefreshResult> | null = null;
 let relayKeyPromise: Promise<string> | null = null;
 
+async function readLastCoreProbeAt(): Promise<number> {
+  if (typeof chrome !== "undefined" && chrome.storage?.local?.get) {
+    try {
+      const bag = await chrome.storage.local.get(POSTPILOT_LAST_CORE_PROBE_KEY);
+      const raw = Number(bag?.[POSTPILOT_LAST_CORE_PROBE_KEY] ?? 0);
+      if (Number.isFinite(raw) && raw > 0) {
+        lastCoreAccountProbeAt = Math.max(lastCoreAccountProbeAt, raw);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return lastCoreAccountProbeAt;
+}
+
+async function writeLastCoreProbeAt(ts: number): Promise<void> {
+  lastCoreAccountProbeAt = ts;
+  if (typeof chrome !== "undefined" && chrome.storage?.local?.set) {
+    try {
+      await chrome.storage.local.set({ [POSTPILOT_LAST_CORE_PROBE_KEY]: ts });
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
+
 async function runCoreAccountProbeSingleFlight(): Promise<RefreshResult> {
   if (!activeCoreProbePromise) {
     activeCoreProbePromise = refreshCoreAccountInfos()
       .catch(() => ({ accounts: {}, errors: {}, unconfirmed: [], indeterminate: [] }))
-      .finally(() => {
-        lastCoreAccountProbeAt = Date.now();
+      .finally(async () => {
+        await writeLastCoreProbeAt(Date.now());
         activeCoreProbePromise = null;
       });
   }
@@ -978,8 +1034,11 @@ async function execute(command: BridgeCommand): Promise<unknown> {
     case "capabilities":
       return AUTO_PUBLISH_CAPABILITIES;
     case "accounts": {
-      if (!IS_HEADLESS_BROWSER && Date.now() - lastCoreAccountProbeAt > 45_000) {
-        await runCoreAccountProbeSingleFlight();
+      if (!IS_HEADLESS_BROWSER && command.payload?.forceProbe === true) {
+        const lastAt = await readLastCoreProbeAt();
+        if (Date.now() - lastAt > MANUAL_PROBE_MIN_INTERVAL_MS) {
+          await runCoreAccountProbeSingleFlight();
+        }
       }
       const accounts = await getAllAccountInfo();
       return Object.fromEntries(
@@ -1101,6 +1160,12 @@ async function execute(command: BridgeCommand): Promise<unknown> {
       if (!platform || !targetUrl || !comment || !/^https?:\/\//i.test(targetUrl)) {
         throw new Error("INVALID_INPUT");
       }
+      const accountKey = resolveAccountKeyForPlatformName(platform);
+      if (isStrictAntiAutomationPlatform(accountKey) || isStrictAntiAutomationPlatform(platform)) {
+        throw new Error(
+          `PLATFORM_DOM_BLOCKED: comment.post DOM injection is blocked on strict anti-automation platform "${platform}".`,
+        );
+      }
       const windowId = await handlers?.getWorkerWindowId?.().catch(() => undefined);
       const tab = await chrome.tabs.create({
         url: targetUrl,
@@ -1169,44 +1234,46 @@ async function loop(): Promise<void> {
     }
     try {
       const [secret, profileMeta] = await Promise.all([key(), getLocalProfileMeta()]);
-      const version = chrome.runtime.getManifest().version || "1.0.1";
-      const helloRes = await fetch(`${BRIDGE_URL}/v1/extension/hello`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          key: secret,
-          extensionId: chrome.runtime.id,
-          profileId: profileMeta.profileId,
-          profileLabel: profileMeta.profileLabel,
-          userAgent: typeof globalThis.navigator !== "undefined" ? globalThis.navigator.userAgent : "",
-          version,
-          engineCapabilities: [
-            "dom-adapter-top18",
-            "dom-recipe-ed25519",
-            "biliup",
-            "cdp",
-            "media-chunk-v1",
-            "multi-profile-v1",
-            "workspace-ui-v1",
-          ],
-        }),
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!helloRes.ok) throw new Error(`HELLO_HTTP_${helloRes.status}`);
-      const helloBody = (await helloRes.json().catch(() => null)) as { profileId?: unknown } | null;
-      if (typeof helloBody?.profileId === "string" && helloBody.profileId.trim()) {
-        bridgeAssignedProfileId = helloBody.profileId.trim();
-      }
-      const wasPaired = paired;
-      paired = true;
-      lastHelloAt = Date.now();
-      lastError = "";
-      if (!wasPaired) {
-        void syncLocalAccountsToBridge({ probeCore: false }).catch(() => undefined);
-        if (!IS_HEADLESS_BROWSER) {
-          setTimeout(() => {
-            void syncLocalAccountsToBridge({ probeCore: true }).catch(() => undefined);
-          }, 1500);
+      const nowMs = Date.now();
+      const shouldHello = !paired || nowMs - lastHelloAt >= HELLO_HEARTBEAT_INTERVAL_MS;
+      if (shouldHello) {
+        const version = chrome.runtime.getManifest().version || "1.0.1";
+        const instanceId = await getExtensionInstanceId();
+        const helloRes = await fetch(`${BRIDGE_URL}/v1/extension/hello`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            key: secret,
+            extensionId: chrome.runtime.id,
+            instanceId,
+            profileId: profileMeta.profileId,
+            profileLabel: profileMeta.profileLabel,
+            userAgent: typeof globalThis.navigator !== "undefined" ? globalThis.navigator.userAgent : "",
+            version,
+            engineCapabilities: [
+              "dom-adapter-top18",
+              "dom-recipe-ed25519",
+              "biliup",
+              "cdp",
+              "media-chunk-v1",
+              "multi-profile-v1",
+              "workspace-ui-v1",
+            ],
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!helloRes.ok) throw new Error(`HELLO_HTTP_${helloRes.status}`);
+        const helloBody = (await helloRes.json().catch(() => null)) as { profileId?: unknown } | null;
+        if (typeof helloBody?.profileId === "string" && helloBody.profileId.trim()) {
+          bridgeAssignedProfileId = helloBody.profileId.trim();
+        }
+        const wasPaired = paired;
+        paired = true;
+        lastHelloAt = nowMs;
+        lastError = "";
+        if (!wasPaired) {
+          // Cache-only sync on reconnect; never auto-blast 15 platforms across MV3 Service Worker wakes.
+          void syncLocalAccountsToBridge({ probeCore: false }).catch(() => undefined);
         }
       }
 
@@ -1227,7 +1294,10 @@ async function loop(): Promise<void> {
         await sleepInterruptible(200);
         continue;
       }
-      if (!response.ok) throw new Error(`BRIDGE_HTTP_${response.status}`);
+      if (!response.ok) {
+        paired = false;
+        throw new Error(`BRIDGE_HTTP_${response.status}`);
+      }
       const command = (await response.json()) as BridgeCommand;
       const runCommand = async (cmd: BridgeCommand) => {
         try {

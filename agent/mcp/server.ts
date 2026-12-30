@@ -80,6 +80,11 @@ import {
   bridgeTask,
   bridgeUpdateConnectedAccount,
   bridgeWeChatMpPublish,
+  bridgeWeComMomentsDeleteConfig,
+  bridgeWeComMomentsGetConfig,
+  bridgeWeComMomentsListStaff,
+  bridgeWeComMomentsPublish,
+  bridgeWeComMomentsSaveConfig,
 } from "../bridge/client.js";
 import {
   CloudPullClient,
@@ -659,6 +664,47 @@ const TOOLS = [
         publishMode: { type: "string", enum: ["freepublish", "draft_only"] },
       },
       required: ["title", "contentHtml"],
+    },
+  },
+  {
+    name: "postpilot_wecom_moments_config",
+    description:
+      "读取、保存或删除企业微信官方「客户朋友圈」连接配置（支持 direct / proxy / ssh_bridge 三模式；0600 存储，绝不回显 Secret）。Side Effect: yes.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        action: { type: "string", enum: ["get", "save", "delete", "staff"], default: "get" },
+        mode: { type: "string", enum: ["direct", "proxy", "ssh_bridge"] },
+        label: { type: "string" },
+        corpId: { type: "string" },
+        customerContactSecret: { type: "string" },
+        proxyBaseUrl: { type: "string" },
+        proxyToken: { type: "string" },
+        sshHost: { type: "string" },
+        publisherScriptPath: { type: "string" },
+        defaultSenderMode: { type: "string", enum: ["all", "list"] },
+        defaultUserList: { type: "array", items: { type: "string" } },
+      },
+    },
+  },
+  {
+    name: "postpilot_wecom_moments_publish",
+    description:
+      "通过企业微信官方 API 推送图文/短视频到全部或指定已开通客户联系的员工企业微信客户朋友圈（支持 dryRun 预览）。Side Effect: yes.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        text: { type: "string", description: "朋友圈文案（<=2000 字，禁止明文手机号）" },
+        senderMode: { type: "string", enum: ["all", "list"], default: "all" },
+        userList: { type: "array", items: { type: "string" } },
+        mediaType: { type: "string", enum: ["video", "image", "text"], default: "video" },
+        videoPath: { type: "string" },
+        imagePaths: { type: "array", items: { type: "string" } },
+        dryRun: { type: "boolean", default: false },
+      },
+      required: ["text"],
     },
   },
   {
@@ -1741,6 +1787,30 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
       try {
         return jsonResult(await bridgeWeChatMpPublish(a));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_wecom_moments_config": {
+      const op = a.action === "save" || a.action === "delete" || a.action === "staff" ? a.action : "get";
+      try {
+        if (op === "get") return jsonResult(await bridgeWeComMomentsGetConfig());
+        if (op === "delete") return jsonResult(await bridgeWeComMomentsDeleteConfig());
+        if (op === "staff") return jsonResult(await bridgeWeComMomentsListStaff());
+        const { action: _action, ...payload } = a;
+        return jsonResult(await bridgeWeComMomentsSaveConfig(payload));
+      } catch (error) {
+        return bridgeFailure(error);
+      }
+    }
+
+    case "postpilot_wecom_moments_publish": {
+      if (typeof a.text !== "string") {
+        return bridgeFailure(new Error("INVALID_INPUT"));
+      }
+      try {
+        return jsonResult(await bridgeWeComMomentsPublish(a));
       } catch (error) {
         return bridgeFailure(error);
       }

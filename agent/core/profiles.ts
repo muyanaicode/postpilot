@@ -25,6 +25,13 @@ export const PROFILES: Record<string, PlatformProfile> = {
     tone: "公众号图片消息，温和有信息量",
     lang: "zh",
   },
+  MOMENT_WECOM: {
+    bodyMax: 2000,
+    tagMax: 3,
+    imageMax: 9,
+    tone: "企业微信客户朋友圈，真诚务实，直说业务痛点与实测数据，不刷屏硬广",
+    lang: "zh",
+  },
   DYNAMIC_WEIXINCHANNEL: {
     titleMax: 22,
     bodyMax: 1000,

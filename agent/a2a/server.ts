@@ -81,6 +81,8 @@ import {
   bridgeStyleMemoryUpdate,
   bridgeSyncRecipes,
   bridgeTask,
+  bridgeWeComMomentsListStaff,
+  bridgeWeComMomentsPublish,
 } from "../bridge/client.js";
 import {
   CloudPullClient,
@@ -242,6 +244,11 @@ const AGENT_CARD = {
       name: "三层混合路由与云端 24/7 住宅 IP 容器",
       description:
         "预览三层混合发布路由（官方 API A / 本地浏览器 B / 24/7 云端静态住宅 IP 容器 C）、查询云端拉取器状态及管理住宅 IP 槽位（含 LinkedIn 防封锁、X 外链省 $0.20 与离线自动切换）",
+    },
+    {
+      id: "wecom-moments-publish",
+      name: "企业微信官方客户朋友圈发布",
+      description: "通过企业微信官方 API 向全部或指定员工推送客户朋友圈图文/短视频任务（零模拟个人微信）",
     },
   ],
 };
@@ -468,6 +475,20 @@ async function handleTask(task: any): Promise<any> {
       }
       try {
         return await bridgeEngineExecute({ engine: data.engine, params: data.params });
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
+    case "wecom-moments-publish": {
+      try {
+        if (data.action === "staff") {
+          return await bridgeWeComMomentsListStaff();
+        }
+        if (typeof data.text !== "string" || !data.text.trim()) {
+          return { error: "text is required" };
+        }
+        return await bridgeWeComMomentsPublish(data);
       } catch (error) {
         return bridgeError(error);
       }
@@ -1265,6 +1286,8 @@ function detectSkill(message: string): string {
     return "platform-settings-discovery";
   if (lower.includes("官方 api") || lower.includes("official api") || lower.includes("oauth"))
     return "official-api-management";
+  if (lower.includes("企微") || lower.includes("企业微信") || lower.includes("wecom") || lower.includes("朋友圈"))
+    return "wecom-moments-publish";
   if (lower.includes("首评") || lower.includes("first comment") || lower.includes("发评论"))
     return "post-first-comment";
   if (lower.includes("重排") || lower.includes("rebalance")) return "rebalance-queue";

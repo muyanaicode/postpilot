@@ -1,12 +1,19 @@
 import type { AccountInfo } from "~sync/common";
+import { detectRiskSignal, getPlatformRiskCooldown, tripPlatformRiskCooldown } from "./probe-policy";
 import {
   AccountProbeIndeterminateError,
   type TabExtractedAccount,
-  probeOpenTabAccountFallback,
-  probeSilentTabAccountDetailed,
+  probeOpenTabAccountDetailed,
 } from "./tab-probe-helper";
 
 function extractWeixinChannelFromTab(): TabExtractedAccount {
+  const bodyText = document.body?.innerText || "";
+  if (
+    /\/(?:checkpoint|challenge|suspended|disabled|locked)(?:[/?#]|$)/i.test(location.href) ||
+    /账号异常|暂时停用|永久禁用|封禁|违反.{0,12}规则|账号受限|限制访问|安全验证/.test(bodyText)
+  ) {
+    return { loggedOut: true, riskReason: "weixinchannel_checkpoint_or_suspended" };
+  }
   if (/\/login(?:\.html|[/?#]|$)/i.test(location.href)) return { loggedOut: true };
   const findName = (root: Document | ShadowRoot): { name: string; avatar?: string; sawLoginText: boolean } | null => {
     const nameEl =
@@ -51,71 +58,28 @@ function extractWeixinChannelFromTab(): TabExtractedAccount {
 }
 
 export async function getWeixinChannelAccountInfo(): Promise<AccountInfo | null> {
-  try {
-    const response = await fetch("https://channels.weixin.qq.com/cgi-bin/mmfinderassistant-bin/auth/auth_data", {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        timestamp: String(Date.now()),
-        _log_finder_id: "",
-        rawKeyBuff: null,
-        pluginSessionId: null,
-        scene: 7,
-        reqScene: 7,
-      }),
-      signal: AbortSignal.timeout(5_000),
-    });
-
-    if (response.ok) {
-      const data = (await response.json().catch(() => null)) as {
-        errCode?: number;
-        data?: {
-          finderUser?: {
-            nickname?: string;
-            uniqId?: string;
-            finderUsername?: string;
-            headImgUrl?: string;
-            fansCount?: number;
-          };
-        };
-      } | null;
-      const user = data?.data?.finderUser;
-      if (data?.errCode === 0 && user?.nickname) {
-        return {
-          provider: "weixinchannel",
-          accountId: String(user.finderUsername || user.uniqId || user.nickname),
-          username: String(user.nickname).trim(),
-          avatarUrl: user.headImgUrl || undefined,
-          profileUrl: "https://channels.weixin.qq.com/platform",
-          followerCount: typeof user.fansCount === "number" ? user.fansCount : undefined,
-          extraData: { uniqId: user.uniqId, finderUsername: user.finderUsername },
-        };
-      }
-      // If auth_data returns non-zero errCode from Service Worker context, fall through to
-      // open-tab / silent-tab probe where /login redirects short-circuit with loggedOut: true.
-    }
-  } catch {
-    // Fall through to open-tab / silent-tab fallback
+  const cooldown = await getPlatformRiskCooldown("weixinchannel");
+  if (cooldown.active) {
+    throw new AccountProbeIndeterminateError("weixinchannel", "risk_cooldown_active");
   }
 
-  const fromTab = await probeOpenTabAccountFallback(["https://channels.weixin.qq.com/*"], extractWeixinChannelFromTab);
-  if (fromTab) return { ...fromTab, provider: "weixinchannel" };
-
-  const silentOutcome = await probeSilentTabAccountDetailed(
-    "https://channels.weixin.qq.com/platform",
+  // Strictly passive: inspect only an already-open WeChat Channels tab. Zero private API calls, zero hidden tabs.
+  const openOutcome = await probeOpenTabAccountDetailed(
+    ["https://channels.weixin.qq.com/*"],
     extractWeixinChannelFromTab,
-    {
-      initialDelayMs: 700,
-      maxAttempts: 5,
-      intervalMs: 600,
-      timeoutMs: 7_500,
-    },
   );
-  if (silentOutcome.status === "authenticated") return { ...silentOutcome.account, provider: "weixinchannel" };
-  if (silentOutcome.status === "logged_out") return null;
-  throw new AccountProbeIndeterminateError("weixinchannel", silentOutcome.reason);
+  if (openOutcome.status === "risk_blocked") {
+    await tripPlatformRiskCooldown("weixinchannel", openOutcome.reason, { manualResetOnly: true });
+    return null;
+  }
+  if (openOutcome.status === "authenticated") {
+    const risk = detectRiskSignal(openOutcome.account.profileUrl || "", openOutcome.account.description);
+    if (risk) {
+      await tripPlatformRiskCooldown("weixinchannel", risk, { manualResetOnly: true });
+      return null;
+    }
+    return { ...openOutcome.account, provider: "weixinchannel" };
+  }
+  if (openOutcome.status === "logged_out") return null;
+  throw new AccountProbeIndeterminateError("weixinchannel", openOutcome.reason || "strict_passive_only_no_open_tab");
 }

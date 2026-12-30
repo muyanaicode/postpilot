@@ -18,10 +18,12 @@ import {
   type ExecutionPreference,
   type ExecutionTier,
   UNSAFE_LINKEDIN_DOM_ENV_FLAG,
+  UNSAFE_META_DOM_ENV_FLAG,
   X_URL_TAX_USD_PER_POST,
   getCoreChannel,
   isLongTailEnabled,
   isUnsafeLinkedInDomOptIn,
+  isUnsafeMetaDomOptIn,
   resolveCoreChannelId,
 } from "../core/top18-channels.js";
 
@@ -68,6 +70,7 @@ export interface HybridRouteDecision {
   fallbackToBrowser: boolean;
   preferNativeSchedule: boolean;
   linkedinProtected: boolean;
+  metaProtected?: boolean;
   linkDetected: boolean;
   detectedUrls: string[];
   linkHandlingMode: LinkHandlingMode;
@@ -183,8 +186,38 @@ export function isLinkedInPlatform(platform: string): boolean {
   return resolveCoreChannelId(platform) === "linkedin";
 }
 
+export function isMetaPlatform(platform: string): boolean {
+  const ch = resolveCoreChannelId(platform);
+  return ch === "instagram" || ch === "facebook" || ch === "threads";
+}
+
 export function isLinkedInDomInjectionBlocked(platform: string, env: NodeJS.ProcessEnv = process.env): boolean {
   return isLinkedInPlatform(platform) && !isUnsafeLinkedInDomOptIn(env);
+}
+
+export function isMetaDomInjectionBlocked(platform: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return isMetaPlatform(platform) && !isUnsafeMetaDomOptIn(env);
+}
+
+export function isDomInjectionBanProtected(platform: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return isLinkedInDomInjectionBlocked(platform, env) || isMetaDomInjectionBlocked(platform, env);
+}
+
+export function banProtectionReason(
+  platform: string,
+  env: NodeJS.ProcessEnv = process.env,
+): "linkedin_dom_blocked_ban_protection" | "meta_dom_blocked_ban_protection" | null {
+  if (isLinkedInDomInjectionBlocked(platform, env)) return "linkedin_dom_blocked_ban_protection";
+  if (isMetaDomInjectionBlocked(platform, env)) return "meta_dom_blocked_ban_protection";
+  return null;
+}
+
+export function assertPlatformAllowed(
+  platform: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { allowed: boolean; reason: string | null } {
+  const reason = banProtectionReason(platform, env);
+  return { allowed: reason === null, reason };
 }
 
 export function shouldFallbackToBrowserForProvider(
@@ -192,8 +225,13 @@ export function shouldFallbackToBrowserForProvider(
   configuredFallback: boolean | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  if (String(provider || "").toLowerCase() === "linkedin") {
+  const norm = String(provider || "").toLowerCase();
+  if (norm === "linkedin") {
     if (!isUnsafeLinkedInDomOptIn(env)) return false;
+    return configuredFallback === true;
+  }
+  if (norm === "instagram" || norm === "facebook" || norm === "threads") {
+    if (!isUnsafeMetaDomOptIn(env)) return false;
     return configuredFallback === true;
   }
   return configuredFallback !== false;
@@ -213,6 +251,7 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
   const pref: ExecutionPreference = input.executionPreference ?? "auto";
   const wantsCloudResidential = pref === "cloud_residential";
   const autoOfflineFailover =
+    env.POSTPILOT_ALLOW_AUTO_OFFLINE_CLOUD_FAILOVER === "1" &&
     pref !== "local_extension" &&
     pref !== "official_api" &&
     input.hasActiveResidentialSlot === true &&
@@ -301,6 +340,35 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
       estimatedTaxSavedUsd: 0,
       reason: "linkedin_unsafe_dom_opt_in",
     };
+  }
+
+  // 2b) Meta Family Ban Protection (Instagram / Facebook / Threads: Official API only by default to avoid Accounts Center cascade bans)
+  if (isMetaPlatform(coreChannel)) {
+    const unsafeOptIn = isUnsafeMetaDomOptIn(env);
+    if (!unsafeOptIn) {
+      return {
+        allowed: true,
+        platform,
+        coreChannel,
+        tier: "channel_a_cloud_oauth",
+        strategy: input.officialApiConfigured ? "official_api" : "blocked_requires_official_api",
+        allowDomInjection: false,
+        fallbackToBrowser: false,
+        preferNativeSchedule: false,
+        linkedinProtected: false,
+        metaProtected: true,
+        linkDetected: false,
+        detectedUrls: [],
+        linkHandlingMode: "keep",
+        estimatedTaxSavedUsd: 0,
+        reason: input.officialApiConfigured ? "meta_forced_official_api" : "meta_dom_blocked_ban_protection",
+        ...(input.officialApiConfigured
+          ? {}
+          : {
+              message: `Meta (${coreChannel}) browser/container DOM injection is blocked by default to prevent Accounts Center cascade bans. Connect Official Meta Graph / Threads OAuth API (or explicitly set ${UNSAFE_META_DOM_ENV_FLAG}=1 at your own risk).`,
+            }),
+      };
+    }
   }
 
   // 3) X URL Link-Tax Dodger (save $0.200/post via first_comment_cta, Channel B, OR Channel C!)

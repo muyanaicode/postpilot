@@ -7,6 +7,7 @@
 export const TOP18_ENGINE_CAPABILITY = "dom-adapter-top18" as const;
 export const LONG_TAIL_ENV_FLAG = "POSTPILOT_ENABLE_LONG_TAIL" as const;
 export const UNSAFE_LINKEDIN_DOM_ENV_FLAG = "POSTPILOT_ALLOW_UNSAFE_LINKEDIN_DOM" as const;
+export const UNSAFE_META_DOM_ENV_FLAG = "POSTPILOT_ALLOW_UNSAFE_META_DOM" as const;
 export const X_URL_TAX_USD_PER_POST = 0.2 as const;
 export const CN_NATIVE_SCHEDULE_THRESHOLD_MS = 2 * 60 * 60_000;
 
@@ -252,14 +253,14 @@ export const TOP_18_CORE_CHANNELS: readonly CoreChannelDefinition[] = Object.fre
     defaultTier: "channel_a_cloud_oauth",
     officialApiAvailable: true,
     officialProvider: "instagram",
-    forceCloudOAuth: false,
-    domInjectionBlockedByDefault: false,
+    forceCloudOAuth: true,
+    domInjectionBlockedByDefault: true,
     preferNativeSchedule: false,
     nativeScheduleLeadMinutes: 0,
     xLinkTaxSensitive: false,
     adapterFiles: ["src/sync/dynamic/instagram.ts"],
     deprecatedLongTail: false,
-    shortHint: "Meta Graph API for Business & Creator accounts.",
+    shortHint: "Official Meta Graph API required by default to prevent Meta Accounts Center cascade bans.",
   },
   {
     id: "facebook",
@@ -272,14 +273,14 @@ export const TOP_18_CORE_CHANNELS: readonly CoreChannelDefinition[] = Object.fre
     defaultTier: "channel_a_cloud_oauth",
     officialApiAvailable: true,
     officialProvider: "facebook",
-    forceCloudOAuth: false,
-    domInjectionBlockedByDefault: false,
+    forceCloudOAuth: true,
+    domInjectionBlockedByDefault: true,
     preferNativeSchedule: false,
     nativeScheduleLeadMinutes: 0,
     xLinkTaxSensitive: false,
     adapterFiles: ["src/sync/dynamic/facebook.ts"],
     deprecatedLongTail: false,
-    shortHint: "Meta Pages Graph API.",
+    shortHint: "Official Meta Pages Graph API required by default to prevent Meta Accounts Center cascade bans.",
   },
   {
     id: "threads",
@@ -292,14 +293,14 @@ export const TOP_18_CORE_CHANNELS: readonly CoreChannelDefinition[] = Object.fre
     defaultTier: "channel_a_cloud_oauth",
     officialApiAvailable: true,
     officialProvider: "threads",
-    forceCloudOAuth: false,
-    domInjectionBlockedByDefault: false,
+    forceCloudOAuth: true,
+    domInjectionBlockedByDefault: true,
     preferNativeSchedule: false,
     nativeScheduleLeadMinutes: 0,
     xLinkTaxSensitive: false,
     adapterFiles: ["src/sync/dynamic/threads.ts"],
     deprecatedLongTail: false,
-    shortHint: "Threads Official API with reply control and first comment.",
+    shortHint: "Official Threads API required by default to prevent Meta Accounts Center cascade bans.",
   },
   {
     id: "pinterest",
@@ -513,6 +514,10 @@ export function isLongTailEnabled(env: NodeJS.ProcessEnv = process.env): boolean
 
 export function isUnsafeLinkedInDomOptIn(env: NodeJS.ProcessEnv = process.env): boolean {
   return isTruthyEnvFlag(env[UNSAFE_LINKEDIN_DOM_ENV_FLAG]);
+}
+
+export function isUnsafeMetaDomOptIn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return isTruthyEnvFlag(env[UNSAFE_META_DOM_ENV_FLAG]);
 }
 
 export function isPlatformAllowed(platformOrKey: string, env: NodeJS.ProcessEnv = process.env): boolean {
