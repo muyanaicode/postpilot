@@ -64,10 +64,10 @@ after(async () => {
 });
 
 describe("Top-18 Core Channels Registry", () => {
-  it("contains exactly 7 CN (incl. certified weixin_mp) + 11 Global = 18 channels", () => {
-    assert.equal(TOP_18_CORE_CHANNELS.length, 18);
-    assert.equal(TOP_18_CHANNEL_IDS.length, 18);
-    assert.equal(TOP_18_CORE_CHANNELS.filter((c) => c.region === "cn").length, 7);
+  it("contains exactly 8 CN (incl. kuaishou + certified weixin_mp) + 11 Global = 19 channels", () => {
+    assert.equal(TOP_18_CORE_CHANNELS.length, 19);
+    assert.equal(TOP_18_CHANNEL_IDS.length, 19);
+    assert.equal(TOP_18_CORE_CHANNELS.filter((c) => c.region === "cn").length, 8);
     assert.equal(TOP_18_CORE_CHANNELS.filter((c) => c.region === "global").length, 11);
     assert.equal(resolveCoreChannelId("ARTICLE_WEIXIN"), "weixin_mp");
     assert.equal(resolveCoreChannelId("WEIXIN_MP"), "weixin_mp");
@@ -75,12 +75,13 @@ describe("Top-18 Core Channels Registry", () => {
     assert.equal(resolveCoreChannelId("twitter"), "x");
     assert.equal(resolveCoreChannelId("DYNAMIC_LINKEDIN"), "linkedin");
     assert.equal(resolveCoreChannelId("VIDEO_WEIXINCHANNEL"), "weixinchannel");
+    assert.equal(resolveCoreChannelId("VIDEO_KUAISHOU"), "kuaishou");
   });
 
   it("blocks unsupported long-tail platforms by default and allows them only via POSTPILOT_ENABLE_LONG_TAIL=1", () => {
     assert.equal(isPlatformAllowed("DYNAMIC_REDNOTE", {}), true);
+    assert.equal(isPlatformAllowed("VIDEO_KUAISHOU", {}), true);
     assert.equal(isPlatformAllowed("ARTICLE_CSDN", {}), false);
-    assert.equal(isPlatformAllowed("VIDEO_KUAISHOU", {}), false);
     assert.throws(() => assertCorePlatformAllowed("ARTICLE_CSDN", {}), /UNSUPPORTED_LONG_TAIL_PLATFORM/);
     assert.equal(isPlatformAllowed("ARTICLE_CSDN", { POSTPILOT_ENABLE_LONG_TAIL: "1" }), true);
   });
@@ -315,7 +316,7 @@ describe("CN Native-Schedule Preference", () => {
     const overTwoHours = nowMs + 2 * 60 * 60_000 + 60_000;
     const underTwoHours = nowMs + 90 * 60_000;
 
-    for (const plat of ["VIDEO_WEIXINCHANNEL", "VIDEO_BILIBILI", "VIDEO_REDNOTE", "VIDEO_DOUYIN"]) {
+    for (const plat of ["VIDEO_WEIXINCHANNEL", "VIDEO_BILIBILI", "VIDEO_REDNOTE", "VIDEO_DOUYIN", "VIDEO_KUAISHOU"]) {
       const far = routePublishExecution({ platform: plat, scheduledAtMs: overTwoHours, nowMs });
       assert.equal(far.preferNativeSchedule, true, `${plat} >2h must prefer native schedule`);
       assert.equal(far.strategy, "native_schedule");

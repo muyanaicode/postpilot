@@ -276,6 +276,26 @@ export async function VideoZhihu(data: SyncData) {
     fileInput.files = dataTransfer.files;
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
     fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await sleep(4500);
+    const hasUploadStarted = () =>
+      Boolean(
+        document.querySelector(
+          'textarea[placeholder*="标题"], input[placeholder*="标题"], [class*="progress"], [class*="Progress"], [role="progressbar"], video[src]',
+        ),
+      ) || !/拖放要上传的视频文件/.test(document.body?.innerText || "");
+    if (!hasUploadStarted()) {
+      const retryInput =
+        document.querySelector<HTMLInputElement>(
+          'input.VideoUploadButton-fileInput[type="file"], input[type="file"][accept*="video"]',
+        ) || (document.querySelector('input[type="file"]') as HTMLInputElement | null);
+      if (retryInput) {
+        const retryDt = new DataTransfer();
+        retryDt.items.add(file);
+        retryInput.files = retryDt.files;
+        retryInput.dispatchEvent(new Event("change", { bubbles: true }));
+        retryInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
     return true;
   }
 
@@ -497,11 +517,10 @@ export async function VideoZhihu(data: SyncData) {
     await fillDescription(cleanBody);
     await addTags(tags).catch((err) => console.warn("知乎标签处理失败:", err));
 
-    if (cover) {
+    const uploadDone = await waitForUploadComplete();
+    if (uploadDone && cover) {
       await uploadCover(cover).catch((err) => console.warn("知乎封面上传失败:", err));
     }
-
-    const uploadDone = await waitForUploadComplete();
     const aiMarkSelected = await ensureZhihuAiVideoMarkSelected().catch((err) => {
       console.warn("知乎视频 AI 生成标记选择失败:", err);
       return false;

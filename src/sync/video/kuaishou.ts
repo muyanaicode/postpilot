@@ -62,6 +62,51 @@ export async function VideoKuaishou(data: SyncData) {
       .trim();
   }
 
+  function fitKuaishouContent(cleanTitle: string, rawBody: string, tagList: string[], maxChars = 450): string {
+    const dedupTags: string[] = [];
+    for (const raw of tagList) {
+      const cleaned = raw.replace(/^#+|#+$/g, "").trim();
+      if (!cleaned || dedupTags.includes(cleaned)) continue;
+      dedupTags.push(cleaned);
+      if (dedupTags.length >= 4) break;
+    }
+    const trimmedTitle = cleanTitle.trim();
+    const trimmedBody = rawBody.trim();
+    const head = trimmedTitle && !trimmedBody.startsWith(trimmedTitle) ? trimmedTitle : "";
+    const activeTags = [...dedupTags];
+    const assemble = (titlePart: string, bodyPart: string, tagsPart: string[]): string => {
+      const tagLine = tagsPart.map((t) => `#${t}`).join(" ");
+      const bodyCombined = titlePart && bodyPart ? `${titlePart}\n${bodyPart}` : titlePart || bodyPart;
+      return [bodyCombined, tagLine].filter(Boolean).join("\n");
+    };
+    let full = assemble(head, trimmedBody, activeTags);
+    if (full.length <= maxChars) return full;
+
+    const fixedWithoutBody = assemble(head, "", activeTags);
+    const separatorCost = trimmedBody && fixedWithoutBody ? 1 : 0;
+    const bodyBudget = maxChars - fixedWithoutBody.length - separatorCost;
+    if (bodyBudget >= 2) {
+      const shortenedBody = `${trimmedBody.slice(0, bodyBudget - 1).trimEnd()}…`;
+      full = assemble(head, shortenedBody, activeTags);
+      if (full.length <= maxChars) return full;
+    }
+
+    while (activeTags.length > 0) {
+      activeTags.pop();
+      full = assemble(head, "", activeTags);
+      if (full.length <= maxChars) {
+        const remBudget = maxChars - full.length - (trimmedBody && full ? 1 : 0);
+        if (trimmedBody && remBudget >= 2) {
+          return assemble(head, `${trimmedBody.slice(0, remBudget - 1).trimEnd()}…`, activeTags);
+        }
+        return full;
+      }
+    }
+
+    const fallbackBase = head || trimmedBody;
+    return fallbackBase.length > maxChars ? `${fallbackBase.slice(0, Math.max(0, maxChars - 1))}…` : fallbackBase;
+  }
+
   function hasDailyLimitReached(): boolean {
     const txt = document.body?.innerText || "";
     return /今日发布次数已达上限|发布数量已达上限|超过每日.*上限|今天发得太频繁|已达今日上限/.test(txt);
@@ -339,13 +384,16 @@ export async function VideoKuaishou(data: SyncData) {
             '#work-description-edit, div[contenteditable="true"], div[contenteditable="plaintext-only"], textarea[placeholder*="作品描述"], [placeholder*="合适的话题"]',
           ),
         ) || /封面设置|作品描述|定时发布/.test(uiLeafText);
+      const hasCancelUpload = /取消上传|取消/.test(uiLeafText);
       const hasPreview =
-        /上传成功|重新上传|替换视频|更换视频/.test(uiLeafText) ||
-        Boolean(document.querySelector("video[src], video source[src]"));
-      const stillUploading = (pct >= 0 && pct < 100) || /上传中|正在上传|准备中|解析中/.test(uiLeafText);
+        Boolean(document.querySelector("video[src], video source[src]")) ||
+        /上传成功/.test(uiLeafText) ||
+        (/重新上传|替换视频|更换视频/.test(uiLeafText) && Date.now() - start >= 12_000);
+      const stillUploading =
+        hasCancelUpload || (pct >= 0 && pct < 100) || /上传中|正在上传|准备中|解析中/.test(uiLeafText);
 
       if (hasPreview && !stillUploading) return "done";
-      if (formMounted && !stillUploading && Date.now() - start >= 8_000 && Boolean(findPublishButton())) {
+      if (formMounted && !stillUploading && Date.now() - start >= 12_000 && Boolean(findPublishButton())) {
         return "done";
       }
 
@@ -416,9 +464,7 @@ export async function VideoKuaishou(data: SyncData) {
     const limitedTags = tags.slice(0, 4);
     const rawBody = stripDuplicateTags(description || content || "", limitedTags);
     const cleanTitle = (title || "").trim();
-    const bodyText = cleanTitle && !rawBody.startsWith(cleanTitle) ? `${cleanTitle}\n${rawBody}` : rawBody;
-    const tagSuffix = limitedTags.map((tag) => `#${tag}`).join(" ");
-    const formattedContent = [bodyText, tagSuffix].filter(Boolean).join("\n");
+    const formattedContent = fitKuaishouContent(cleanTitle, rawBody, limitedTags, 450);
 
     contentEditor.click();
     await sleep(500);
@@ -433,7 +479,17 @@ export async function VideoKuaishou(data: SyncData) {
     await sleep(1000);
     contentEditor.blur();
 
-    if (cover) {
+    const uploadTimeoutMs = video?.size && video.size > 150 * 1024 * 1024 ? 540_000 : 420_000;
+    const uploadState = await waitForUploadComplete(uploadTimeoutMs);
+
+    if (uploadState === "daily_quota") {
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "daily_quota_reached" };
+    }
+    if (uploadState === "captcha") {
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "captcha_required" };
+    }
+
+    if (uploadState === "done" && cover) {
       await uploadCover().catch((err) => console.warn("快手封面上传失败:", err));
     }
 
@@ -475,15 +531,6 @@ export async function VideoKuaishou(data: SyncData) {
       }
     }
 
-    const uploadTimeoutMs = video?.size && video.size > 150 * 1024 * 1024 ? 540_000 : 420_000;
-    const uploadState = await waitForUploadComplete(uploadTimeoutMs);
-
-    if (uploadState === "daily_quota") {
-      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "daily_quota_reached" };
-    }
-    if (uploadState === "captcha") {
-      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "captcha_required" };
-    }
     if (data.isAutoPublish !== true) {
       return { postpilotPrepared: true, postpilotPublished: false };
     }
@@ -528,6 +575,9 @@ export async function VideoKuaishou(data: SyncData) {
         await sleep(1200);
       }
       const txt = document.body?.innerText || "";
+      if (/作品描述超过字数限制|超出字数限制/.test(txt)) {
+        return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "description_too_long" };
+      }
       const hasErrorNotice = /上传失败|发布失败|网络异常|系统繁忙/.test(txt);
       if (
         /article\/manage|content\/manage/i.test(location.href) ||

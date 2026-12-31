@@ -424,8 +424,13 @@ try {
   assert.match(serverSrc, /platform-lease\.lock/);
   assert.match(serverSrc, /POSTPILOT_DISABLE_OFFICIAL_API_HEALTH_TIMER/);
 
+  const ytAccountSrc = readFileSync(join(repoRoot, "src/sync/account/youtube.ts"), "utf8");
+  assert.match(ytAccountSrc, /location\.hostname !== "studio\.youtube\.com"/);
+  assert.doesNotMatch(ytAccountSrc, /#channel-name/);
+  assert.doesNotMatch(ytAccountSrc, /channel-title/);
+
   console.log(
-    "PASS verify-profile-reauth-guard (default-reauth guard, isolated slot launch, orphan ghost prune, 11-platform passive-only anti-ban, session/keep-alive fixes, 4-gate DOM lock, INSTANCE_CONFLICT, drift breaker & 429/403 guards)",
+    "PASS verify-profile-reauth-guard (default-reauth guard, isolated slot launch, orphan ghost prune, 11-platform passive-only anti-ban, YouTube studio-only identity guard, session/keep-alive fixes, 4-gate DOM lock, INSTANCE_CONFLICT, drift breaker & 429/403 guards)",
   );
 } finally {
   if (prevHome === undefined) delete process.env.POSTPILOT_HOME;

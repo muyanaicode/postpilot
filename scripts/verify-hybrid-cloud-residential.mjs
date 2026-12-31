@@ -45,12 +45,13 @@ const runSection = async (name, fn) => {
 try {
   // 1. 3-Tier Hybrid Routing (Channel A / Channel B / Channel C + LinkedIn lock + X $0.20 savings + Offline Failover)
   await runSection("1_three_tier_routing_and_invariants", async () => {
-    assert.equal(TOP_18_CHANNEL_IDS.length, 18);
+    assert.equal(TOP_18_CHANNEL_IDS.length, 19);
     assert.equal(isCloudResidentialEligible("linkedin"), false);
     assert.equal(isCloudResidentialEligible("youtube"), false);
     assert.equal(isCloudResidentialEligible("instagram"), false);
     assert.equal(isCloudResidentialEligible("weixin_mp"), false);
     assert.equal(isCloudResidentialEligible("rednote"), true);
+    assert.equal(isCloudResidentialEligible("kuaishou"), true);
     assert.equal(isCloudResidentialEligible("reddit"), true);
     assert.equal(isCloudResidentialEligible("substack"), true);
     assert.equal(isCloudResidentialEligible("x"), true);

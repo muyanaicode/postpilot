@@ -19,6 +19,21 @@ function extractYoutubeFromPage(): TabExtractedAccount {
   if (/accounts\.google\.com|\/signin|ServiceLogin/i.test(location.href)) {
     return { loggedOut: true };
   }
+  // Never scrape watched video creators on www.youtube.com (watch-page uploader DOM is not the signed-in owner).
+  if (location.hostname !== "studio.youtube.com") {
+    const hasSignedInAvatar = Boolean(
+      document.querySelector("button#avatar-btn, ytd-topbar-menu-button-renderer img#img"),
+    );
+    const hasSignInLink = Boolean(
+      document.querySelector(
+        'a[href*="accounts.google.com/ServiceLogin"], ytd-button-renderer a[href*="/ServiceLogin"]',
+      ),
+    );
+    if (!hasSignedInAvatar && hasSignInLink) {
+      return { loggedOut: true };
+    }
+    return null;
+  }
   const genericTitleRe = /^(?:YouTube|YouTube Studio|Studio|Google|Sign in|Home|Dashboard|创作者工作室|工作室)$/i;
   const html = document.documentElement?.innerHTML || "";
   const channelIdMatch =
@@ -27,17 +42,18 @@ function extractYoutubeFromPage(): TabExtractedAccount {
     html.match(/"externalChannelId"\s*:\s*"(UC[a-zA-Z0-9_-]{20,})"/);
   const channelId = channelIdMatch?.[1] || "";
 
-  let entityName =
-    document.querySelector("#entity-name")?.textContent?.trim() ||
-    document.querySelector("#channel-name")?.textContent?.trim() ||
-    document.querySelector('[id*="channel-title"]')?.textContent?.trim() ||
-    document.querySelector("ytd-topbar-menu-button-renderer img#img")?.getAttribute("alt")?.trim() ||
-    "";
+  let entityName = (
+    document.querySelector("ytcp-navigation-drawer #entity-name")?.textContent ||
+    document.querySelector("#entity-name")?.textContent ||
+    ""
+  )
+    .replace(/\s+/g, " ")
+    .trim();
   if (entityName && genericTitleRe.test(entityName)) {
     entityName = "";
   }
 
-  if (!entityName && channelId && location.hostname === "studio.youtube.com") {
+  if (!entityName && channelId) {
     const idx = html.indexOf(channelId);
     const slice = idx >= 0 ? html.slice(Math.max(0, idx - 3000), idx + 3000) : html.slice(0, 60_000);
     const titleMatch =
@@ -46,8 +62,9 @@ function extractYoutubeFromPage(): TabExtractedAccount {
     if (titleMatch?.[1]) {
       try {
         const decoded = JSON.parse(`"${titleMatch[1]}"`) as string;
-        if (decoded && !genericTitleRe.test(decoded.trim())) {
-          entityName = decoded.trim();
+        const normalized = decoded.replace(/\s+/g, " ").trim();
+        if (normalized && !genericTitleRe.test(normalized)) {
+          entityName = normalized;
         }
       } catch {
         // Ignore unescaped string errors and keep polling DOM
@@ -57,9 +74,7 @@ function extractYoutubeFromPage(): TabExtractedAccount {
 
   if (!entityName) return null;
 
-  const avatarEl = document.querySelector<HTMLImageElement>(
-    "ytcp-navigation-drawer img#img, yt-img-shadow#avatar img, ytd-topbar-menu-button-renderer img#img",
-  );
+  const avatarEl = document.querySelector<HTMLImageElement>("ytcp-navigation-drawer img#img, #avatar-btn img");
   const resolvedId = channelId || entityName;
   return {
     accountId: resolvedId,

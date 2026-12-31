@@ -574,7 +574,7 @@ try {
 
   await rm(join(tempHome, "autonomous-queue.json"), { force: true });
 
-  // ---- Scenario 9: Smart healReadyJobs (connected-only resume/retry, park unsigned-in failed, non-fatal EXTENSION_TIMEOUT) ----
+  // ---- Scenario 9: Smart healReadyJobs (connected-only resume/retry, park unsigned-in failed, non-fatal EXTENSION_NOT_CONNECTED) ----
   clockMs = Date.parse("2026-12-17T23:00:00+08:00");
   let s9Behavior = "timeout_and_gates";
   const sched9 = new AutonomousDripScheduler({
@@ -588,7 +588,7 @@ try {
           return { ok: false, reason: "login_required", error: "wsAutoPublishLoginRequiredNote" };
         }
         if (input.platform === "DYNAMIC_X") {
-          return { ok: false, reason: "bridge_dispatch_error", error: "EXTENSION_TIMEOUT" };
+          return { ok: false, reason: "bridge_dispatch_error", error: "EXTENSION_NOT_CONNECTED" };
         }
         if (input.platform === "DYNAMIC_THREADS") {
           return { ok: false, reason: "composer_not_found", error: "composer_not_found" };
@@ -652,9 +652,9 @@ try {
     else process.env.POSTPILOT_ALLOW_UNSAFE_META_DOM = prevUnsafeMetaS9;
   }
   const s9X = (await sched9.listJobs({ platform: "DYNAMIC_X" }))[0];
-  assert.equal(s9X.status, "pending", "Transient EXTENSION_TIMEOUT must stay pending without burning content attempts");
-  assert.equal(s9X.attempts, 0, "Transient EXTENSION_TIMEOUT must keep attempts at 0");
-  assert.ok((s9X.transportRetries ?? 0) >= 1, "transportRetries should increment on EXTENSION_TIMEOUT");
+  assert.equal(s9X.status, "pending", "Transient EXTENSION_NOT_CONNECTED must stay pending without burning content attempts");
+  assert.equal(s9X.attempts, 0, "Transient EXTENSION_NOT_CONNECTED must keep attempts at 0");
+  assert.ok((s9X.transportRetries ?? 0) >= 1, "transportRetries should increment on EXTENSION_NOT_CONNECTED");
   const s9Th = (await sched9.listJobs({ platform: "DYNAMIC_THREADS" }))[0];
   assert.equal(s9Th.status, "failed", "Threads non-transport error must reach failed after 3 attempts");
 

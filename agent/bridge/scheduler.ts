@@ -404,7 +404,7 @@ const UNCERTAIN_PAUSE_NEXT_ATTEMPT_MS = Date.parse("2099-01-01T00:00:00.000Z");
 const UNCERTAIN_PUBLISH_PLAIN_ERROR =
   "已提交到平台但未确认结果，为防重复发布已自动暂停；请先在平台确认是否已发出，再决定标记完成或手动重试。";
 const UNCERTAIN_PUBLISH_OUTCOME_RE =
-  /wsAutoPublishUnconfirmed|wsPublicationInterrupted|needs_review|upload_timeout|Timed out waiting for extension publication|publish_outcome_uncertain/i;
+  /wsAutoPublishUnconfirmed|wsPublicationInterrupted|needs_review|upload_timeout|Timed out waiting for extension publication|EXTENSION_TIMEOUT|publish_outcome_uncertain/i;
 const PROVEN_PRE_SUBMIT_HUMAN_REASONS = new Set([
   "login_required",
   "captcha_required",
@@ -504,7 +504,7 @@ function jobLastActivityMs(job: AutonomousQueueJob): number {
 }
 
 const TRANSIENT_TRANSPORT_RE =
-  /EXTENSION_TIMEOUT|EXTENSION_NOT_CONNECTED|extension_offline|LOCAL_BRIDGE_OFFLINE|PROFILE_OFFLINE|BRIDGE_NOT_READY|Tabs cannot be edited right now/i;
+  /EXTENSION_NOT_CONNECTED|extension_offline|LOCAL_BRIDGE_OFFLINE|PROFILE_OFFLINE|BRIDGE_NOT_READY|Tabs cannot be edited right now/i;
 
 const SCHEDULER_DIRECT_POST_URL_RE =
   /^https?:\/\/(?:(?:www\.)?youtu\.be\/[A-Za-z0-9_-]{6,}|(?:www\.|m\.)?youtube\.com\/(?:watch\?.*v=[A-Za-z0-9_-]{6,}|shorts\/[A-Za-z0-9_-]{6,})|(?:www\.)?bilibili\.com\/video\/BV[A-Za-z0-9]+|(?:x\.com|twitter\.com)\/[^/]+\/status\/\d+|(?:www\.)?linkedin\.com\/(?:feed\/update\/|posts\/)|(?:www\.)?xiaohongshu\.com\/(?:explore|discovery\/item)\/[A-Za-z0-9]+|(?:www\.)?douyin\.com\/video\/\d+|(?:www\.|zhuanlan\.)?zhihu\.com\/(?:zvideo\/\d+|p\/\d+|pin\/\d+)|(?:www\.)?threads\.(?:com|net)\/@[^/]+\/post\/[A-Za-z0-9_-]+|(?:www\.)?weibo\.com\/\d+\/[A-Za-z0-9]+)/i;

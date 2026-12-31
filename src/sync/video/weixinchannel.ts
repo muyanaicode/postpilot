@@ -424,36 +424,62 @@ export async function VideoWeiXinChannel(data: SyncData) {
     return true;
   }
 
+  async function closeCoverModalIfOpen(root: Document | ShadowRoot): Promise<void> {
+    const wrap = root.querySelector("div.cover-control-wrap") as HTMLElement | null;
+    if (!wrap || !isVisible(wrap)) return;
+    const dlg = wrap.closest<HTMLElement>(".weui-desktop-dialog__wrp, .finder-dialog, [role='dialog']") || root;
+    const cancelBtn = Array.from(dlg.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => /^(取消|关闭)$/.test(b.textContent?.trim() || "") && !isWeuiDisabled(b),
+    );
+    if (cancelBtn) {
+      cancelBtn.click();
+      await sleep(600);
+    }
+  }
+
+  async function confirmCoverModal(root: Document | ShadowRoot): Promise<void> {
+    const start = Date.now();
+    while (Date.now() - start < 15_000) {
+      const buttons = root.querySelectorAll<HTMLButtonElement>("div.finder-dialog-footer button");
+      const confirmButton = Array.from(buttons).find((b) => b.textContent?.trim() === "确认" && !isWeuiDisabled(b));
+      if (confirmButton) {
+        confirmButton.click();
+        break;
+      }
+      await sleep(500);
+    }
+    const closeStart = Date.now();
+    while (Date.now() - closeStart < 5_000) {
+      const wrap = root.querySelector("div.cover-control-wrap") as HTMLElement | null;
+      if (!wrap || !isVisible(wrap)) return;
+      await sleep(400);
+    }
+    await closeCoverModalIfOpen(root);
+  }
+
   async function uploadCover(cover: FileData, root: Document | ShadowRoot): Promise<void> {
     try {
       const coverUploadButton = root.querySelector("div.cover-preview-wrap > div") as HTMLElement | null;
       if (!coverUploadButton) return;
 
-      for (let i = 0; i < 30; i++) {
-        const mask = root.querySelector("div.vertical-mask-layer");
-        if (!mask) break;
-        await sleep(2500);
-      }
-
       coverUploadButton.click();
       await waitForElementOptional("div.cover-control-wrap");
 
       const fileInput = root.querySelector("div.cover-control-wrap input[type='file']") as HTMLInputElement | null;
-      if (!fileInput) return;
-
-      if (!(await setCoverFile(fileInput, cover))) return;
-      await sleep(2000);
-
-      const buttons = root.querySelectorAll("div.finder-dialog-footer button");
-      const confirmButton = Array.from(buttons).find((b) => b.textContent?.trim() === "确认") as
-        | HTMLButtonElement
-        | undefined;
-      if (confirmButton) {
-        confirmButton.click();
-        await sleep(1000);
+      if (!fileInput) {
+        await closeCoverModalIfOpen(root);
+        return;
       }
+
+      if (!(await setCoverFile(fileInput, cover))) {
+        await closeCoverModalIfOpen(root);
+        return;
+      }
+      await sleep(1500);
+      await confirmCoverModal(root);
     } catch (error) {
       console.error("uploadCover failed:", error);
+      await closeCoverModalIfOpen(root);
     }
   }
 
@@ -472,21 +498,20 @@ export async function VideoWeiXinChannel(data: SyncData) {
       await waitForElementOptional("div.cover-control-wrap");
 
       const fileInput = root.querySelector("div.cover-control-wrap input[type='file']") as HTMLInputElement | null;
-      if (!fileInput) return;
-
-      if (!(await setCoverFile(fileInput, cover))) return;
-      await sleep(2000);
-
-      const buttons = root.querySelectorAll("div.finder-dialog-footer button");
-      const confirmButton = Array.from(buttons).find((b) => b.textContent?.trim() === "确认") as
-        | HTMLButtonElement
-        | undefined;
-      if (confirmButton) {
-        confirmButton.click();
-        await sleep(800);
+      if (!fileInput) {
+        await closeCoverModalIfOpen(root);
+        return;
       }
+
+      if (!(await setCoverFile(fileInput, cover))) {
+        await closeCoverModalIfOpen(root);
+        return;
+      }
+      await sleep(1500);
+      await confirmCoverModal(root);
     } catch (error) {
       console.error("uploadCoverHorizontal failed:", error);
+      await closeCoverModalIfOpen(root);
     }
   }
 
@@ -568,6 +593,28 @@ export async function VideoWeiXinChannel(data: SyncData) {
     }
     if (!(await uploadVideo(videoFile))) {
       return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "upload_failed" };
+    }
+
+    // Verify within 12s that wujie-app shadow DOM accepted the upload; retry once if missed.
+    const hasUploadStarted = () => {
+      const r = getRoot();
+      if (r.querySelector('div[data-placeholder="添加描述"], div.post-edit-wrap, div.vertical-mask-layer, video')) {
+        return true;
+      }
+      return /上传中|取消上传|重新上传|编辑视频|添加描述|发表视频/.test(getVisibleRootText(r));
+    };
+    let started = false;
+    const startCheckDeadline = Date.now() + 12_000;
+    while (Date.now() < startCheckDeadline) {
+      if (hasUploadStarted()) {
+        started = true;
+        break;
+      }
+      await sleep(1000);
+    }
+    if (!started) {
+      await uploadVideo(videoFile);
+      await sleep(3000);
     }
 
     await sleep(4000);
@@ -698,16 +745,28 @@ export async function VideoWeiXinChannel(data: SyncData) {
       }
     }
 
+    // Wait for video upload/transcode completion BEFORE opening cover modals so large uploads never stall behind dialogs.
+    const preCoverUploadStatus = await waitForUploadComplete(getRoot());
+    if (preCoverUploadStatus === "login_required") {
+      return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
+    }
+    if (preCoverUploadStatus !== "ready") {
+      if (data.isAutoPublish !== true) {
+        return { postpilotPrepared: true, postpilotPublished: false };
+      }
+      return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "upload_timeout" };
+    }
+
     const mainCover = verticalCover || cover;
     if (mainCover) {
       await uploadCover(mainCover, getRoot());
-      await sleep(1500);
+      await sleep(1200);
     }
     if (horizontalCover) {
       await uploadCoverHorizontal(horizontalCover, getRoot());
     }
 
-    const uploadStatus = await waitForUploadComplete(getRoot());
+    const uploadStatus = await waitForUploadComplete(getRoot(), 60_000);
 
     if (data.isAutoPublish !== true) {
       return { postpilotPrepared: true, postpilotPublished: false };

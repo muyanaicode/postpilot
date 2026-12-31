@@ -1262,6 +1262,11 @@ async function loop(): Promise<void> {
           }),
           signal: AbortSignal.timeout(5000),
         });
+        if (helloRes.status === 409) {
+          paired = false;
+          retryDelay = Math.min(Math.max(retryDelay * 2, 60_000), 600_000);
+          throw new Error("HELLO_HTTP_409_INSTANCE_CONFLICT");
+        }
         if (!helloRes.ok) throw new Error(`HELLO_HTTP_${helloRes.status}`);
         const helloBody = (await helloRes.json().catch(() => null)) as { profileId?: unknown } | null;
         if (typeof helloBody?.profileId === "string" && helloBody.profileId.trim()) {
@@ -1332,7 +1337,10 @@ async function loop(): Promise<void> {
       paired = false;
       lastError = err instanceof Error ? err.message : "Bridge offline";
       await sleepInterruptible(retryDelay);
-      retryDelay = Math.min(retryDelay * 2, 30_000);
+      retryDelay =
+        lastError === "HELLO_HTTP_409_INSTANCE_CONFLICT"
+          ? Math.min(Math.max(retryDelay * 2, 60_000), 600_000)
+          : Math.min(retryDelay * 2, 30_000);
     }
   }
 }

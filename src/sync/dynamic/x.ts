@@ -67,6 +67,19 @@ export async function DynamicX(data: SyncData) {
   }
 
   async function readMediaAsFile(media: FileData): Promise<File | null> {
+    const reader = (
+      window as unknown as {
+        __ppReadBridgeFile?: (
+          item: { url?: string; originUrl?: string; name?: string; type?: string },
+          name: string,
+          type: string,
+        ) => Promise<File | null>;
+      }
+    ).__ppReadBridgeFile;
+    if (typeof reader === "function") {
+      const direct = await reader(media, media.name || "media", media.type || "").catch(() => null);
+      if (direct) return direct;
+    }
     const candidates = [media.url, media.originUrl].filter(
       (u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx,
     );
@@ -271,10 +284,12 @@ export async function DynamicX(data: SyncData) {
       ]).size;
       // X 2026 移除了大部分 data-testid；附件预览使用 blob: URL，不会误匹配头像等 https://pbs.twimg.com 图片。
       const blobMediaCount = new Set([...scope.querySelectorAll('video[src^="blob:"], img[src^="blob:"]')]).size;
+      const sourceBlobCount = new Set([...scope.querySelectorAll('video source[src^="blob:"], video[poster^="blob:"]')])
+        .size;
       const removeBtnCount = Array.from(scope.querySelectorAll<HTMLButtonElement>("button[aria-label]")).filter((btn) =>
-        /^(?:Remove|移除|删除|刪除|削除|제거)\s+\S+/i.test((btn.getAttribute("aria-label") ?? "").trim()),
+        /^(?:Remove\s+\S+|(?:移除|删除|刪除|削除|제거)\s*\S+)/i.test((btn.getAttribute("aria-label") ?? "").trim()),
       ).length;
-      return Math.max(legacyCount, blobMediaCount, removeBtnCount);
+      return Math.max(legacyCount, blobMediaCount, sourceBlobCount, removeBtnCount);
     };
 
     const hasPendingMediaUpload = (scope: Document | Element | null): boolean => {

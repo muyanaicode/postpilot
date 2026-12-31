@@ -32,7 +32,7 @@
 
 ## Key Capabilities / 核心能力
 
-- **PostPilot MCP & 4 Standard Agent Entrypoints (`v1.1.2`)**: Remote HTTP MCP (`https://cast.pulseagent.io/mcp`, plus `cloud:pair` / `cloud:status` / `cloud:slots` / `cloud:slot-create` / `routing:preview`), Local **PostPilot MCP** (`57` safety-annotated tools, `stdio`), CLI (`node agent/dist/cli.js --format json|yaml`), and A2A HTTP (`26` synced skills), backed by one persistent 24/7 scheduler.
+- **PostPilot MCP & 4 Standard Agent Entrypoints (`v1.1.3`)**: Remote HTTP MCP (`https://cast.pulseagent.io/mcp`, plus `cloud:pair` / `cloud:status` / `cloud:slots` / `cloud:slot-create` / `routing:preview`), Local **PostPilot MCP** (`57` safety-annotated tools, `stdio`), CLI (`node agent/dist/cli.js --format json|yaml`), and A2A HTTP (`26` synced skills), backed by one persistent 24/7 scheduler.
 - **3-Tier Hybrid Execution Router (Channel A / B / C)**:
   - **Channel A · Official Cloud API**: LinkedIn Official OAuth enforced (`fallbackToBrowser: false` by default for account safety) plus 8 global Official APIs & Certified WeChat MP API.
   - **Channel B · Local Browser Extension Pull-Worker**: Free signed-in local Chrome companion (`CloudPullClient` auto-starts inside Bridge daemon when paired).

@@ -140,6 +140,23 @@ export async function VideoYoutube(data: SyncData) {
     return { id: extractYouTubeVideoId(el.href), url: el.href };
   }
 
+  function sanitizeYouTubeText(raw: string): string {
+    return raw.replace(/</g, "‹").replace(/>/g, "›");
+  }
+
+  function findStudioValidationError(): string | null {
+    const invalidFields = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        "ytcp-uploads-dialog [invalid], #title-textarea[invalid], #description-textarea[invalid]",
+      ),
+    );
+    if (invalidFields.length === 0) return null;
+    const errorShorts = Array.from(document.querySelectorAll<HTMLElement>("ytcp-uploads-dialog .error-short"))
+      .filter((el) => el.offsetParent !== null && (el.textContent || "").trim().length > 0)
+      .map((el) => (el.textContent || "").trim());
+    return errorShorts.join(" | ") || invalidFields.map((el) => el.id || el.tagName.toLowerCase()).join(", ");
+  }
+
   function setNativeInput(input: HTMLInputElement, value: string): void {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
     input.focus();
@@ -331,7 +348,7 @@ export async function VideoYoutube(data: SyncData) {
     if (!titleInput) {
       return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "title_input_missing" };
     }
-    const cleanTitle = (videoData.title || "").trim().slice(0, 100);
+    const cleanTitle = sanitizeYouTubeText((videoData.title || "").trim()).slice(0, 100);
     if (cleanTitle) {
       await setStudioTextbox(titleInput, cleanTitle);
     }
@@ -345,7 +362,7 @@ export async function VideoYoutube(data: SyncData) {
         .map((t) => `#${t.replace(/^#/, "").trim()}`)
         .filter((t) => t.length > 1)
         .join(" ");
-      const fullDesc = [baseDesc, tagLine].filter(Boolean).join("\n\n").slice(0, 5000);
+      const fullDesc = sanitizeYouTubeText([baseDesc, tagLine].filter(Boolean).join("\n\n")).slice(0, 5000);
       if (fullDesc) {
         await setStudioTextbox(descInput, fullDesc);
       }
@@ -373,14 +390,23 @@ export async function VideoYoutube(data: SyncData) {
     }
 
     // Altered content disclosure (YouTube Studio 2025/2026 optional required radio)
-    const alteredNo = document.querySelector<HTMLElement>(
-      'tp-yt-paper-radio-button[name="VIDEO_HAS_ALTERED_CONTENT_NO"], ytcp-altered-content-select tp-yt-paper-radio-button[name*="NO"]',
-    );
-    if (alteredNo && alteredNo.getAttribute("aria-checked") !== "true") {
-      alteredNo.scrollIntoView({ block: "center" });
+    const wantsAlteredContent =
+      videoData.alteredContent === true ||
+      videoData.platformSettings?.alteredContent === true ||
+      videoData.platformSettings?.containsSyntheticMedia === true;
+    const alteredSelector = wantsAlteredContent
+      ? 'tp-yt-paper-radio-button[name="VIDEO_HAS_ALTERED_CONTENT_YES"], ytcp-altered-content-select tp-yt-paper-radio-button[name*="YES"]'
+      : 'tp-yt-paper-radio-button[name="VIDEO_HAS_ALTERED_CONTENT_NO"], ytcp-altered-content-select tp-yt-paper-radio-button[name*="NO"]';
+    const alteredRadio = document.querySelector<HTMLElement>(alteredSelector);
+    if (alteredRadio && alteredRadio.getAttribute("aria-checked") !== "true") {
+      alteredRadio.scrollIntoView({ block: "center" });
       await sleep(200);
-      alteredNo.click();
+      alteredRadio.click();
       await sleep(350);
+      if (alteredRadio.getAttribute("aria-checked") !== "true") {
+        alteredRadio.click();
+        await sleep(250);
+      }
     }
 
     // Advance adaptively until Visibility step is visibly rendered (handles 3 or 4 steps including Monetization)
@@ -392,7 +418,15 @@ export async function VideoYoutube(data: SyncData) {
       );
       if (visibleVisControl) break;
       const nextBtn = (await waitForElement("#next-button", 8000)) as HTMLElement | null;
-      if (!nextBtn || nextBtn.getAttribute("aria-disabled") === "true") break;
+      if (!nextBtn) break;
+      if (nextBtn.getAttribute("aria-disabled") === "true") {
+        const validationErr = findStudioValidationError();
+        if (validationErr) {
+          console.warn("YouTube Studio validation error blocked #next-button:", validationErr);
+          return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "validation_error" };
+        }
+        break;
+      }
       nextBtn.click();
       await sleep(1200);
     }
@@ -503,6 +537,11 @@ export async function VideoYoutube(data: SyncData) {
 
     const doneButton = document.querySelector<HTMLElement>("#done-button");
     if (!doneButton || doneButton.getAttribute("aria-disabled") === "true") {
+      const validationErr = findStudioValidationError();
+      if (validationErr) {
+        console.warn("YouTube Studio validation error blocked #done-button:", validationErr);
+        return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "validation_error" };
+      }
       return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "publish_button_disabled" };
     }
 

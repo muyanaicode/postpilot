@@ -22,7 +22,7 @@ for (const line of importLines) {
 assert.match(src, /video\[src\^="blob:"\],\s*img\[src\^="blob:"\]/);
 assert.match(src, /querySelector\("progress"\)/);
 assert.doesNotMatch(src, /querySelector\('progress,\s*\[role="progressbar"\]'\)/);
-assert.match(src, /Remove\|移除\|删除\|刪除\|削除\|제거/);
+assert.match(src, /Remove\\s\+\\S\+\|\(\?:移除\|删除\|刪除\|削除\|제거\)/);
 assert.match(src, /发帖\|发布\|發佈\|Post/);
 assert.match(src, /\[role="status"\],\s*\[role="alert"\]/);
 assert.match(src, /postpilotUrl/);
@@ -161,4 +161,19 @@ const svgDoneScope = {
 };
 assert.equal(hasPendingMediaUpload(svgDoneScope), false);
 
-console.log(JSON.stringify({ ok: true, cases: 9, invariant: "zero_runtime_imports" }));
+// Case J: X 2026 CJK remove button without whitespace ("移除媒体") and video source[src^="blob:"]
+const cjkNoSpaceScope = {
+  querySelectorAll(sel) {
+    if (sel === 'video source[src^="blob:"], video[poster^="blob:"]') return [{ id: "vs1" }];
+    if (sel === "button[aria-label]") {
+      return [{ getAttribute: (k) => (k === "aria-label" ? "移除媒体" : null) }];
+    }
+    return [];
+  },
+  querySelector() {
+    return null;
+  },
+};
+assert.equal(countAttachedMedia(cjkNoSpaceScope), 1);
+
+console.log(JSON.stringify({ ok: true, cases: 10, invariant: "zero_runtime_imports" }));

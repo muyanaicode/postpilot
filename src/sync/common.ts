@@ -99,6 +99,8 @@ export interface VideoData {
   scheduledPublishTime?: number;
   category?: string | number; // 平台分区 ID（如 B 站 tid，YouTube category）
   original?: boolean; // 原创声明
+  alteredContent?: boolean; // YouTube 合成/修改内容声明
+  platformSettings?: Record<string, unknown>; // 平台扩展配置
   collectionId?: string | number; // 合集/系列 ID（如 B 站 list_id）
   description?: string; // 描述（独立于 content/简介）
   firstComment?: string;

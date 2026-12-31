@@ -62,6 +62,20 @@ assert.doesNotMatch(
 );
 assert.match(ytSrc, /publicRadio\.getAttribute\("aria-checked"\)\s*!==\s*"true"/, "YouTube must verify PUBLIC radio before clicking done");
 
+assert.match(ytSrc, /VIDEO_HAS_ALTERED_CONTENT_YES/, "YouTube must support alteredContent=true disclosure");
+assert.match(ytSrc, /containsSyntheticMedia/, "YouTube must also honor platformSettings.containsSyntheticMedia");
+
+// 3b. EP.01 regression guards: WeChat Channels wait-before-cover, Kuaishou core channel, server INSTANCE_CONFLICT rate-limit + semver preemption
+const wxVideoSrc = readFileSync(resolve(ROOT, "src/sync/video/weixinchannel.ts"), "utf8");
+const preCoverIdx = wxVideoSrc.indexOf("const preCoverUploadStatus = await waitForUploadComplete(getRoot())");
+const uploadCoverCallIdx = wxVideoSrc.indexOf("await uploadCover(mainCover");
+assert.ok(preCoverIdx > 0 && uploadCoverCallIdx > preCoverIdx, "WeChat Channels must wait for upload complete BEFORE uploadCover");
+const { isPlatformAllowed } = await import(resolve(ROOT, "agent/dist/core/top18-channels.js"));
+assert.equal(isPlatformAllowed("VIDEO_KUAISHOU", {}), true, "VIDEO_KUAISHOU must be enabled in core channels by default");
+const bridgeServerSrc = readFileSync(resolve(ROOT, "agent/bridge/server.ts"), "utf8");
+assert.match(bridgeServerSrc, /conflictLogCooldown/, "server.ts must rate-limit INSTANCE_CONFLICT alerts");
+assert.match(bridgeServerSrc, /compareSemver/, "server.ts must allow newer extension version to preempt stale lease");
+
 // 4. Bilibili new york/read-editor migration & zero alert()/runtime imports
 const articleMapSrc = readFileSync(resolve(ROOT, "src/sync/article.ts"), "utf8");
 assert.match(articleMapSrc, /https:\/\/member\.bilibili\.com\/york\/read-editor/, "ARTICLE_BILIBILI must target new york/read-editor");
@@ -144,4 +158,27 @@ try {
   rmSync(tempHome, { recursive: true, force: true });
 }
 
-console.log(JSON.stringify({ ok: true, checks: 6, version: "1.1.2" }));
+// 7. v1.1.3 adapter hardening: YouTube angled-bracket sanitize, Kuaishou <=450 fit + wait-before-cover, Zhihu wait-before-cover
+assert.match(ytSrc, /function sanitizeYouTubeText\(/, "YouTube must define sanitizeYouTubeText");
+assert.match(ytSrc, /sanitizeYouTubeText\(\(videoData\.title/, "YouTube must sanitize title before filling");
+assert.match(ytSrc, /sanitizeYouTubeText\(\[baseDesc/, "YouTube must sanitize description before filling");
+assert.match(ytSrc, /validation_error/, "YouTube must distinguish [invalid] validation errors");
+const ksSrc = readFileSync(resolve(ROOT, "src/sync/video/kuaishou.ts"), "utf8");
+for (const line of ksSrc.split("\n").filter((l) => /^\s*import\s+/.test(l))) {
+  assert.match(line, /^\s*import\s+type\s+/, `Kuaishou adapter must have zero runtime imports: ${line}`);
+}
+assert.match(ksSrc, /function fitKuaishouContent\(/, "Kuaishou must define fitKuaishouContent");
+assert.match(ksSrc, /fitKuaishouContent\(cleanTitle, rawBody, limitedTags, 450\)/, "Kuaishou must enforce <=450 char cap");
+assert.match(ksSrc, /作品描述超过字数限制/, "Kuaishou must explicitly detect description length error");
+const ksWaitIdx = ksSrc.indexOf("const uploadState = await waitForUploadComplete(");
+const ksCoverIdx = ksSrc.indexOf("await uploadCover()");
+assert.ok(ksWaitIdx > 0 && ksCoverIdx > ksWaitIdx, "Kuaishou must wait for upload complete BEFORE uploadCover");
+const zhVideoSrc = readFileSync(resolve(ROOT, "src/sync/video/zhihu.ts"), "utf8");
+for (const line of zhVideoSrc.split("\n").filter((l) => /^\s*import\s+/.test(l))) {
+  assert.match(line, /^\s*import\s+type\s+/, `Zhihu video adapter must have zero runtime imports: ${line}`);
+}
+const zhWaitIdx = zhVideoSrc.indexOf("const uploadDone = await waitForUploadComplete();");
+const zhCoverIdx = zhVideoSrc.indexOf("await uploadCover(cover)");
+assert.ok(zhWaitIdx > 0 && zhCoverIdx > zhWaitIdx, "Zhihu video must wait for upload complete BEFORE uploadCover");
+
+console.log(JSON.stringify({ ok: true, checks: 7, version: "1.1.3" }));

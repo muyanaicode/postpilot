@@ -41,6 +41,10 @@ try {
     isUncertainPublishOutcome({ error: "Timed out waiting for extension publication task completion." }),
     true,
   );
+  assert.equal(
+    isUncertainPublishOutcome({ reason: "bridge_dispatch_error", error: "EXTENSION_TIMEOUT" }),
+    true,
+  );
   assert.equal(isUncertainPublishOutcome({ humanActionReason: "publish_outcome_uncertain" }), true);
   assert.equal(
     isUncertainPublishOutcome({

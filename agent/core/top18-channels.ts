@@ -12,11 +12,12 @@ export const X_URL_TAX_USD_PER_POST = 0.2 as const;
 export const CN_NATIVE_SCHEDULE_THRESHOLD_MS = 2 * 60 * 60_000;
 
 export const TOP_18_CHANNEL_IDS = [
-  // CN 6 Browser/Local + 1 Certified Official API (7)
+  // CN 7 Browser/Local + 1 Certified Official API (8)
   "rednote",
   "weixinchannel",
   "douyin",
   "bilibili",
+  "kuaishou",
   "zhihu",
   "weibo",
   "weixin_mp",
@@ -141,6 +142,25 @@ export const TOP_18_CORE_CHANNELS: readonly CoreChannelDefinition[] = Object.fre
     adapterFiles: ["src/sync/video/bilibili.ts", "src/sync/dynamic/bilibili.ts"],
     deprecatedLongTail: false,
     shortHint: "Local companion with native scheduled publishing (>2h ahead).",
+  },
+  {
+    id: "kuaishou",
+    region: "cn",
+    displayNameZh: "快手",
+    displayNameEn: "Kuaishou",
+    canonicalPlatformId: "VIDEO_KUAISHOU",
+    legacyPlatformKeys: ["VIDEO_KUAISHOU", "DYNAMIC_KUAISHOU"],
+    aliases: ["kuaishou", "ks"],
+    defaultTier: "channel_b_local_extension",
+    officialApiAvailable: false,
+    forceCloudOAuth: false,
+    domInjectionBlockedByDefault: false,
+    preferNativeSchedule: true,
+    nativeScheduleLeadMinutes: 70,
+    xLinkTaxSensitive: false,
+    adapterFiles: ["src/sync/video/kuaishou.ts", "src/sync/dynamic/kuaishou.ts"],
+    deprecatedLongTail: false,
+    shortHint: "Local companion with native creator-studio scheduling (>70m ahead).",
   },
   {
     id: "zhihu",
@@ -431,6 +451,7 @@ export const CN_NATIVE_SCHEDULE_CHANNEL_IDS: ReadonlySet<CoreChannelId> = new Se
   "bilibili",
   "rednote",
   "douyin",
+  "kuaishou",
 ]);
 
 export const CN_NATIVE_SCHEDULE_PLATFORM_IDS: ReadonlySet<string> = new Set([
@@ -438,6 +459,7 @@ export const CN_NATIVE_SCHEDULE_PLATFORM_IDS: ReadonlySet<string> = new Set([
   "VIDEO_BILIBILI",
   "VIDEO_REDNOTE",
   "VIDEO_DOUYIN",
+  "VIDEO_KUAISHOU",
 ]);
 
 export const CLOUD_RESIDENTIAL_PREFERRED_CHANNEL_IDS: ReadonlySet<CoreChannelId> = new Set([
@@ -445,6 +467,7 @@ export const CLOUD_RESIDENTIAL_PREFERRED_CHANNEL_IDS: ReadonlySet<CoreChannelId>
   "weixinchannel",
   "douyin",
   "bilibili",
+  "kuaishou",
   "zhihu",
   "weibo",
   "reddit",

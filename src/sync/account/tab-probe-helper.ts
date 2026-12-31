@@ -166,27 +166,40 @@ export async function probeOpenTabAccountDetailed(
     return { status: "indeterminate", reason: "no_api" };
   }
   try {
-    const tabs = await chrome.tabs.query({ url: urlPatterns });
-    const candidate = tabs.find((tab) => typeof tab.id === "number" && tab.status === "complete") ?? tabs[0];
-    if (!candidate?.id) return { status: "indeterminate", reason: "no_open_tab" };
-    const urlRisk = detectRiskSignal(candidate.url || "");
-    if (urlRisk) {
-      return { status: "risk_blocked", reason: urlRisk };
+    let sawOpenTab = false;
+    let lastReason = "no_open_tab";
+    for (const pattern of urlPatterns) {
+      const tabs = await chrome.tabs.query({ url: [pattern] });
+      const candidates = tabs
+        .filter((tab): tab is chrome.tabs.Tab & { id: number } => typeof tab.id === "number")
+        .sort((a, b) => Number(b.status === "complete") - Number(a.status === "complete"));
+      for (const candidate of candidates) {
+        sawOpenTab = true;
+        const urlRisk = detectRiskSignal(candidate.url || "");
+        if (urlRisk) {
+          return { status: "risk_blocked", reason: urlRisk };
+        }
+        try {
+          const results = await chrome.scripting.executeScript({
+            target: { tabId: candidate.id },
+            func: extractFn,
+          });
+          const raw = results?.[0]?.result as TabExtractedAccount | undefined;
+          if (raw && typeof raw === "object" && typeof raw.riskReason === "string" && raw.riskReason.trim()) {
+            return { status: "risk_blocked", reason: raw.riskReason.trim() };
+          }
+          if (raw && typeof raw === "object" && raw.loggedOut === true) {
+            return { status: "logged_out" };
+          }
+          const account = normalizeExtractedAccount(raw, candidate.url, { fromOpenTab: true });
+          if (account) return { status: "authenticated", account };
+          lastReason = "open_tab_unresolved";
+        } catch {
+          lastReason = "open_tab_error";
+        }
+      }
     }
-    const results = await chrome.scripting.executeScript({
-      target: { tabId: candidate.id },
-      func: extractFn,
-    });
-    const raw = results?.[0]?.result as TabExtractedAccount | undefined;
-    if (raw && typeof raw === "object" && typeof raw.riskReason === "string" && raw.riskReason.trim()) {
-      return { status: "risk_blocked", reason: raw.riskReason.trim() };
-    }
-    if (raw && typeof raw === "object" && raw.loggedOut === true) {
-      return { status: "logged_out" };
-    }
-    const account = normalizeExtractedAccount(raw, candidate.url, { fromOpenTab: true });
-    if (account) return { status: "authenticated", account };
-    return { status: "indeterminate", reason: "open_tab_unresolved" };
+    return { status: "indeterminate", reason: sawOpenTab ? lastReason : "no_open_tab" };
   } catch {
     return { status: "indeterminate", reason: "open_tab_error" };
   }

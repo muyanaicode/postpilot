@@ -208,7 +208,7 @@ const MEDIA_STAGE_DIR = join(CONFIG_DIR, "media-stage");
 const RECIPE_CACHE_PATH = join(CONFIG_DIR, "dom-recipes.signed.json");
 const DRIFT_BREAKER_PATH = join(CONFIG_DIR, "publish-drift-breaker.json");
 const PLATFORM_LEASE_LOCK_PATH = join(CONFIG_DIR, "platform-lease.lock");
-const INSTANCE_LEASE_TTL_MS = 90_000;
+const INSTANCE_LEASE_TTL_MS = 180_000;
 const PLATFORM_LEASE_TTL_MS = 120_000;
 const OFFICIAL_API_HEALTH_INTERVAL_MS = 10 * 60_000;
 const DRIFT_FAILURE_RE = /publish_unconfirmed|SELECTOR_MISS|wsAutoPublishUnconfirmed/i;
@@ -265,7 +265,11 @@ const pending = new Map<string, Pending>();
 const mediaTokens = new Map<string, MediaTokenEntry>();
 let schedulerTimer: ReturnType<typeof setInterval> | null = null;
 let officialApiHealthTimer: ReturnType<typeof setInterval> | null = null;
-const profileInstanceLeases = new Map<string, { instanceId: string; extensionId: string; lastSeenAt: number }>();
+const profileInstanceLeases = new Map<
+  string,
+  { instanceId: string; extensionId: string; version: string; lastSeenAt: number }
+>();
+const conflictLogCooldown = new Map<string, number>();
 const accountsRegistry = new ConnectedAccountsRegistry();
 
 type DriftBreakerEntry = {
@@ -1555,9 +1559,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       extensionVersion: primary?.version ?? null,
       connectedExtensions: live.map((s) => ({
         extensionId: s.extensionId,
+        instanceId: s.instanceId,
         profileId: s.profileId,
         profileLabel: s.profileLabel,
         version: s.version,
+        userAgent: s.userAgent,
         engineCapabilities: s.engineCapabilities,
         lastContact: s.lastContact,
       })),
@@ -1673,17 +1679,26 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const profileId = slot.profileId;
     const profileLabel = slot.profileLabel;
     const isAutomationUa = isAutomationBrowserUserAgent(userAgent);
+    const version = typeof body.version === "string" && body.version ? body.version : "0.3.0";
     const now = Date.now();
     const activeLease = profileInstanceLeases.get(profileId);
+    const sameExtNewerVersion =
+      Boolean(activeLease) && activeLease?.extensionId === extId && compareSemver(version, activeLease.version) > 0;
     if (
       !isAutomationUa &&
       activeLease &&
       now - activeLease.lastSeenAt < INSTANCE_LEASE_TTL_MS &&
-      activeLease.instanceId !== instanceId
+      activeLease.instanceId !== instanceId &&
+      !sameExtNewerVersion
     ) {
-      console.error(
-        `[bridge][ALERT] INSTANCE_CONFLICT profile=${profileId} holder=${activeLease.instanceId} intruder=${instanceId}`,
-      );
+      const cooldownKey = `${profileId}:${instanceId}`;
+      const lastLoggedAt = conflictLogCooldown.get(cooldownKey) ?? 0;
+      if (now - lastLoggedAt >= 30 * 60_000) {
+        conflictLogCooldown.set(cooldownKey, now);
+        console.error(
+          `[bridge][ALERT] INSTANCE_CONFLICT profile=${profileId} holder=${activeLease.instanceId}@${activeLease.version} intruder=${instanceId}@${version}`,
+        );
+      }
       json(res, 409, {
         ok: false,
         error: {
@@ -1691,15 +1706,29 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           message: `Profile "${profileId}" is already leased by another extension instance (${activeLease.instanceId}).`,
           profileId,
           activeInstanceId: activeLease.instanceId,
+          retryAfterMs: 300_000,
         },
       });
       return;
     }
     if (!isAutomationUa) {
-      profileInstanceLeases.set(profileId, { instanceId, extensionId: extId, lastSeenAt: now });
+      if (sameExtNewerVersion && activeLease && activeLease.instanceId !== instanceId) {
+        console.log(
+          `[bridge] lease preempted by newer version profile=${profileId} old=${activeLease.instanceId}@${activeLease.version} new=${instanceId}@${version}`,
+        );
+        for (const [sk, sess] of sessions) {
+          if (
+            sess.profileId === profileId &&
+            sess.extensionId === extId &&
+            sess.instanceId === activeLease.instanceId
+          ) {
+            sessions.delete(sk);
+          }
+        }
+      }
+      profileInstanceLeases.set(profileId, { instanceId, extensionId: extId, version, lastSeenAt: now });
     }
     const sessionKey = isAutomationUa ? `${extId}::automation::${keyTag}` : `${extId}::${profileId}`;
-    const version = typeof body.version === "string" && body.version ? body.version : "0.3.0";
     const engineCapabilities = Array.isArray(body.engineCapabilities)
       ? body.engineCapabilities.filter((v): v is string => typeof v === "string")
       : ["dom-legacy"];
@@ -1740,7 +1769,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     void accountsRegistry.registerProfilePresence(profileId, profileLabel, slot.isDefault, keyTag, userAgent);
     if (shouldLog) {
-      console.log(`[bridge] extension hello ${extId}[${profileId}]@${version}`);
+      console.log(
+        `[bridge] extension hello ${extId}[${profileId}]@${version} id=${instanceId} ua=${userAgent.match(/Chrome\/[\d.]+/)?.[0] || "unknown"}`,
+      );
     }
     json(res, 200, { ok: true, extensionId: extId, profileId, profileLabel, version });
     return;
@@ -1758,6 +1789,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       profileInstanceLeases.set(session.profileId, {
         instanceId: session.instanceId,
         extensionId: session.extensionId,
+        version: session.version,
         lastSeenAt: session.lastContact,
       });
     }
@@ -1796,6 +1828,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       return;
     }
     session.lastContact = Date.now();
+    if (!isAutomationBrowserUserAgent(session.userAgent)) {
+      profileInstanceLeases.set(session.profileId, {
+        instanceId: session.instanceId,
+        extensionId: session.extensionId,
+        version: session.version,
+        lastSeenAt: session.lastContact,
+      });
+    }
     if (typeof body.id !== "string") {
       json(res, 400, { ok: false, error: { code: "INVALID_INPUT", message: "Missing command id." } });
       return;
