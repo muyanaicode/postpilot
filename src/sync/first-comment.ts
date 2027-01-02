@@ -29,6 +29,7 @@ const DIRECT_POST_PATTERNS: Array<{ match: RegExp; platforms?: string[] }> = [
 
 const IN_PLACE_FEED_HOST_RE: Record<string, RegExp> = {
   DYNAMIC_X: /^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)(?:\/|$)/i,
+  VIDEO_X: /^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)(?:\/|$)/i,
   DYNAMIC_LINKEDIN: /^https?:\/\/(?:www\.)?linkedin\.com(?:\/|$)/i,
   DYNAMIC_THREADS: /^https?:\/\/(?:www\.)?threads\.(?:com|net)(?:\/|$)/i,
   DYNAMIC_WEIBO: /^https?:\/\/(?:www\.)?weibo\.com(?:\/|$)/i,
@@ -139,15 +140,44 @@ async function injectedFirstCommentRunner(
   try {
     await sleep(1200);
 
-    if (platformName === "DYNAMIC_X") {
-      // If on status page, reply box may already be present; on /home, click the top tweet's reply icon.
-      let editor = document.querySelector<HTMLElement>('[data-testid="tweetTextarea_0"]');
+    if (platformName === "DYNAMIC_X" || platformName === "VIDEO_X") {
+      const findXReplyEditor = (): HTMLElement | null => {
+        const byTestId = document.querySelector<HTMLElement>('[data-testid="tweetTextarea_0"]');
+        if (isVisible(byTestId)) return byTestId;
+        const candidates = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            'div[role="textbox"][contenteditable="true"], [aria-label*="Post your reply" i][contenteditable="true"], [aria-label*="发布你的回复"][contenteditable="true"], [aria-label*="回复"][contenteditable="true"]',
+          ),
+        );
+        return (
+          candidates.find((el) => {
+            if (!isVisible(el)) return false;
+            const aria = (el.getAttribute("aria-label") || "").toLowerCase();
+            if (aria.includes("search") || aria.includes("搜索")) return false;
+            return true;
+          }) ?? null
+        );
+      };
+
+      // Status pages mount the inline reply composer asynchronously; wait before falling back to clicking reply icon.
+      let editor: HTMLElement | null = null;
+      const inlineWaitDeadline = Math.min(deadline, Date.now() + 6000);
+      while (Date.now() < inlineWaitDeadline) {
+        editor = findXReplyEditor();
+        if (editor) break;
+        await sleep(300);
+      }
       if (!isVisible(editor)) {
-        const replyBtn = document.querySelector<HTMLElement>('article[data-testid="tweet"] [data-testid="reply"]');
+        const replyBtn =
+          document.querySelector<HTMLElement>('article[data-testid="tweet"] [data-testid="reply"]') ??
+          Array.from(document.querySelectorAll<HTMLElement>("article button[aria-label]")).find(
+            (b) => isVisible(b) && /(?:^|\b)reply(?:\b|$)|回复/i.test(b.getAttribute("aria-label") || ""),
+          ) ??
+          null;
         if (isVisible(replyBtn)) {
           replyBtn.click();
           while (Date.now() < deadline) {
-            editor = document.querySelector<HTMLElement>('[data-testid="tweetTextarea_0"]');
+            editor = findXReplyEditor();
             if (isVisible(editor)) break;
             await sleep(300);
           }
@@ -156,13 +186,31 @@ async function injectedFirstCommentRunner(
       if (!isVisible(editor)) return { ok: false, status: "skipped", reason: "x_reply_editor_not_found" };
       if (!(await fillEditor(editor, commentText)))
         return { ok: false, status: "failed", reason: "x_reply_fill_failed" };
-      await sleep(500);
+      await sleep(600);
+      const scopeRoot =
+        editor.closest<HTMLElement>('[role="dialog"], [data-testid="inline_reply_offscreen"], form, main') ?? document;
+      const fallbackBtns = Array.from(scopeRoot.querySelectorAll<HTMLElement>('button, div[role="button"]')).filter(
+        (b) => /^(?:Reply|Post|回复|发帖|发布)$/i.test((b.textContent || "").trim()),
+      );
       const sent = clickEnabledButton([
         document.querySelector('[data-testid="tweetButton"]'),
         document.querySelector('[data-testid="tweetButtonInline"]'),
+        ...fallbackBtns,
       ]);
       if (!sent) return { ok: false, status: "failed", reason: "x_reply_submit_not_ready" };
-      await sleep(1500);
+      const confirmDeadline = Date.now() + 5000;
+      while (Date.now() < confirmDeadline) {
+        await sleep(400);
+        const toastText = Array.from(
+          document.querySelectorAll('[role="status"], [role="alert"], [data-testid="toast"]'),
+        )
+          .map((n) => n.textContent || "")
+          .join(" ");
+        if (/Your (?:post|reply) was sent|你的回复已发送|回复已发布|帖子已发送/i.test(toastText)) break;
+        const remaining = (editor.innerText || editor.textContent || "").trim();
+        if (!editor.isConnected || !remaining) break;
+      }
+      await sleep(600);
       return { ok: true, status: "posted", reason: "x_first_comment_posted" };
     }
 

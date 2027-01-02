@@ -863,6 +863,48 @@ export class CloudPullClient {
     return this.cachedManifest;
   }
 
+  async pullPendingCloudIngest(
+    limit = 20,
+    signal?: AbortSignal,
+  ): Promise<{ ok?: boolean; items?: Array<Record<string, unknown>>; [key: string]: unknown }> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(Number.isFinite(limit) ? limit : 20)));
+    const raw = await this.requestJson<Record<string, unknown>>(
+      "GET",
+      `/v1/ingest/pending?limit=${encodeURIComponent(String(safeLimit))}`,
+      undefined,
+      signal,
+    );
+    return redactCloudSecrets(raw, [this.bearerToken]);
+  }
+
+  async ackCloudIngest(
+    ids: string[],
+    status: "pulled" | "dispatched" | "rejected" = "pulled",
+    signal?: AbortSignal,
+  ): Promise<{ ok?: boolean; updatedCount: number; [key: string]: unknown }> {
+    const cleanedIds = ids.map((id) => String(id ?? "").trim()).filter(Boolean);
+    const ackStatus: "pulled" | "dispatched" | "rejected" =
+      status === "pulled" || status === "dispatched" || status === "rejected" ? status : "pulled";
+    const raw = await this.requestJson<Record<string, unknown>>(
+      "POST",
+      "/v1/ingest/ack",
+      {
+        ids: cleanedIds,
+        status: ackStatus,
+      },
+      signal,
+    );
+    const sanitized = redactCloudSecrets(raw, [this.bearerToken]);
+    const updatedCount =
+      typeof sanitized.updatedCount === "number" && Number.isFinite(sanitized.updatedCount)
+        ? sanitized.updatedCount
+        : 0;
+    return {
+      ...sanitized,
+      updatedCount,
+    };
+  }
+
   startLeaseRenewal(jobId: string, leaseToken: string, signal?: AbortSignal): () => void {
     const renewEveryMs = Math.max(15_000, Math.floor((this.leaseSeconds * 1000) / 2));
     let stopped = false;

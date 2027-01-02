@@ -152,10 +152,36 @@ export async function VideoKuaishou(data: SyncData) {
     return new File([blob], media.name || fallbackName, { type: media.type || blob.type || fallbackType });
   }
 
+  function queryDeepAll<T extends Element>(selector: string, root: Document | ShadowRoot = document): T[] {
+    const out: T[] = [];
+    const seen = new Set<Element>();
+    const visit = (scope: Document | ShadowRoot) => {
+      for (const hit of Array.from(scope.querySelectorAll<T>(selector))) {
+        if (!seen.has(hit)) {
+          seen.add(hit);
+          out.push(hit);
+        }
+      }
+      for (const el of Array.from(scope.querySelectorAll("*"))) {
+        const sr = (el as HTMLElement).shadowRoot;
+        if (sr) visit(sr);
+        if (el instanceof HTMLIFrameElement) {
+          try {
+            if (el.contentDocument) visit(el.contentDocument);
+          } catch {
+            // Cross-origin iframe
+          }
+        }
+      }
+    };
+    visit(root);
+    return out;
+  }
+
   async function waitForElement(selector: string, timeout = 15000): Promise<Element> {
     const start = Date.now();
     while (Date.now() - start < timeout) {
-      const element = document.querySelector(selector);
+      const element = document.querySelector(selector) || queryDeepAll(selector)[0];
       if (element) return element;
       await sleep(400);
     }
@@ -223,26 +249,37 @@ export async function VideoKuaishou(data: SyncData) {
   }
 
   function findLiveVideoInput(): HTMLInputElement | null {
-    const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="file"]')).filter(
-      (el) => el.isConnected,
-    );
+    const inputs = queryDeepAll<HTMLInputElement>('input[type="file"]').filter((el) => el.isConnected);
     return inputs.find((el) => /video|mp4|mov/i.test(el.accept || "")) || inputs[0] || null;
   }
 
   async function uploadVideo(): Promise<boolean> {
-    const mountDeadline = Date.now() + 3000;
+    const mountDeadline = Date.now() + 4000;
     while (Date.now() < mountDeadline) {
       if (await dismissDraftModalIfPresent()) break;
-      if (document.querySelector('input[type="file"]')) break;
+      if (findLiveVideoInput()) break;
       await sleep(300);
     }
     await dismissDraftModalIfPresent();
 
-    const initialInput = ((await waitForElement(
+    let initialInput = ((await waitForElement(
       'input[type="file"][accept*="video"], input[type="file"][accept*="mp4"], input[type="file"][accept*=".mp4"], input[type="file"][accept*=".mov"]',
       12000,
     ).catch(() => null)) ||
       (await waitForElement('input[type="file"]', 6000).catch(() => null))) as HTMLInputElement | null;
+    if (!initialInput) {
+      const uploadTrigger = queryDeepAll<HTMLElement>("button, div, span").find(
+        (el) =>
+          el.children.length === 0 &&
+          isElementVisible(el) &&
+          /^(?:上传视频|选择视频|本地上传|立即上传)$/.test((el.textContent || "").trim()),
+      );
+      if (uploadTrigger) {
+        uploadTrigger.click();
+        await sleep(1200);
+        initialInput = findLiveVideoInput();
+      }
+    }
     if (!initialInput || !video) return false;
     await sleep(800);
 
@@ -258,38 +295,49 @@ export async function VideoKuaishou(data: SyncData) {
     const fileInput = findLiveVideoInput();
     if (!fileInput) return false;
 
-    const dataTransfer = new DataTransfer();
-    dataTransfer.items.add(resolvedFile);
-    fileInput.files = dataTransfer.files;
-    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+    const assignToInput = (targetInput: HTMLInputElement) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(resolvedFile);
+      targetInput.files = dataTransfer.files;
+      targetInput.dispatchEvent(new Event("change", { bubbles: true }));
+      targetInput.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    assignToInput(fileInput);
     await sleep(4500);
     const hasUploadStarted = () =>
       Boolean(
-        document.querySelector(
-          '#work-description-edit, div[contenteditable="true"], div[contenteditable="plaintext-only"], textarea[placeholder*="作品描述"], [placeholder*="合适的话题"], [class*="progress"], [role="progressbar"], video[src]',
-        ),
-      ) || /上传中|正在上传|取消上传|重新上传|上传进度|封面设置|作品描述|\d{1,3}%/.test(document.body?.innerText || "");
+        queryDeepAll(
+          '#work-description-edit, [data-slate-editor="true"], .ql-editor, div[role="textbox"][contenteditable="true"], div[contenteditable="true"], div[contenteditable="plaintext-only"], textarea[placeholder*="作品描述"], textarea[placeholder*="描述"], textarea[placeholder*="作品"], [placeholder*="合适的话题"], [class*="progress"], [role="progressbar"], video[src]',
+        )[0],
+      ) ||
+      /上传中|正在上传|上传成功|取消上传|重新上传|上传进度|封面设置|作品描述|添加话题|视频封面|\d{1,3}%/.test(
+        document.body?.innerText || "",
+      );
     if (!hasUploadStarted() && !hasRateLimitOrCaptcha()) {
       await dismissDraftModalIfPresent();
       const retryInput = findLiveVideoInput();
       if (retryInput) {
-        const retryDt = new DataTransfer();
-        retryDt.items.add(resolvedFile);
-        retryInput.files = retryDt.files;
-        retryInput.dispatchEvent(new Event("change", { bubbles: true }));
-        retryInput.dispatchEvent(new Event("input", { bubbles: true }));
+        assignToInput(retryInput);
         await sleep(2500);
       }
       if (!hasUploadStarted() && !hasRateLimitOrCaptcha()) {
         const dropDt = new DataTransfer();
         dropDt.items.add(resolvedFile);
         const dropTarget =
-          retryInput?.closest('[class*="upload"], #joyride-wrapper') || retryInput?.parentElement || document.body;
+          retryInput?.closest('[class*="upload"], [class*="dragger"], [class*="drop"], #joyride-wrapper') ||
+          queryDeepAll<HTMLElement>('[class*="upload-drag"], [class*="dragger"], [class*="upload-area"]')[0] ||
+          retryInput?.parentElement ||
+          document.body;
         dropTarget.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dropDt }));
         dropTarget.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dropDt }));
         dropTarget.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dropDt }));
+        await sleep(3000);
       }
+    }
+    if (!hasUploadStarted() && !hasRateLimitOrCaptcha() && !hasDailyLimitReached()) {
+      console.warn("Kuaishou upload did not enter editor/progress state after 3 injection strategies");
+      return false;
     }
     return true;
   }
@@ -440,12 +488,12 @@ export async function VideoKuaishou(data: SyncData) {
     }
 
     const editorSelector =
-      '#work-description-edit, div[contenteditable="true"], div[contenteditable="plaintext-only"], textarea[placeholder*="作品描述"], [placeholder*="合适的话题"]';
-    let contentEditor = (await waitForElement(editorSelector, 8000).catch(() => null)) as HTMLDivElement | null;
+      '#work-description-edit, [data-slate-editor="true"], .ql-editor, div[role="textbox"][contenteditable="true"], div[contenteditable="true"], div[contenteditable="plaintext-only"], textarea[placeholder*="作品描述"], textarea[placeholder*="描述"], textarea[placeholder*="作品"], [placeholder*="合适的话题"]';
+    let contentEditor = (await waitForElement(editorSelector, 8000).catch(() => null)) as HTMLElement | null;
     if (!contentEditor) {
       await dismissDraftModalIfPresent();
       const waitEditorMs = video?.size && video.size > 80 * 1024 * 1024 ? 65_000 : 45_000;
-      contentEditor = (await waitForElement(editorSelector, waitEditorMs).catch(() => null)) as HTMLDivElement | null;
+      contentEditor = (await waitForElement(editorSelector, waitEditorMs).catch(() => null)) as HTMLElement | null;
     }
     if (!contentEditor) {
       return {
@@ -469,13 +517,21 @@ export async function VideoKuaishou(data: SyncData) {
     contentEditor.click();
     await sleep(500);
     contentEditor.focus();
-    const pasteEvent = new ClipboardEvent("paste", {
-      bubbles: true,
-      cancelable: true,
-      clipboardData: new DataTransfer(),
-    });
-    pasteEvent.clipboardData?.setData("text/plain", formattedContent);
-    contentEditor.dispatchEvent(pasteEvent);
+    if (contentEditor instanceof HTMLTextAreaElement || contentEditor instanceof HTMLInputElement) {
+      setNativeValue(contentEditor, formattedContent);
+    } else {
+      const pasteEvent = new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: new DataTransfer(),
+      });
+      pasteEvent.clipboardData?.setData("text/plain", formattedContent);
+      contentEditor.dispatchEvent(pasteEvent);
+      await sleep(500);
+      if (!(contentEditor.innerText || contentEditor.textContent || "").trim()) {
+        document.execCommand("insertText", false, formattedContent);
+      }
+    }
     await sleep(1000);
     contentEditor.blur();
 

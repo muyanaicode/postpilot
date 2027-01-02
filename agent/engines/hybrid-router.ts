@@ -52,6 +52,7 @@ export interface HybridRouteInput {
   hasMedia?: boolean;
   scheduledAtMs?: number;
   nowMs?: number;
+  preferNativeSchedule?: boolean;
   officialApiConfigured?: boolean;
   wechatMpConfigured?: boolean;
   xUrlMode?: XUrlLinkMode;
@@ -660,10 +661,14 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
     };
   }
 
-  // 5) CN Native-Schedule Channels (weixinchannel, bilibili, rednote, douyin) + Channel C 24/7 failover
+  // 5) CN Native-Schedule Channels (weixinchannel, bilibili, rednote, douyin, kuaishou) + Channel C 24/7 failover
   // Only VIDEO_* adapters implement scheduledPublishTime; ARTICLE_* and DYNAMIC_* MUST run due_time_direct.
+  // Near-term/immediate (<=2h) publishes or explicit preferNativeSchedule=false MUST also run due_time_direct
+  // so operators can publish immediately without the scheduler rolling slots +2h into the future.
   if (CN_NATIVE_SCHEDULE_CHANNEL_IDS.has(coreChannel)) {
     const supportsNativeSchedule = CN_NATIVE_SCHEDULE_PLATFORM_IDS.has(platform);
+    const allowNative = input.preferNativeSchedule !== false;
+    const preferNative = allowNative && supportsNativeSchedule && isBeyondTwoHours;
     if (useCloudResidential) {
       return {
         allowed: true,
@@ -673,7 +678,7 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
         strategy: "cloud_residential",
         allowDomInjection: true,
         fallbackToBrowser: true,
-        preferNativeSchedule: supportsNativeSchedule && isBeyondTwoHours,
+        preferNativeSchedule: preferNative,
         linkedinProtected: false,
         linkDetected: false,
         detectedUrls: [],
@@ -681,13 +686,12 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
         estimatedTaxSavedUsd: 0,
         offlineFailoverUsed: autoOfflineFailover && !wantsCloudResidential,
         reason: wantsCloudResidential
-          ? supportsNativeSchedule && isBeyondTwoHours
+          ? preferNative
             ? "cn_native_schedule_cloud_residential"
             : "cn_cloud_residential_requested"
           : "cn_offline_failover_cloud_residential",
       };
     }
-    const preferNative = supportsNativeSchedule && (isBeyondTwoHours || platform.startsWith("VIDEO_"));
     return {
       allowed: true,
       platform,
@@ -696,20 +700,25 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
       strategy: preferNative ? "native_schedule" : "due_time_direct",
       allowDomInjection: true,
       fallbackToBrowser: true,
-      preferNativeSchedule: supportsNativeSchedule && isBeyondTwoHours,
+      preferNativeSchedule: preferNative,
       linkedinProtected: false,
       linkDetected: false,
       detectedUrls: [],
       linkHandlingMode: "keep",
       estimatedTaxSavedUsd: 0,
-      reason:
-        supportsNativeSchedule && isBeyondTwoHours ? "cn_native_schedule_preferred" : "cn_local_extension_near_term",
+      reason: preferNative
+        ? "cn_native_schedule_preferred"
+        : input.preferNativeSchedule === false
+          ? "native_schedule_disabled_by_request"
+          : "cn_local_extension_near_term",
     };
   }
 
   // 6) Remaining Global Official API channels (youtube, instagram, facebook, threads, pinterest, tiktok, bluesky)
   if (channelDef.officialApiAvailable) {
     const nativeFallback = NATIVE_SCHEDULE_NON_CN_PLATFORMS.has(platform);
+    const allowNative = input.preferNativeSchedule !== false;
+    const preferNativeNonCn = allowNative && nativeFallback && isBeyondTwoHours;
     if (wantsCloudResidential) {
       return {
         allowed: true,
@@ -719,7 +728,7 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
         strategy: "cloud_residential",
         allowDomInjection: true,
         fallbackToBrowser: true,
-        preferNativeSchedule: nativeFallback && isBeyondTwoHours,
+        preferNativeSchedule: preferNativeNonCn,
         linkedinProtected: false,
         linkDetected: false,
         detectedUrls: [],
@@ -734,16 +743,17 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
         platform,
         coreChannel,
         tier: "channel_b_local_extension",
-        strategy: nativeFallback ? "native_schedule" : "due_time_direct",
+        strategy: allowNative && nativeFallback ? "native_schedule" : "due_time_direct",
         allowDomInjection: true,
         fallbackToBrowser: true,
-        preferNativeSchedule: nativeFallback && isBeyondTwoHours,
+        preferNativeSchedule: preferNativeNonCn,
         linkedinProtected: false,
         linkDetected: false,
         detectedUrls: [],
         linkHandlingMode: "keep",
         estimatedTaxSavedUsd: 0,
-        reason: "local_extension_requested",
+        reason:
+          input.preferNativeSchedule === false ? "native_schedule_disabled_by_request" : "local_extension_requested",
       };
     }
     const useOfficialApi = Boolean(input.officialApiConfigured);
@@ -756,7 +766,7 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
         strategy: "official_api",
         allowDomInjection: true,
         fallbackToBrowser: true,
-        preferNativeSchedule: nativeFallback && isBeyondTwoHours,
+        preferNativeSchedule: preferNativeNonCn,
         linkedinProtected: false,
         linkDetected: false,
         detectedUrls: [],
@@ -774,7 +784,7 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
         strategy: "cloud_residential",
         allowDomInjection: true,
         fallbackToBrowser: true,
-        preferNativeSchedule: nativeFallback && isBeyondTwoHours,
+        preferNativeSchedule: preferNativeNonCn,
         linkedinProtected: false,
         linkDetected: false,
         detectedUrls: [],
@@ -789,16 +799,16 @@ export function routePublishExecution(input: HybridRouteInput): HybridRouteDecis
       platform,
       coreChannel,
       tier: "channel_b_local_extension",
-      strategy: nativeFallback ? "native_schedule" : "due_time_direct",
+      strategy: allowNative && nativeFallback ? "native_schedule" : "due_time_direct",
       allowDomInjection: true,
       fallbackToBrowser: true,
-      preferNativeSchedule: nativeFallback && isBeyondTwoHours,
+      preferNativeSchedule: preferNativeNonCn,
       linkedinProtected: false,
       linkDetected: false,
       detectedUrls: [],
       linkHandlingMode: "keep",
       estimatedTaxSavedUsd: 0,
-      reason: "local_extension_fallback",
+      reason: input.preferNativeSchedule === false ? "native_schedule_disabled_by_request" : "local_extension_fallback",
     };
   }
 

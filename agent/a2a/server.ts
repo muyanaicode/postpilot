@@ -1,9 +1,10 @@
 // PostPilot A2A Server
 // Agent-to-Agent 协议实现
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import {
   bridgeAccountGroups,
   bridgeAccounts,
@@ -30,6 +31,19 @@ import {
   bridgeEvergreenCheck,
   bridgeEvergreenHistory,
   bridgeEvergreenRecord,
+  bridgeInboundSyncApprove,
+  bridgeInboundSyncCancel,
+  bridgeInboundSyncCapture,
+  bridgeInboundSyncConfig,
+  bridgeInboundSyncDeleteRule,
+  bridgeInboundSyncDigest,
+  bridgeInboundSyncInbox,
+  bridgeInboundSyncPoll,
+  bridgeInboundSyncReject,
+  bridgeInboundSyncRules,
+  bridgeInboundSyncSaveRule,
+  bridgeInboundSyncShortcut,
+  bridgeInboundSyncStatus,
   bridgeLimitsIntersect,
   bridgeMaterialArchive,
   bridgeMaterialDelete,
@@ -113,6 +127,15 @@ import {
   upsertVoicePreset,
 } from "../core/brand-voice.js";
 import { getAccountMetricsSummary, getWorkMetricsSummary } from "../core/calendar-analytics.js";
+import type {
+  InboundCaptureWebhookPayload,
+  InboundDeliveryMode,
+  InboundSourceKind,
+  InboundVisibility,
+  SyncInboxItemStatus,
+  SyncRule,
+} from "../core/inbound-sync-types.js";
+import { InboundSyncOrchestrator, clearInboundSyncCache, loadInboundSyncStore } from "../core/inbound-sync.js";
 import {
   type MaterialContentType,
   type MediaAssetKind,
@@ -142,9 +165,12 @@ import {
   isLongTailEnabled,
   isPlatformAllowed,
   listCoreChannelIds,
+  resolveCoreChannelId,
 } from "../core/top18-channels.js";
 import { type XUrlLinkMode, routePublishExecution } from "../engines/hybrid-router.js";
-import { checkOfficialApiHealth } from "../engines/official-apis.js";
+import { checkOfficialApiHealth, getLocalOfficialApiConfigSummary } from "../engines/official-apis.js";
+import { getLocalWeChatMpConfigSummary } from "../engines/wechat-mp.js";
+import { normalizeWebhookCapturePayload } from "../ingest/official-rss-sources.js";
 
 const A2A_PORT = Number(process.env.POSTPILOT_A2A_PORT || 8796);
 
@@ -250,6 +276,12 @@ const AGENT_CARD = {
       name: "企业微信官方客户朋友圈发布",
       description: "通过企业微信官方 API 向全部或指定员工推送客户朋友圈图文/短视频任务（零模拟个人微信）",
     },
+    {
+      id: "inbound-auto-sync",
+      name: "源端感知与跨平台自动同步",
+      description:
+        "感知微信朋友圈、企业微信、公众号、RSS/Substack/YouTube、Bluesky/Threads、Webhook/iOS 快捷指令与浏览器被动捕获，经 Fail-Closed 隐私门禁与 3 层防回声防火墙，按三通道（即时随手发/黄金时段/素材沉淀）自动编排并跨平台同步",
+    },
   ],
 };
 
@@ -264,6 +296,205 @@ const bridgeError = (error: unknown) => ({
     message: error instanceof Error ? error.message : String(error),
   },
 });
+
+function hasLocalBridgeConfig(): boolean {
+  const baseDir = process.env.POSTPILOT_HOME?.trim() || join(homedir(), ".postpilot");
+  return existsSync(join(baseDir, "local-api.json"));
+}
+
+const VALID_INBOUND_VISIBILITIES = new Set<InboundVisibility>(["public", "private", "group_restricted", "unknown"]);
+const DEFAULT_LOCAL_AUTO_RULE_TARGETS = [
+  "DYNAMIC_WEIBO",
+  "DYNAMIC_ZHIHU",
+  "DYNAMIC_REDNOTE",
+  "DYNAMIC_BILIBILI",
+] as const;
+const LOCAL_SOURCE_KIND_OWN_CHANNELS: Partial<Record<InboundSourceKind, string[]>> = {
+  wechat_mp: ["weixin", "ARTICLE_WEIXIN"],
+  youtube_rss: ["youtube", "VIDEO_YOUTUBE"],
+  substack_rss: ["substack", "ARTICLE_SUBSTACK"],
+  bluesky: ["bluesky", "DYNAMIC_BLUESKY"],
+  threads_api: ["threads", "DYNAMIC_THREADS"],
+};
+
+function sanitizeInboundVisibilityInput(raw: unknown): InboundVisibility | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string") return "unknown";
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  return VALID_INBOUND_VISIBILITIES.has(trimmed as InboundVisibility) ? (trimmed as InboundVisibility) : "unknown";
+}
+
+function defaultTargetsForSourceKind(sourceKind: InboundSourceKind, sourcePlatform?: string): string[] {
+  const excludedCores = new Set<string>();
+  const excludedUpper = new Set<string>();
+  for (const own of LOCAL_SOURCE_KIND_OWN_CHANNELS[sourceKind] ?? []) {
+    excludedUpper.add(own.toUpperCase());
+    const core = resolveCoreChannelId(own);
+    if (core) excludedCores.add(core);
+  }
+  if (sourcePlatform?.trim()) {
+    excludedUpper.add(sourcePlatform.trim().toUpperCase());
+    const core = resolveCoreChannelId(sourcePlatform);
+    if (core) excludedCores.add(core);
+  }
+  return DEFAULT_LOCAL_AUTO_RULE_TARGETS.filter((platform) => {
+    if (excludedUpper.has(platform.toUpperCase())) return false;
+    const core = resolveCoreChannelId(platform);
+    if (core && excludedCores.has(core)) return false;
+    return true;
+  });
+}
+
+function createLocalInboundOrchestrator(): InboundSyncOrchestrator {
+  return new InboundSyncOrchestrator({
+    getOfficialApiConfiguredPlatforms: async () => {
+      const summary = await getLocalOfficialApiConfigSummary().catch(() => ({
+        configured: false,
+        connectors: [],
+        byProvider: {},
+      }));
+      const configured = new Set<string>();
+      for (const connector of summary.connectors ?? []) {
+        if (connector.enabled && connector.configured) {
+          configured.add(connector.provider);
+        }
+      }
+      return [...configured];
+    },
+    getWeChatMpConfigured: async () => {
+      const summary = await getLocalWeChatMpConfigSummary().catch(() => ({ configured: false, accounts: [] }));
+      return Boolean(summary.configured);
+    },
+  });
+}
+
+function applyLocalInboundSyncConfig(body: Record<string, unknown>): Record<string, unknown> {
+  clearInboundSyncCache();
+  const orchestrator = createLocalInboundOrchestrator();
+  if (typeof body.globalEnabled === "boolean" || typeof body.passiveBrowserCaptureEnabled === "boolean") {
+    orchestrator.updateConfig({
+      ...(typeof body.globalEnabled === "boolean" ? { globalEnabled: body.globalEnabled } : {}),
+      ...(typeof body.passiveBrowserCaptureEnabled === "boolean"
+        ? { passiveBrowserCaptureEnabled: body.passiveBrowserCaptureEnabled }
+        : {}),
+    });
+  }
+  let updatedRule: SyncRule | undefined;
+  const updatedRules: SyncRule[] = [];
+  if (typeof body.sourceKind === "string" && body.sourceKind.trim()) {
+    const sourceKind = body.sourceKind.trim() as InboundSourceKind;
+    const matchingRules = orchestrator.listRules().filter((r) => r.sourceKind === sourceKind);
+    const explicitEnabled = typeof body.enabled === "boolean" ? body.enabled : undefined;
+    const explicitTargets = Array.isArray(body.targetPlatforms)
+      ? body.targetPlatforms.map((p) => String(p).trim()).filter(Boolean)
+      : undefined;
+    const sourcePlatform =
+      typeof body.sourcePlatform === "string" && body.sourcePlatform.trim() ? body.sourcePlatform.trim() : undefined;
+    const cfgPatch = {
+      ...(typeof body.folderPath === "string" ? { folderPath: body.folderPath.trim() } : {}),
+      ...(typeof body.feedUrl === "string" ? { feedUrl: body.feedUrl.trim() } : {}),
+      ...(typeof body.channelId === "string" ? { channelId: body.channelId.trim() } : {}),
+      ...(typeof body.blueskyActor === "string" ? { blueskyActor: body.blueskyActor.trim() } : {}),
+      ...(typeof body.ownerWxid === "string" ? { ownerWxid: body.ownerWxid.trim() } : {}),
+      ...(typeof body.decryptedVaultDir === "string" ? { decryptedVaultDir: body.decryptedVaultDir.trim() } : {}),
+      ...(typeof body.wechatMpAccountId === "string" ? { wechatMpAccountId: body.wechatMpAccountId.trim() } : {}),
+      ...(typeof body.wecomCreator === "string" ? { wecomCreator: body.wecomCreator.trim() } : {}),
+      ...(body.wecomFilterType === 0 || body.wecomFilterType === 1 || body.wecomFilterType === 2
+        ? { wecomFilterType: body.wecomFilterType as 0 | 1 | 2 }
+        : {}),
+      ...(typeof body.pollIntervalMinutes === "number" && Number.isFinite(body.pollIntervalMinutes)
+        ? { pollIntervalMinutes: body.pollIntervalMinutes }
+        : {}),
+    };
+    if (matchingRules.length > 0) {
+      for (const existing of matchingRules) {
+        const nextRule = orchestrator.upsertRule({
+          ...existing,
+          sourceKind,
+          ...(explicitEnabled !== undefined ? { enabled: explicitEnabled } : {}),
+          ...(typeof body.name === "string" && body.name.trim() && matchingRules.length === 1
+            ? { name: body.name.trim() }
+            : {}),
+          ...(explicitTargets ? { targetPlatforms: explicitTargets } : {}),
+          sourceConfig: { ...(existing.sourceConfig ?? {}), ...cfgPatch },
+        });
+        updatedRules.push(nextRule);
+        orchestrator.updateSourceState(`rule:${nextRule.id}`, { sourceKind, enabled: nextRule.enabled });
+      }
+      updatedRule = updatedRules[0];
+    } else {
+      const seededTargets =
+        explicitTargets && explicitTargets.length > 0
+          ? explicitTargets
+          : defaultTargetsForSourceKind(sourceKind, sourcePlatform);
+      updatedRule = orchestrator.upsertRule({
+        sourceKind,
+        ...(sourcePlatform ? { sourcePlatform } : {}),
+        enabled: explicitEnabled ?? true,
+        name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : `Auto-Sync (${sourceKind})`,
+        targetPlatforms: seededTargets,
+        sourceConfig: cfgPatch,
+      });
+      updatedRules.push(updatedRule);
+      orchestrator.updateSourceState(`rule:${updatedRule.id}`, { sourceKind, enabled: updatedRule.enabled });
+    }
+    if (explicitEnabled !== undefined) {
+      const currentStates = orchestrator.getStatus().sourceStates;
+      for (const [key, st] of Object.entries(currentStates)) {
+        if (st.sourceKind === sourceKind && st.enabled !== explicitEnabled) {
+          orchestrator.updateSourceState(key, { sourceKind, enabled: explicitEnabled });
+        }
+      }
+    }
+  }
+  return {
+    store: loadInboundSyncStore(),
+    status: orchestrator.getStatus(),
+    ...(updatedRule ? { rule: updatedRule } : {}),
+    ...(updatedRules.length > 0 ? { rules: updatedRules } : {}),
+  };
+}
+
+async function captureInboundLocally(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  clearInboundSyncCache();
+  const orchestrator = createLocalInboundOrchestrator();
+  const captureBody: Record<string, unknown> = { ...body };
+  if (body.visibility !== undefined) {
+    captureBody.visibility = sanitizeInboundVisibilityInput(body.visibility) ?? "unknown";
+  }
+  const normalized = await normalizeWebhookCapturePayload(captureBody as unknown as InboundCaptureWebhookPayload, {
+    allowLocalFilePaths: false,
+  });
+  const explicitRuleId = typeof body.ruleId === "string" && body.ruleId.trim() ? body.ruleId.trim() : undefined;
+  const forceBypassDisabled = body.force === true;
+  const useAi = typeof body.useAi === "boolean" ? body.useAi : undefined;
+  const ruleOverride: Partial<
+    Pick<
+      SyncRule,
+      | "targetPlatforms"
+      | "deliveryMode"
+      | "verbatimDefault"
+      | "triggerTags"
+      | "stripTriggerTags"
+      | "digestPlatforms"
+      | "draftOnlyPlatforms"
+    >
+  > = {
+    ...(normalized.overrideTargets?.length ? { targetPlatforms: normalized.overrideTargets } : {}),
+    ...(normalized.overrideDeliveryMode
+      ? { deliveryMode: normalized.overrideDeliveryMode as InboundDeliveryMode }
+      : {}),
+    ...(typeof normalized.overrideVerbatim === "boolean" ? { verbatimDefault: normalized.overrideVerbatim } : {}),
+  };
+
+  return (await orchestrator.ingestPost(normalized.post, {
+    ruleId: explicitRuleId,
+    ...(Object.keys(ruleOverride).length > 0 ? { ruleOverride } : {}),
+    forceBypassDisabled,
+    useAi,
+  })) as unknown as Record<string, unknown>;
+}
 
 async function handleTask(task: any): Promise<any> {
   const message = task.message?.parts?.[0]?.text || "";
@@ -1229,6 +1460,268 @@ async function handleTask(task: any): Promise<any> {
       }
     }
 
+    case "inbound-auto-sync": {
+      try {
+        const op =
+          typeof data.action === "string" && data.action.trim()
+            ? data.action.trim().toLowerCase()
+            : typeof data.content === "string" && data.content.trim()
+              ? "capture"
+              : "status";
+
+        if (op === "status") {
+          if (hasLocalBridgeConfig()) {
+            try {
+              return await bridgeInboundSyncStatus();
+            } catch {
+              // Fall back to local orchestrator below
+            }
+          }
+          clearInboundSyncCache();
+          const orchestrator = new InboundSyncOrchestrator();
+          return {
+            store: loadInboundSyncStore(),
+            status: orchestrator.getStatus(),
+            shortcut: orchestrator.buildIosShortcutBlueprint(),
+          };
+        }
+
+        if (op === "shortcut") {
+          if (hasLocalBridgeConfig()) {
+            try {
+              return await bridgeInboundSyncShortcut();
+            } catch {
+              // Fall back to local orchestrator below
+            }
+          }
+          clearInboundSyncCache();
+          const orchestrator = new InboundSyncOrchestrator();
+          return orchestrator.buildIosShortcutBlueprint(
+            typeof data.cloudOrigin === "string" && data.cloudOrigin.trim()
+              ? { cloudOrigin: data.cloudOrigin.trim() }
+              : undefined,
+          );
+        }
+
+        if (op === "rules") {
+          const ruleOp = typeof data.op === "string" ? data.op.trim().toLowerCase() : "";
+          const ruleId =
+            typeof data.id === "string" && data.id.trim()
+              ? data.id.trim()
+              : typeof data.ruleId === "string" && data.ruleId.trim()
+                ? data.ruleId.trim()
+                : undefined;
+
+          if (ruleOp === "delete" || data.delete === true) {
+            if (!ruleId) return { error: "rule id is required" };
+            if (hasLocalBridgeConfig()) {
+              try {
+                return await bridgeInboundSyncDeleteRule(ruleId);
+              } catch {
+                // Fall back to local orchestrator below
+              }
+            }
+            clearInboundSyncCache();
+            const orchestrator = new InboundSyncOrchestrator();
+            const deleted = orchestrator.deleteRule(ruleId);
+            return { ...deleted, rules: orchestrator.listRules() };
+          }
+
+          if (
+            ruleOp === "config" ||
+            typeof data.globalEnabled === "boolean" ||
+            typeof data.passiveBrowserCaptureEnabled === "boolean"
+          ) {
+            const cfgPayload = {
+              ...(typeof data.globalEnabled === "boolean" ? { globalEnabled: data.globalEnabled } : {}),
+              ...(typeof data.passiveBrowserCaptureEnabled === "boolean"
+                ? { passiveBrowserCaptureEnabled: data.passiveBrowserCaptureEnabled }
+                : {}),
+              ...(typeof data.sourceKind === "string" && data.sourceKind.trim()
+                ? { sourceKind: data.sourceKind.trim() }
+                : {}),
+              ...(typeof data.enabled === "boolean" ? { enabled: data.enabled } : {}),
+              ...(typeof data.folderPath === "string" ? { folderPath: data.folderPath } : {}),
+              ...(typeof data.feedUrl === "string" ? { feedUrl: data.feedUrl } : {}),
+              ...(typeof data.channelId === "string" ? { channelId: data.channelId } : {}),
+              ...(typeof data.blueskyActor === "string" ? { blueskyActor: data.blueskyActor } : {}),
+              ...(typeof data.ownerWxid === "string" ? { ownerWxid: data.ownerWxid } : {}),
+              ...(typeof data.decryptedVaultDir === "string" ? { decryptedVaultDir: data.decryptedVaultDir } : {}),
+              ...(typeof data.wechatMpAccountId === "string" ? { wechatMpAccountId: data.wechatMpAccountId } : {}),
+              ...(typeof data.wecomCreator === "string" ? { wecomCreator: data.wecomCreator } : {}),
+              ...(data.wecomFilterType === 0 || data.wecomFilterType === 1 || data.wecomFilterType === 2
+                ? { wecomFilterType: data.wecomFilterType as 0 | 1 | 2 }
+                : {}),
+              ...(typeof data.pollIntervalMinutes === "number"
+                ? { pollIntervalMinutes: data.pollIntervalMinutes }
+                : {}),
+              ...(typeof data.name === "string" ? { name: data.name } : {}),
+              ...(Array.isArray(data.targetPlatforms)
+                ? { targetPlatforms: data.targetPlatforms.map((p: unknown) => String(p)).filter(Boolean) }
+                : {}),
+            };
+            if (hasLocalBridgeConfig()) {
+              try {
+                return await bridgeInboundSyncConfig(cfgPayload);
+              } catch {
+                // Fall back to local orchestrator below
+              }
+            }
+            return applyLocalInboundSyncConfig(cfgPayload);
+          }
+
+          if (
+            ruleOp === "upsert" ||
+            ruleOp === "save" ||
+            (data.rule && typeof data.rule === "object" && !Array.isArray(data.rule)) ||
+            Boolean(ruleId) ||
+            typeof data.name === "string" ||
+            Array.isArray(data.targetPlatforms)
+          ) {
+            const baseRule =
+              data.rule && typeof data.rule === "object" && !Array.isArray(data.rule)
+                ? (data.rule as Record<string, unknown>)
+                : data;
+            const rulePayload: Record<string, unknown> = {
+              ...baseRule,
+              ...(ruleId ? { id: ruleId } : {}),
+            };
+            if (hasLocalBridgeConfig()) {
+              try {
+                return await bridgeInboundSyncSaveRule(rulePayload);
+              } catch {
+                // Fall back to local orchestrator below
+              }
+            }
+            clearInboundSyncCache();
+            const orchestrator = new InboundSyncOrchestrator();
+            const rule = orchestrator.upsertRule(rulePayload as Partial<SyncRule> & { id?: string });
+            return { rule, rules: orchestrator.listRules() };
+          }
+
+          if (hasLocalBridgeConfig()) {
+            try {
+              return await bridgeInboundSyncRules();
+            } catch {
+              // Fall back to local orchestrator below
+            }
+          }
+          clearInboundSyncCache();
+          const orchestrator = new InboundSyncOrchestrator();
+          return { rules: orchestrator.listRules(), status: orchestrator.getStatus() };
+        }
+
+        if (op === "poll") {
+          const pollPayload = {
+            ...(typeof data.sourceKind === "string" && data.sourceKind.trim()
+              ? { sourceKind: data.sourceKind.trim() }
+              : {}),
+            ...(typeof data.ruleId === "string" && data.ruleId.trim() ? { ruleId: data.ruleId.trim() } : {}),
+          };
+          return await bridgeInboundSyncPoll(pollPayload);
+        }
+
+        if (op === "inbox") {
+          const statusParam = typeof data.status === "string" && data.status.trim() ? data.status.trim() : undefined;
+          const sourceKindParam =
+            typeof data.sourceKind === "string" && data.sourceKind.trim() ? data.sourceKind.trim() : undefined;
+          const limit = typeof data.limit === "number" && Number.isFinite(data.limit) ? data.limit : undefined;
+          if (hasLocalBridgeConfig()) {
+            try {
+              return await bridgeInboundSyncInbox({ status: statusParam, sourceKind: sourceKindParam, limit });
+            } catch {
+              // Fall back to local orchestrator below
+            }
+          }
+          clearInboundSyncCache();
+          const orchestrator = new InboundSyncOrchestrator();
+          return {
+            items: orchestrator.listInbox({
+              ...(statusParam ? { status: statusParam as SyncInboxItemStatus } : {}),
+              ...(sourceKindParam ? { sourceKind: sourceKindParam as InboundSourceKind } : {}),
+              ...(limit !== undefined ? { limit } : {}),
+            }),
+          };
+        }
+
+        if (op === "capture") {
+          const explicitVisibility =
+            data.visibility !== undefined ? (sanitizeInboundVisibilityInput(data.visibility) ?? "unknown") : undefined;
+          const capturePayload: Record<string, unknown> = {
+            ...(typeof data.originPlatform === "string" ? { originPlatform: data.originPlatform } : {}),
+            ...(typeof data.sourceKind === "string" ? { sourceKind: data.sourceKind } : {}),
+            ...(typeof data.originNativeId === "string" ? { originNativeId: data.originNativeId } : {}),
+            ...(typeof data.title === "string" ? { title: data.title } : {}),
+            ...(typeof data.content === "string" ? { content: data.content } : {}),
+            ...(explicitVisibility !== undefined ? { visibility: explicitVisibility } : {}),
+            ...(Array.isArray(data.tags) ? { tags: data.tags } : {}),
+            ...(Array.isArray(data.links) ? { links: data.links } : {}),
+            ...(Array.isArray(data.imagePaths) ? { imagePaths: data.imagePaths } : {}),
+            ...(Array.isArray(data.imageUrls) ? { imageUrls: data.imageUrls } : {}),
+            ...(Array.isArray(data.imagesBase64) ? { imagesBase64: data.imagesBase64 } : {}),
+            ...(typeof data.videoPath === "string" ? { videoPath: data.videoPath } : {}),
+            ...(typeof data.sourceUrl === "string" ? { sourceUrl: data.sourceUrl } : {}),
+            ...(typeof data.createdAt === "string" ? { createdAt: data.createdAt } : {}),
+            ...(Array.isArray(data.targetPlatforms) ? { targetPlatforms: data.targetPlatforms } : {}),
+            ...(typeof data.deliveryMode === "string" ? { deliveryMode: data.deliveryMode } : {}),
+            ...(typeof data.verbatim === "boolean" ? { verbatim: data.verbatim } : {}),
+            ...(typeof data.ruleId === "string" && data.ruleId.trim() ? { ruleId: data.ruleId.trim() } : {}),
+            ...(typeof data.force === "boolean" ? { force: data.force } : {}),
+            ...(typeof data.useAi === "boolean" ? { useAi: data.useAi } : {}),
+          };
+          if (hasLocalBridgeConfig()) {
+            try {
+              return await bridgeInboundSyncCapture(capturePayload);
+            } catch {
+              // Fall back to local orchestrator below
+            }
+          }
+          return await captureInboundLocally(capturePayload);
+        }
+
+        if (op === "approve" || op === "digest" || op === "reject" || op === "cancel") {
+          const id =
+            typeof data.id === "string" && data.id.trim()
+              ? data.id.trim()
+              : typeof data.itemId === "string" && data.itemId.trim()
+                ? data.itemId.trim()
+                : "";
+          if (!id) return { error: "id is required" };
+          const note = typeof data.note === "string" ? data.note : undefined;
+          const selectedPlatforms = Array.isArray(data.selectedPlatforms)
+            ? data.selectedPlatforms.map((p: unknown) => String(p)).filter(Boolean)
+            : undefined;
+          const overrides =
+            data.overrides && typeof data.overrides === "object" && !Array.isArray(data.overrides)
+              ? (data.overrides as Record<string, { title?: string; content?: string; tags?: string[] }>)
+              : undefined;
+
+          if (hasLocalBridgeConfig()) {
+            try {
+              if (op === "approve") return await bridgeInboundSyncApprove(id, { selectedPlatforms, overrides, note });
+              if (op === "digest") return await bridgeInboundSyncDigest(id, note ? { note } : undefined);
+              if (op === "reject") return await bridgeInboundSyncReject(id, note ? { note } : undefined);
+              return await bridgeInboundSyncCancel(id, note ? { note } : undefined);
+            } catch {
+              // Fall back to local orchestrator below
+            }
+          }
+          clearInboundSyncCache();
+          const orchestrator = new InboundSyncOrchestrator();
+          if (op === "approve") {
+            return await orchestrator.approveInboxItem(id, { selectedPlatforms, overrides, note });
+          }
+          if (op === "digest") return orchestrator.digestInboxItem(id, note);
+          if (op === "reject") return { item: orchestrator.rejectInboxItem(id, note) };
+          return { item: orchestrator.cancelGraceItem(id, note) };
+        }
+
+        return { error: `Unsupported inbound-auto-sync action: ${op}` };
+      } catch (error) {
+        return bridgeError(error);
+      }
+    }
+
     default:
       return { error: `Unknown skill: ${skill}` };
   }
@@ -1236,6 +1729,22 @@ async function handleTask(task: any): Promise<any> {
 
 function detectSkill(message: string): string {
   const lower = message.toLowerCase();
+  if (
+    lower.includes("echosync") ||
+    lower.includes("inbound-sync") ||
+    lower.includes("inbound sync") ||
+    lower.includes("源端同步") ||
+    lower.includes("源端感知") ||
+    lower.includes("自动同步") ||
+    lower.includes("防回声") ||
+    lower.includes("anti-echo") ||
+    lower.includes("快捷指令") ||
+    lower.includes("ios shortcut") ||
+    lower.includes("同步收件箱") ||
+    lower.includes("rss 同步") ||
+    lower.includes("rss sync")
+  )
+    return "inbound-auto-sync";
   if (
     lower.includes("住宅 ip") ||
     lower.includes("住宅ip") ||

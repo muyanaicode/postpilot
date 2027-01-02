@@ -524,7 +524,7 @@ export const ArticleInfoMap: Record<string, PlatformInfo> = {
     tags: ["CN"],
     accountKey: "yidian",
   },
-  // experimental(待线上验证):X Article DOM 路径
+  // Live-verified 2026 X Articles DOM path (cover + inline media modal + 2-step publish confirmation)
   ARTICLE_XARTICLE: {
     type: "ARTICLE",
     name: "ARTICLE_XARTICLE",

@@ -286,6 +286,50 @@
           "proxyProvider": { "type": "string", "enum": ["brightdata_isp", "byo_static", "managed_pool"] }
         }
       }
+    },
+    {
+      "name": "inbound-auto-sync",
+      "description": "EchoSync 源端感知与跨平台自动同步：支持微信朋友圈/企业微信/公众号/RSS/Webhook/iOS 快捷指令/浏览器被动捕获，内置 Fail-Closed 隐私门禁、3 层防回声防火墙与三通道编排（即时随手发 / 黄金时段 / 素材沉淀），暴露 4 个 MCP 工具与 9 个 CLI 冒号命令。",
+      "mcpTools": [
+        "postpilot_inbound_sync_status",
+        "postpilot_inbound_sync_rules",
+        "postpilot_inbound_sync_capture",
+        "postpilot_inbound_sync_decide"
+      ],
+      "cliCommands": [
+        "sync:status",
+        "sync:rules",
+        "sync:capture",
+        "sync:poll",
+        "sync:inbox",
+        "sync:approve",
+        "sync:digest",
+        "sync:reject",
+        "sync:shortcut"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["status", "rules", "capture", "poll", "inbox", "approve", "digest", "reject", "cancel", "shortcut"]
+          },
+          "id": { "type": "string" },
+          "sourceKind": { "type": "string" },
+          "originPlatform": { "type": "string" },
+          "title": { "type": "string" },
+          "content": { "type": "string" },
+          "visibility": { "type": "string", "enum": ["public", "private", "group_restricted", "unknown"] },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "targetPlatforms": { "type": "array", "items": { "type": "string" } },
+          "selectedPlatforms": { "type": "array", "items": { "type": "string" } },
+          "deliveryMode": { "type": "string", "enum": ["inbox_review", "grace_auto", "tag_triggered"] },
+          "verbatim": { "type": "boolean" },
+          "globalEnabled": { "type": "boolean" },
+          "passiveBrowserCaptureEnabled": { "type": "boolean" },
+          "note": { "type": "string" }
+        }
+      }
     }
   ],
   "triggers": [
@@ -326,6 +370,17 @@
     "分组",
     "常青",
     "混合路由",
-    "住宅IP"
+    "住宅IP",
+    "inbound-sync",
+    "inbound-auto-sync",
+    "echosync",
+    "moments",
+    "rss",
+    "webhook",
+    "anti-echo",
+    "源端同步",
+    "自动同步",
+    "防回声",
+    "快捷指令"
   ]
 }

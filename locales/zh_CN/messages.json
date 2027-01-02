@@ -1249,6 +1249,9 @@
   "wsMaterialsNav": {
     "message": "素材与人设"
   },
+  "wsAutoSyncNav": {
+    "message": "自动同步"
+  },
   "wsQuickJumpPill": {
     "message": "搜索功能或渠道"
   },

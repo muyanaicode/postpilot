@@ -22,15 +22,10 @@ export async function VideoWeiXinChannel(data: SyncData) {
       .replace(/(\d+)\.(\d+)/g, "$1点$2")
       .replace(/(?:°C|℃)/g, "度")
       .replace(/[^\u4e00-\u9fffA-Za-z0-9 ]+/g, " ")
+      .replace(/([\u4e00-\u9fff])\s+/g, "$1")
+      .replace(/\s+([\u4e00-\u9fff])/g, "$1")
       .replace(/\s+/g, " ")
       .trim();
-    if ([...cleaned].length > 16) {
-      cleaned = cleaned
-        .replace(/([\u4e00-\u9fff])\s+/g, "$1")
-        .replace(/\s+([\u4e00-\u9fff])/g, "$1")
-        .replace(/\s+/g, " ")
-        .trim();
-    }
     if ([...cleaned].length > 16) {
       cleaned = [...cleaned].slice(0, 16).join("").trim();
     }
@@ -404,6 +399,10 @@ export async function VideoWeiXinChannel(data: SyncData) {
         if (okBtn) {
           okBtn.click();
           await sleep(400);
+        } else {
+          const outsideEl = root.querySelector<HTMLElement>('div[data-placeholder="添加描述"]');
+          outsideEl?.click();
+          await sleep(300);
         }
       }
     } catch (error) {
@@ -719,33 +718,8 @@ export async function VideoWeiXinChannel(data: SyncData) {
       }
     }
 
-    let effectiveScheduled = false;
-    const scheduleNowMs = Date.now();
-    if (scheduledPublishTime && scheduledPublishTime > scheduleNowMs + 25 * 60_000) {
-      const minWeixinScheduleMs = Math.ceil((scheduleNowMs + 125 * 60_000) / (5 * 60_000)) * (5 * 60_000);
-      const targetScheduleMs = Math.max(scheduledPublishTime, minWeixinScheduleMs);
-      await sleep(1500);
-      const schedRoot = getRoot();
-      await setScheduledPublishTime(targetScheduleMs, schedRoot);
-      const curSchedInput = schedRoot.querySelector(
-        'input[placeholder="请选择发表时间"], input[placeholder*="发表时间"]',
-      ) as HTMLInputElement | null;
-      if (curSchedInput && /\d{4}-\d{2}-\d{2}/.test(curSchedInput.value.trim())) {
-        effectiveScheduled = true;
-      } else {
-        const unscheduledLabel = Array.from(schedRoot.querySelectorAll<HTMLElement>("label")).find((el) => {
-          const t = el.textContent?.trim() || "";
-          return t === "不定时" || t === "不定时发表";
-        });
-        if (unscheduledLabel) {
-          const ownRadio = unscheduledLabel.querySelector<HTMLElement>('input[type="radio"]');
-          (ownRadio || unscheduledLabel).click();
-          await sleep(500);
-        }
-      }
-    }
-
-    // Wait for video upload/transcode completion BEFORE opening cover modals so large uploads never stall behind dialogs.
+    // Wait for video upload/transcode completion BEFORE opening cover modals or toggling schedule picker,
+    // so an uncommitted Vue date picker can never disable 定时发表 and deadlock waitForUploadComplete().
     const preCoverUploadStatus = await waitForUploadComplete(getRoot());
     if (preCoverUploadStatus === "login_required") {
       return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
@@ -767,15 +741,69 @@ export async function VideoWeiXinChannel(data: SyncData) {
     }
 
     const uploadStatus = await waitForUploadComplete(getRoot(), 60_000);
-
-    if (data.isAutoPublish !== true) {
-      return { postpilotPrepared: true, postpilotPublished: false };
-    }
     if (uploadStatus === "login_required") {
       return { postpilotPrepared: false, postpilotPublished: false, postpilotReason: "login_required" };
     }
     if (uploadStatus !== "ready") {
+      if (data.isAutoPublish !== true) {
+        return { postpilotPrepared: true, postpilotPublished: false };
+      }
       return { postpilotPrepared: true, postpilotPublished: false, postpilotReason: "upload_timeout" };
+    }
+
+    let effectiveScheduled = false;
+    const scheduleNowMs = Date.now();
+    if (scheduledPublishTime && scheduledPublishTime > scheduleNowMs + 25 * 60_000) {
+      const minWeixinScheduleMs = Math.ceil((scheduleNowMs + 125 * 60_000) / (5 * 60_000)) * (5 * 60_000);
+      const targetScheduleMs = Math.max(scheduledPublishTime, minWeixinScheduleMs);
+      const isScheduleCommitReady = (r: Document | ShadowRoot): boolean => {
+        const input = r.querySelector(
+          'input[placeholder="请选择发表时间"], input[placeholder*="发表时间"]',
+        ) as HTMLInputElement | null;
+        if (!input || !/\d{4}-\d{2}-\d{2}/.test(input.value.trim())) return false;
+        const schedBtn = Array.from(r.querySelectorAll<HTMLButtonElement>("button")).find(
+          (b) => (b.textContent?.trim() || "") === "定时发表",
+        );
+        return Boolean(schedBtn && !isWeuiDisabled(schedBtn));
+      };
+
+      for (let attempt = 0; attempt < 2 && !effectiveScheduled; attempt++) {
+        await sleep(attempt === 0 ? 800 : 1200);
+        const schedRoot = getRoot();
+        await setScheduledPublishTime(targetScheduleMs, schedRoot);
+        for (let waitIdx = 0; waitIdx < 8; waitIdx++) {
+          if (isScheduleCommitReady(getRoot())) {
+            effectiveScheduled = true;
+            break;
+          }
+          await sleep(500);
+        }
+      }
+
+      if (!effectiveScheduled) {
+        // Never silently burst-publish a far-future (>2h) scheduled video live if Vue rejected the date picker.
+        if (scheduledPublishTime > Date.now() + 2 * 60 * 60_000) {
+          return {
+            postpilotPrepared: true,
+            postpilotPublished: false,
+            postpilotReason: "schedule_picker_failed",
+          };
+        }
+        const schedRoot = getRoot();
+        const unscheduledLabel = Array.from(schedRoot.querySelectorAll<HTMLElement>("label")).find((el) => {
+          const t = el.textContent?.trim() || "";
+          return t === "不定时" || t === "不定时发表";
+        });
+        if (unscheduledLabel) {
+          const ownRadio = unscheduledLabel.querySelector<HTMLElement>('input[type="radio"]');
+          (ownRadio || unscheduledLabel).click();
+          await sleep(600);
+        }
+      }
+    }
+
+    if (data.isAutoPublish !== true) {
+      return { postpilotPrepared: true, postpilotPublished: false };
     }
 
     await sleep(1200);

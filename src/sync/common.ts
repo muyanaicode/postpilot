@@ -81,6 +81,7 @@ export interface ArticleData {
   category?: string | number; // 平台分类 ID 或名称
   original?: boolean; // 原创声明
   allowComment?: boolean;
+  platformSettings?: Record<string, unknown>; // 平台扩展配置（如公众号原创/转载/赞赏）
   wordFileData?: FileData;
   author?: string;
   scheduledPublishTime?: number;
@@ -248,6 +249,138 @@ type AdapterOutcome = {
   firstCommentStatus?: FirstCommentStatus;
   firstCommentReason?: string;
 };
+
+export type DomSentinelLandmarkItem = {
+  tag: string;
+  dataTestId?: string;
+  ariaLabel?: string;
+  role?: string;
+  name?: string;
+  placeholder?: string;
+  accept?: string;
+  text?: string;
+  disabled?: boolean;
+  inShadow?: boolean;
+  isCustomElement?: boolean;
+};
+
+export type DomSentinelPublishSnapshot = {
+  platform: string;
+  capturedAt: string;
+  urlOriginPath: string;
+  outcome: { prepared?: boolean; published?: boolean; reason?: string };
+  autoPublish: boolean;
+  customElements: string[];
+  fileInputs: DomSentinelLandmarkItem[];
+  editors: DomSentinelLandmarkItem[];
+  submitButtons: DomSentinelLandmarkItem[];
+  dialogCount: number;
+};
+
+type DomSentinelReporter = (snapshot: DomSentinelPublishSnapshot) => void | Promise<void>;
+let domSentinelReporter: DomSentinelReporter | null = null;
+
+export function registerDomSentinelReporter(fn: DomSentinelReporter): void {
+  domSentinelReporter = fn;
+}
+
+async function captureDomSentinelInTab(
+  tabId: number,
+  platformInfo: SyncDataPlatform,
+  outcome: AdapterOutcome | undefined,
+  autoPublish: boolean,
+): Promise<DomSentinelPublishSnapshot | null> {
+  if (!domSentinelReporter || typeof chrome === "undefined" || !chrome.scripting?.executeScript) {
+    return null;
+  }
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const trunc = (v: unknown, n: number) =>
+          typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, n) : "";
+        const describe = (el: Element, includeText: boolean, inShadow = false) => {
+          const item: Record<string, unknown> = { tag: el.tagName.toLowerCase() };
+          const tid = trunc(el.getAttribute("data-testid"), 80);
+          const aria = trunc(el.getAttribute("aria-label"), 80);
+          const role = trunc(el.getAttribute("role"), 40);
+          const name = trunc(el.getAttribute("name"), 60);
+          const ph = trunc(el.getAttribute("placeholder"), 80);
+          const acc = trunc(el.getAttribute("accept"), 100);
+          if (tid) item.dataTestId = tid;
+          if (aria) item.ariaLabel = aria;
+          if (role) item.role = role;
+          if (name) item.name = name;
+          if (ph) item.placeholder = ph;
+          if (acc) item.accept = acc;
+          if (includeText) {
+            const txt = trunc(el.textContent, 40);
+            if (txt) item.text = txt;
+          }
+          if ((el as HTMLButtonElement).disabled === true || el.getAttribute("aria-disabled") === "true") {
+            item.disabled = true;
+          }
+          if (inShadow) item.inShadow = true;
+          if (el.tagName.includes("-")) item.isCustomElement = true;
+          return item;
+        };
+        const customSet = new Set<string>();
+        for (const el of Array.from(document.querySelectorAll("*"))) {
+          if (el.tagName.includes("-")) {
+            customSet.add(el.tagName.toLowerCase());
+            if (customSet.size >= 25) break;
+          }
+        }
+        const fileInputs = Array.from(document.querySelectorAll('input[type="file"]'))
+          .slice(0, 8)
+          .map((el) => describe(el, false));
+        const editors = Array.from(
+          document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [role="textbox"]'),
+        )
+          .slice(0, 12)
+          .map((el) => describe(el, false));
+        const submitRe = /发布|發佈|发表|提交|确定|保存|定时|Publish|Post|Submit|Schedule|Done|Apply/i;
+        const submitButtons = Array.from(document.querySelectorAll('button, [role="button"]'))
+          .filter((el) => submitRe.test(`${el.textContent || ""} ${el.getAttribute("aria-label") || ""}`))
+          .slice(0, 15)
+          .map((el) => describe(el, true));
+        const dialogCount = document.querySelectorAll('[role="dialog"], .weui-desktop-dialog__wrp').length;
+        return {
+          urlOriginPath: `${location.origin}${location.pathname || "/"}`,
+          customElements: Array.from(customSet).sort(),
+          fileInputs,
+          editors,
+          submitButtons,
+          dialogCount,
+        };
+      },
+    });
+    const raw = results?.[0]?.result as
+      | Omit<DomSentinelPublishSnapshot, "platform" | "capturedAt" | "outcome" | "autoPublish">
+      | undefined;
+    if (!raw) return null;
+    const snapshot: DomSentinelPublishSnapshot = {
+      platform: platformInfo.name,
+      capturedAt: new Date().toISOString(),
+      urlOriginPath: raw.urlOriginPath,
+      outcome: {
+        ...(typeof outcome?.postpilotPrepared === "boolean" ? { prepared: outcome.postpilotPrepared } : {}),
+        ...(typeof outcome?.postpilotPublished === "boolean" ? { published: outcome.postpilotPublished } : {}),
+        ...(outcome?.postpilotReason ? { reason: outcome.postpilotReason } : {}),
+      },
+      autoPublish,
+      customElements: raw.customElements,
+      fileInputs: raw.fileInputs,
+      editors: raw.editors,
+      submitButtons: raw.submitButtons,
+      dialogCount: raw.dialogCount,
+    };
+    void Promise.resolve(domSentinelReporter(snapshot)).catch(() => undefined);
+    return snapshot;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * A publication task is the only source of auto-publish authority. Old
@@ -863,6 +996,9 @@ export async function createTabsForPlatforms(data: SyncData, options: { windowId
       const outcome = await executeInTab(tab, platformInfo, targetData, () => {
         attempted = true;
       });
+      if (tabId !== undefined) {
+        void captureDomSentinelInTab(tabId, platformInfo, outcome, autoAllowed);
+      }
       if (outcome?.postpilotPublished === true && tabId !== undefined) {
         const appliedData = applyVariant(targetData.data, targetData.variants?.[info.name]) as {
           firstComment?: string;
@@ -944,6 +1080,9 @@ export async function injectScriptsToTabs(
       const outcome = await executeInTab(currentTab, platformInfo, targetData, () => {
         attempted = true;
       });
+      if (tab.id !== undefined) {
+        void captureDomSentinelInTab(tab.id, platformInfo, outcome, autoAllowed);
+      }
       if (task && targetId) await recordExecutionOutcome(task, targetId, autoRequested, autoAllowed, outcome, tab.id);
     } catch (error) {
       if (task && targetId)

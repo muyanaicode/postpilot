@@ -11,6 +11,7 @@ import { chmod, copyFile, mkdir, readFile, readdir, rename, stat, unlink, writeF
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sanitizeWeixinChannelShortTitle } from "../core/adapt.js";
+import type { SyncLineageMeta } from "../core/inbound-sync-types.js";
 import { formatMediaPreflightError, validateJobMediaPreflight } from "../core/media-preflight.js";
 import { findNextOptimalWindowMs, getPlatformOptimalScheduleProfile } from "../core/optimal-publish-windows.js";
 import {
@@ -134,6 +135,8 @@ export interface AutonomousQueueJob {
   linkMeta?: Record<string, unknown>;
   materialId?: string;
   voicePresetId?: string;
+  priority?: "normal" | "impromptu";
+  syncLineage?: SyncLineageMeta;
   lastUpdatedAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -227,11 +230,14 @@ export interface EnqueueItemInput {
   groupId?: string;
   materialId?: string;
   voicePresetId?: string;
+  priority?: "normal" | "impromptu";
+  syncLineage?: SyncLineageMeta;
   scheduleMode?: "schedule" | "draft";
   settings?: Record<string, unknown>;
   /** Optional map of platformName -> list of target account descriptors for simultaneous multi-account publishing */
   platformAccounts?: Record<string, Array<string | { accountId: string; accountName?: string; profileId?: string }>>;
   scheduledPublishTime?: string | number;
+  preferNativeSchedule?: boolean;
   xUrlMode?: XUrlLinkMode;
   firstComment?: string;
   comments?: Array<string | { content: string; mediaPaths?: string[]; delayMinutes?: number }>;
@@ -274,6 +280,7 @@ export interface UpdateQueueJobPatch {
   materialId?: string;
   voicePresetId?: string;
   scheduledPublishTime?: string | number;
+  preferNativeSchedule?: boolean;
   xUrlMode?: XUrlLinkMode;
   firstComment?: string;
   comments?: Array<string | { content: string; mediaPaths?: string[]; delayMinutes?: number }>;
@@ -331,6 +338,7 @@ export interface SchedulerDeps {
     profileId?: string;
     reason: string;
   }) => Promise<void> | void;
+  onJobCompleted?: (job: AutonomousQueueJob) => void;
   executeWeChatMp?: (params: WeChatMpPublishParams) => Promise<WeChatMpPublishReceipt>;
   isWeChatMpConfigured?: () => Promise<boolean>;
   executeOfficialApi?: (params: OfficialApiPublishParams) => Promise<OfficialApiPublishReceipt>;
@@ -1459,6 +1467,24 @@ export class AutonomousDripScheduler {
             variant?.xUrlMode === "auto"
               ? variant.xUrlMode
               : (item.xUrlMode ?? request.xUrlMode ?? "auto");
+          const requestedPreferNative =
+            typeof variant?.preferNativeSchedule === "boolean"
+              ? variant.preferNativeSchedule
+              : typeof item.preferNativeSchedule === "boolean"
+                ? item.preferNativeSchedule
+                : typeof request.preferNativeSchedule === "boolean"
+                  ? request.preferNativeSchedule
+                  : undefined;
+          const autoManagedFutureSlot =
+            (request.autoStagger === true || request.useOptimalWindow === true) &&
+            !explicitVariantMs &&
+            !explicitItemMs &&
+            request.startAt === undefined &&
+            request.scheduledPublishTime === undefined;
+          const routingScheduledAtMs =
+            autoManagedFutureSlot && requestedPreferNative !== false
+              ? Math.max(platScheduledMs, now + MIN_NATIVE_SCHEDULE_LEAD_MS)
+              : platScheduledMs;
           const routeDecision = routePublishExecution({
             platform,
             title: jobTitle,
@@ -1466,8 +1492,9 @@ export class AutonomousDripScheduler {
             description: jobDescription,
             firstComment: jobFirstComment,
             hasMedia: Boolean(platMedia?.videoPath || platMedia?.imagePaths?.length),
-            scheduledAtMs: platScheduledMs,
+            scheduledAtMs: routingScheduledAtMs,
             nowMs: now,
+            ...(requestedPreferNative !== undefined ? { preferNativeSchedule: requestedPreferNative } : {}),
             officialApiConfigured: officialReady,
             wechatMpConfigured: wechatReady,
             xUrlMode,
@@ -1534,6 +1561,11 @@ export class AutonomousDripScheduler {
             !/^browser-[a-z0-9_-]+$/i.test(targetAcct.profileId.trim())
               ? targetAcct.profileId.trim()
               : undefined;
+          const rawPriority = variant?.priority ?? item.priority ?? request.priority;
+          const jobPriority: "normal" | "impromptu" | undefined =
+            rawPriority === "impromptu" || rawPriority === "normal" ? rawPriority : undefined;
+          const jobSyncLineage =
+            (variant?.syncLineage as SyncLineageMeta | undefined) ?? item.syncLineage ?? request.syncLineage;
           const job: AutonomousQueueJob = {
             id: `job_${randomUUID().slice(0, 12)}`,
             seriesId,
@@ -1545,6 +1577,8 @@ export class AutonomousDripScheduler {
             ...(jobGroupId ? { groupId: jobGroupId } : {}),
             ...(jobMaterialId ? { materialId: jobMaterialId } : {}),
             ...(jobVoicePresetId ? { voicePresetId: jobVoicePresetId } : {}),
+            ...(jobPriority ? { priority: jobPriority } : {}),
+            ...(jobSyncLineage ? { syncLineage: jobSyncLineage } : {}),
             contentType,
             strategy,
             status: jobScheduleMode === "draft" ? "draft" : "pending",
@@ -1855,12 +1889,14 @@ export class AutonomousDripScheduler {
 
     for (const { platform, accountId, jobs: group } of grouped.values()) {
       group.sort((a, b) => a.scheduledAtMs - b.scheduledAtMs || a.createdAt.localeCompare(b.createdAt));
-      const isNative = NATIVE_SCHEDULE_PLATFORMS.has(platform);
       const occupied = this.collectOccupiedPlatformSlots(platform, now, matchedIds, accountId);
-      const minFirstMs = isNative ? ceilTo15Min(now + MIN_NATIVE_SCHEDULE_LEAD_MS) : now;
-      let cursorMs = minFirstMs;
+      let cursorNativeMs = ceilTo15Min(now + MIN_NATIVE_SCHEDULE_LEAD_MS);
+      let cursorDirectMs = now;
 
       for (const job of group) {
+        const jobIsNative = job.strategy === "native_schedule";
+        const minFirstMs = jobIsNative ? ceilTo15Min(now + MIN_NATIVE_SCHEDULE_LEAD_MS) : now;
+        const cursorMs = jobIsNative ? cursorNativeMs : cursorDirectMs;
         const override = filter?.restagedMedia?.[job.id];
         if (override) {
           job.media = { ...(job.media ?? {}), ...override };
@@ -1883,16 +1919,22 @@ export class AutonomousDripScheduler {
         const minGap = Math.floor(intervalMs * 0.5);
         const collides = occupied.some((s) => Math.abs(s - job.scheduledAtMs) < minGap);
         const isExpiredOrBehindCursor =
-          (isNative ? job.scheduledAtMs < minFirstMs : job.scheduledAtMs < now) || job.scheduledAtMs < cursorMs;
+          (jobIsNative ? job.scheduledAtMs < minFirstMs : job.scheduledAtMs < now) || job.scheduledAtMs < cursorMs;
 
         if (isExpiredOrBehindCursor || collides) {
-          const nextSlot = this.allocateFreeSlot(Math.max(job.scheduledAtMs, cursorMs), isNative, occupied, intervalMs);
+          const nextSlot = this.allocateFreeSlot(
+            Math.max(job.scheduledAtMs, cursorMs),
+            jobIsNative,
+            occupied,
+            intervalMs,
+          );
           job.scheduledAtMs = nextSlot;
           job.scheduledAt = new Date(nextSlot).toISOString();
         } else {
           occupied.push(job.scheduledAtMs);
         }
-        cursorMs = job.scheduledAtMs + intervalMs;
+        if (jobIsNative) cursorNativeMs = job.scheduledAtMs + intervalMs;
+        else cursorDirectMs = job.scheduledAtMs + intervalMs;
 
         job.status = "pending";
         job.humanActionReason = undefined;
@@ -2014,7 +2056,6 @@ export class AutonomousDripScheduler {
       entries.sort(
         (a, b) => a.job.scheduledAtMs - b.job.scheduledAtMs || a.job.createdAt.localeCompare(b.job.createdAt),
       );
-      const isNative = NATIVE_SCHEDULE_PLATFORMS.has(platform);
       const policy = getPlatformRateLimitPolicy(platform);
       const effectiveIntervalMs = Math.max(intervalMs, policy.minIntervalMinutes * 60_000);
       const recent24h = this.collectPlatformRecent24hTimestamps(now, platform, accountId);
@@ -2022,11 +2063,12 @@ export class AutonomousDripScheduler {
       const firstReadyAtMs =
         latestDispatch > 0 && now - latestDispatch < effectiveIntervalMs ? latestDispatch + effectiveIntervalMs : now;
       const occupied = this.collectOccupiedPlatformSlots(platform, now, matchedIds, accountId);
-      const minFirstSlotMs = isNative ? ceilTo15Min(firstReadyAtMs + MIN_NATIVE_SCHEDULE_LEAD_MS) : firstReadyAtMs;
-      let cursorMs = minFirstSlotMs;
+      let cursorNativeMs = ceilTo15Min(firstReadyAtMs + MIN_NATIVE_SCHEDULE_LEAD_MS);
+      let cursorDirectMs = firstReadyAtMs;
       let readyIndex = 0;
 
       for (const { job, fromStatus } of entries) {
+        const jobIsNative = job.strategy === "native_schedule";
         const override = input.restagedMedia?.[job.id];
         if (override) {
           job.media = { ...(job.media ?? {}), ...override };
@@ -2045,10 +2087,12 @@ export class AutonomousDripScheduler {
           continue;
         }
 
-        const nextSlot = this.allocateFreeSlot(cursorMs, isNative, occupied, effectiveIntervalMs);
+        const cursorMs = jobIsNative ? cursorNativeMs : cursorDirectMs;
+        const nextSlot = this.allocateFreeSlot(cursorMs, jobIsNative, occupied, effectiveIntervalMs);
         job.scheduledAtMs = nextSlot;
         job.scheduledAt = new Date(nextSlot).toISOString();
-        cursorMs = nextSlot + effectiveIntervalMs;
+        if (jobIsNative) cursorNativeMs = nextSlot + effectiveIntervalMs;
+        else cursorDirectMs = nextSlot + effectiveIntervalMs;
 
         job.status = "pending";
         job.humanActionReason = undefined;
@@ -2230,6 +2274,31 @@ export class AutonomousDripScheduler {
       changed = true;
     }
 
+    if (typeof patch.preferNativeSchedule === "boolean") {
+      if (patch.preferNativeSchedule === false && target.strategy === "native_schedule") {
+        target.strategy = "due_time_direct";
+        target.preferNativeSchedule = false;
+        target.routeReason = "native_schedule_disabled_by_request";
+        target.nextAttemptAtMs = Math.max(now, parsedScheduleMs ?? target.scheduledAtMs);
+        if (target.status === "waiting_quota_window" && target.nextAttemptAtMs <= now + 60_000) {
+          target.status = "pending";
+        }
+        changed = true;
+      } else if (
+        patch.preferNativeSchedule === true &&
+        target.strategy === "due_time_direct" &&
+        NATIVE_SCHEDULE_PLATFORMS.has(target.platform)
+      ) {
+        target.strategy = "native_schedule";
+        target.preferNativeSchedule = true;
+        target.nextAttemptAtMs = now;
+        if (target.status === "waiting_quota_window") {
+          target.status = "pending";
+        }
+        changed = true;
+      }
+    }
+
     if (parsedScheduleMs !== undefined) {
       target.scheduledAtMs = parsedScheduleMs;
       target.scheduledAt = new Date(parsedScheduleMs).toISOString();
@@ -2356,7 +2425,17 @@ export class AutonomousDripScheduler {
     }
 
     this.recordPlatformDispatch(job.platform, job.accountId, now);
+    this.notifyJobCompleted(job);
     return { finalized: true, job };
+  }
+
+  private notifyJobCompleted(job: AutonomousQueueJob): void {
+    if (!this.deps.onJobCompleted) return;
+    try {
+      this.deps.onJobCompleted(job);
+    } catch {
+      // Keep completion hooks non-fatal so scheduler state persistence is never interrupted.
+    }
   }
 
   async checkpointWorkId(
@@ -3602,6 +3681,9 @@ export class AutonomousDripScheduler {
       }
 
       const candidates = rawCandidates.sort((a, b) => {
+        const aImpromptu = a.priority === "impromptu" ? 0 : 1;
+        const bImpromptu = b.priority === "impromptu" ? 0 : 1;
+        if (aImpromptu !== bImpromptu) return aImpromptu - bImpromptu;
         const scopeA = this.quotaScopeKey(a.platform, a.accountId);
         const scopeB = this.quotaScopeKey(b.platform, b.accountId);
         if (scopeA !== scopeB) {
@@ -3740,6 +3822,7 @@ export class AutonomousDripScheduler {
             job.updatedAt = job.completedAt;
             job.lastUpdatedAt = job.completedAt;
             this.recordPlatformDispatch(job.platform, job.accountId, finishedNow);
+            this.notifyJobCompleted(job);
             await this.save();
             await this.cleanupUnusedMedia();
             return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };
@@ -3871,6 +3954,7 @@ export class AutonomousDripScheduler {
               }
             }
             this.recordPlatformDispatch(job.platform, job.accountId, finishedNow);
+            this.notifyJobCompleted(job);
             await this.save();
             await this.cleanupUnusedMedia();
             return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };
@@ -4175,6 +4259,7 @@ export class AutonomousDripScheduler {
             this.state.platformActiveSlots[scopeKey] = list;
           }
           this.recordPlatformDispatch(job.platform, job.accountId, finishedNow);
+          this.notifyJobCompleted(job);
           await this.save();
           await this.cleanupUnusedMedia();
           return { processed: 1, jobId: job.id, platform: job.platform, status: job.status, reason: job.lastReason };

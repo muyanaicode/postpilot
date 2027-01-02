@@ -140,6 +140,22 @@ export async function VideoYoutube(data: SyncData) {
     return { id: extractYouTubeVideoId(el.href), url: el.href };
   }
 
+  function collectDeepText(node: Element | ShadowRoot | null): string {
+    if (!node) return "";
+    const parts: string[] = [];
+    const direct = (node as HTMLElement).innerText || node.textContent || "";
+    if (direct.trim()) parts.push(direct.trim());
+    const elements = node.querySelectorAll("*");
+    for (const el of elements) {
+      const sr = (el as HTMLElement).shadowRoot;
+      if (sr) {
+        const nested = collectDeepText(sr);
+        if (nested) parts.push(nested);
+      }
+    }
+    return parts.join(" ");
+  }
+
   function sanitizeYouTubeText(raw: string): string {
     return raw.replace(/</g, "‹").replace(/>/g, "›");
   }
@@ -466,9 +482,28 @@ export async function VideoYoutube(data: SyncData) {
         "#time-of-day-container input, input[aria-label*='Time'], input[aria-label*='时间']",
       );
       if (timeInput) {
-        setNativeInput(timeInput, formatYouTubeTime(targetDate, timeInput.value));
-        timeInput.blur();
-        await sleep(600);
+        const formattedTime = formatYouTubeTime(targetDate, timeInput.value);
+        timeInput.scrollIntoView({ block: "center" });
+        timeInput.click();
+        await sleep(500);
+        const normTime = formattedTime.replace(/\s+/g, "").toLowerCase();
+        const dropdownItem = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            "tp-yt-paper-dialog[opened] tp-yt-paper-item, ytcp-text-menu[opened] tp-yt-paper-item, tp-yt-paper-listbox tp-yt-paper-item",
+          ),
+        ).find((item) => {
+          if (item.offsetParent === null) return false;
+          const label = (item.textContent || "").replace(/\s+/g, "").toLowerCase();
+          return label === normTime || label === normTime.replace(/^0/, "");
+        });
+        if (dropdownItem) {
+          dropdownItem.click();
+          await sleep(500);
+        } else {
+          setNativeInput(timeInput, formattedTime);
+          timeInput.blur();
+          await sleep(600);
+        }
       }
       if (document.querySelector<HTMLElement>("ytcp-date-picker tp-yt-paper-dialog[opened]")) {
         const headerEl = document.querySelector<HTMLElement>(
@@ -603,10 +638,23 @@ export async function VideoYoutube(data: SyncData) {
             !el.closest("ytcp-uploads-dialog") ||
             el.matches("ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog"),
         )
-        .map((el) => el.textContent || "")
+        .map((el) => collectDeepText(el))
         .join(" ");
+      const shareDialogEl = document.querySelector<HTMLElement>(
+        "ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog",
+      );
+      const shareDialogVisible = Boolean(
+        shareDialogEl && !shareDialogEl.hidden && shareDialogEl.offsetParent !== null && (videoUrl || uploadedVideoUrl),
+      );
       const uploadDialog = document.querySelector<HTMLElement>("ytcp-uploads-dialog");
-      const uploadDialogClosed = !uploadDialog || uploadDialog.hidden || uploadDialog.offsetParent === null;
+      const innerUploadPaperDialog = uploadDialog?.querySelector<HTMLElement>("tp-yt-paper-dialog") ?? null;
+      const uploadDialogClosed =
+        !uploadDialog ||
+        uploadDialog.hidden ||
+        uploadDialog.offsetParent === null ||
+        (Boolean(innerUploadPaperDialog) &&
+          !innerUploadPaperDialog?.hasAttribute("opened") &&
+          innerUploadPaperDialog?.getAttribute("aria-hidden") === "true");
       const hasErrorBanner = Array.from(
         document.querySelectorAll<HTMLElement>(
           "ytcp-uploads-dialog .error-short, ytcp-uploads-dialog [error], tp-yt-paper-toast[opened], ytcp-toast",
@@ -618,9 +666,10 @@ export async function VideoYoutube(data: SyncData) {
       });
       if (
         (dialogText &&
-          /Video published|Video scheduled|Video processing|Checks complete|Share a link|视频已发布|已定时发布|视频已预定|预定发布|已安排在|已完成上传|视频正在处理|视频上传完毕|即将开始处理|分享链接|Scheduled for|将在以下时间发布|将在.*公开|Processing will begin shortly|still processing/i.test(
+          /Video published|Video scheduled|Video will be made public|Scheduled to be public|Video processing|Checks complete|Share a link|Copy video link|视频已发布|已定时发布|视频已预定|视频已安排|预定发布|预定于|已安排在|已安排为|已完成上传|视频正在处理|视频上传完毕|即将开始处理|分享链接|复制视频链接|视频链接|Scheduled for|将在以下时间发布|将在.*公开|Processing will begin shortly|still processing/i.test(
             dialogText,
           )) ||
+        (shareDialogVisible && !hasErrorBanner) ||
         (uploadDialogClosed && i >= 3 && !hasErrorBanner)
       ) {
         confirmed = true;

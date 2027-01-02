@@ -36,6 +36,7 @@ import {
 } from "./services/local-bridge";
 import {
   addTabsManagerMessages,
+  getTabsManagerMessages,
   tabsManagerHandleTabRemoved,
   tabsManagerHandleTabUpdated,
   tabsManagerMessageHandler,
@@ -82,6 +83,7 @@ async function startGuardedBackgroundLoops(): Promise<void> {
   startLocalBridge({
     publish: (data, sourceWindowId) => startPublicationDelivery(data, { sourceWindowId, internal: true }),
     getWorkerWindowId: getOrCreatePublishWorkerWindow,
+    isActivePublishTab,
   });
   await startSessionKeeper();
 }
@@ -146,6 +148,25 @@ async function getOrCreatePublishWorkerWindow(): Promise<number> {
   if (created.id === undefined) throw uiError("wsPublicationWindowUnavailable");
   publishWorkerWindowId = created.id;
   return created.id;
+}
+
+function isActivePublishTab(tabId?: number, windowId?: number): boolean {
+  if (tabId === undefined && windowId === undefined) return false;
+  if (windowId !== undefined && publishWorkerWindowId !== undefined && windowId === publishWorkerWindowId) {
+    return true;
+  }
+  for (const delivery of deliveries.values()) {
+    if (tabId !== undefined && delivery.publishTabId === tabId) return true;
+    if ((delivery.executing || !delivery.completed) && windowId !== undefined && windowId === delivery.sourceWindowId) {
+      return true;
+    }
+  }
+  if (tabId !== undefined) {
+    for (const group of getTabsManagerMessages()) {
+      if (group.tabs.some((item) => item.tab.id === tabId)) return true;
+    }
+  }
+  return false;
 }
 
 chrome.windows.onRemoved.addListener((windowId) => {

@@ -11,11 +11,22 @@ import {
   writeStoredConnectedAccountsSnapshot,
 } from "~postpilot/connected-accounts";
 import { CONSOLE_BRAND_STORAGE_KEY, resolveConsoleBrand, resolveConsoleOrigin } from "~postpilot/gtm";
+import {
+  PASSIVE_CAPTURE_STORAGE_KEY,
+  isPassiveCaptureHostDenied,
+  isPassiveCapturePlatformDenied,
+  resolvePassiveCapturePlatform,
+} from "~postpilot/passive-capture-policy";
 import { AUTO_PUBLISH_CAPABILITIES } from "~postpilot/publish-capabilities";
 import { getPublication, publicationId } from "~publications/storage";
 import { type RefreshResult, getAllAccountInfo, refreshCoreAccountInfos } from "~sync/account";
-import { isStrictAntiAutomationPlatform } from "~sync/account/probe-policy";
-import { type SyncData, getPlatformInfos } from "~sync/common";
+import { getPlatformRiskCooldown, isStrictAntiAutomationPlatform } from "~sync/account/probe-policy";
+import {
+  type DomSentinelPublishSnapshot,
+  type SyncData,
+  getPlatformInfos,
+  registerDomSentinelReporter,
+} from "~sync/common";
 import { postFirstCommentInTab } from "~sync/first-comment";
 import { TRUSTED_RECIPE_PUBLIC_KEYS } from "../../../agent/recipes/public-keys";
 
@@ -35,6 +46,8 @@ const BRIDGE_UI_PROXY_PATTERNS: readonly RegExp[] = [
   /^\/v1\/cloud-runner\/(?:config|status|start|stop)(?:\?.*)?$/,
   /^\/v1\/residential-slots(?:\?.*)?$/,
   /^\/v1\/routing\/preview(?:\?.*)?$/,
+  /^\/v1\/inbound-sync(?:\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*)?(?:\?.*)?$/,
+  /^\/v1\/ingest\/capture(?:\?.*)?$/,
 ];
 
 const BRIDGE_UI_PROXY_METHODS = new Set(["GET", "POST", "PATCH", "DELETE"]);
@@ -48,6 +61,20 @@ function appendBridgeKeyQuery(baseUrl: string, path: string, secret: string): st
   const full = new URL(path, baseUrl);
   full.searchParams.set("key", secret);
   return full.toString();
+}
+
+function extractPassiveBrowserCaptureEnabled(data: Record<string, unknown> | null): boolean | undefined {
+  if (!data) return undefined;
+  const result = data.result && typeof data.result === "object" ? (data.result as Record<string, unknown>) : null;
+  const store = result?.store && typeof result.store === "object" ? (result.store as Record<string, unknown>) : null;
+  const status =
+    result?.status && typeof result.status === "object" ? (result.status as Record<string, unknown>) : null;
+  const candidate =
+    store?.passiveBrowserCaptureEnabled ??
+    status?.passiveBrowserCaptureEnabled ??
+    result?.passiveBrowserCaptureEnabled ??
+    data.passiveBrowserCaptureEnabled;
+  return typeof candidate === "boolean" ? candidate : undefined;
 }
 
 // Local-only bridge: the Node process binds 127.0.0.1 and the extension polls
@@ -134,6 +161,7 @@ type SignedEnvelopeLike = {
 type BridgeHandlers = {
   publish: (data: SyncData, sourceWindowId?: number) => Promise<unknown>;
   getWorkerWindowId?: () => Promise<number>;
+  isActivePublishTab?: (tabId?: number, windowId?: number) => boolean;
 };
 
 type BridgeCommand = {
@@ -292,26 +320,54 @@ function draftFromInput(value: unknown, existing?: Draft): Draft {
 }
 
 const storage = new Storage({ area: "local" });
+const INSTANCE_ID_LOCAL_KEY = "postpilot.bridge.instance_id.v1";
 const INSTANCE_ID_SESSION_KEY = "postpilot.bridge.instance_id.v1";
+const DOM_BLOCKED_COMMENT_PLATFORMS = new Set(["facebook", "instagram", "threads", "linkedin"]);
 let cachedInstanceId: string | null = null;
 let handlers: BridgeHandlers | null = null;
 
+function isDomCommentBlocked(platformName: string): boolean {
+  const accountKey = resolveAccountKeyForPlatformName(platformName).trim().toLowerCase();
+  const normalized = platformName.trim().toLowerCase();
+  return DOM_BLOCKED_COMMENT_PLATFORMS.has(accountKey) || DOM_BLOCKED_COMMENT_PLATFORMS.has(normalized);
+}
+
 async function getExtensionInstanceId(): Promise<string> {
   if (cachedInstanceId) return cachedInstanceId;
+  // Prefer chrome.storage.local (profile-scoped, survives MV3 SW restarts, extension reloads, and Chrome restarts)
+  // so reloading the same profile never mints a competing instanceId and triggers 409 INSTANCE_CONFLICT.
+  if (typeof chrome !== "undefined" && chrome.storage?.local?.get) {
+    try {
+      const bag = await chrome.storage.local.get(INSTANCE_ID_LOCAL_KEY);
+      const existing = bag?.[INSTANCE_ID_LOCAL_KEY];
+      if (typeof existing === "string" && existing.trim()) {
+        cachedInstanceId = existing.trim();
+        return cachedInstanceId;
+      }
+    } catch {
+      // Fall through to session storage / minting
+    }
+  }
   if (typeof chrome !== "undefined" && chrome.storage?.session?.get) {
     try {
       const bag = await chrome.storage.session.get(INSTANCE_ID_SESSION_KEY);
       const existing = bag?.[INSTANCE_ID_SESSION_KEY];
       if (typeof existing === "string" && existing.trim()) {
         cachedInstanceId = existing.trim();
+        if (chrome.storage?.local?.set) {
+          await chrome.storage.local.set({ [INSTANCE_ID_LOCAL_KEY]: cachedInstanceId }).catch(() => undefined);
+        }
         return cachedInstanceId;
       }
     } catch {
-      // Fall through to minting a session instanceId
+      // Fall through to minting an instanceId
     }
   }
   const created = `${chrome.runtime.id}:${crypto.randomUUID()}`;
   cachedInstanceId = created;
+  if (typeof chrome !== "undefined" && chrome.storage?.local?.set) {
+    await chrome.storage.local.set({ [INSTANCE_ID_LOCAL_KEY]: created }).catch(() => undefined);
+  }
   if (typeof chrome !== "undefined" && chrome.storage?.session?.set) {
     await chrome.storage.session.set({ [INSTANCE_ID_SESSION_KEY]: created }).catch(() => undefined);
   }
@@ -1161,10 +1217,18 @@ async function execute(command: BridgeCommand): Promise<unknown> {
         throw new Error("INVALID_INPUT");
       }
       const accountKey = resolveAccountKeyForPlatformName(platform);
-      if (isStrictAntiAutomationPlatform(accountKey) || isStrictAntiAutomationPlatform(platform)) {
+      if (isDomCommentBlocked(platform)) {
         throw new Error(
-          `PLATFORM_DOM_BLOCKED: comment.post DOM injection is blocked on strict anti-automation platform "${platform}".`,
+          `PLATFORM_DOM_BLOCKED: comment.post DOM injection is blocked on ban-protected platform "${platform}".`,
         );
+      }
+      if (isStrictAntiAutomationPlatform(accountKey)) {
+        const cooldown = await getPlatformRiskCooldown(accountKey).catch(() => ({ active: false, until: 0 }));
+        if (cooldown.active) {
+          throw new Error(
+            `PLATFORM_RISK_COOLDOWN: comment.post paused on "${platform}" due to active risk cooldown (${cooldown.reason || "risk_signal"}).`,
+          );
+        }
       }
       const windowId = await handlers?.getWorkerWindowId?.().catch(() => undefined);
       const tab = await chrome.tabs.create({
@@ -1224,6 +1288,23 @@ function triggerImmediateReconnect(): void {
   wakeSleep?.();
 }
 
+async function syncPassiveCaptureSettingFromBridge(secret: string): Promise<void> {
+  try {
+    const res = await fetch(appendBridgeKeyQuery(BRIDGE_URL, "/v1/inbound-sync/status", secret), {
+      headers: { authorization: `Bearer ${secret}` },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return;
+    const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const passiveEnabled = extractPassiveBrowserCaptureEnabled(payload);
+    if (typeof passiveEnabled === "boolean") {
+      await chrome.storage.local.set({ [PASSIVE_CAPTURE_STORAGE_KEY]: passiveEnabled }).catch(() => undefined);
+    }
+  } catch {
+    // Best-effort mirror on Bridge pair/hello; never disrupt bridge loop
+  }
+}
+
 async function loop(): Promise<void> {
   let retryDelay = 3000;
   while (true) {
@@ -1264,7 +1345,14 @@ async function loop(): Promise<void> {
         });
         if (helloRes.status === 409) {
           paired = false;
-          retryDelay = Math.min(Math.max(retryDelay * 2, 60_000), 600_000);
+          const conflictBody = (await helloRes.json().catch(() => null)) as {
+            error?: { retryAfterMs?: unknown };
+          } | null;
+          const suggestedRetry = Number(conflictBody?.error?.retryAfterMs);
+          retryDelay =
+            Number.isFinite(suggestedRetry) && suggestedRetry > 0
+              ? Math.min(Math.max(Math.round(suggestedRetry), 10_000), 120_000)
+              : Math.min(Math.max(retryDelay * 2, 15_000), 120_000);
           throw new Error("HELLO_HTTP_409_INSTANCE_CONFLICT");
         }
         if (!helloRes.ok) throw new Error(`HELLO_HTTP_${helloRes.status}`);
@@ -1280,6 +1368,7 @@ async function loop(): Promise<void> {
           // Cache-only sync on reconnect; never auto-blast 15 platforms across MV3 Service Worker wakes.
           void syncLocalAccountsToBridge({ probeCore: false }).catch(() => undefined);
         }
+        void syncPassiveCaptureSettingFromBridge(secret);
       }
 
       const controller = new AbortController();
@@ -1339,7 +1428,7 @@ async function loop(): Promise<void> {
       await sleepInterruptible(retryDelay);
       retryDelay =
         lastError === "HELLO_HTTP_409_INSTANCE_CONFLICT"
-          ? Math.min(Math.max(retryDelay * 2, 60_000), 600_000)
+          ? Math.min(Math.max(retryDelay, 15_000), 120_000)
           : Math.min(retryDelay * 2, 30_000);
     }
   }
@@ -1347,8 +1436,23 @@ async function loop(): Promise<void> {
 
 let listenerBound = false;
 
+async function reportDomSentinelSnapshot(snapshot: DomSentinelPublishSnapshot): Promise<void> {
+  try {
+    const secret = await key();
+    await fetch(`${BRIDGE_URL}/v1/extension/dom-sentinel`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key: secret, snapshot }),
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch {
+    // Telemetry must never block or disrupt content publishing
+  }
+}
+
 export function startLocalBridge(next: BridgeHandlers): void {
   handlers = next;
+  registerDomSentinelReporter(reportDomSentinelSnapshot);
   if (!listenerBound) {
     listenerBound = true;
     chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
@@ -1941,6 +2045,60 @@ export function startLocalBridge(next: BridgeHandlers): void {
           .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
         return true;
       }
+      if (action === "POSTPILOT_PASSIVE_CAPTURE") {
+        if (sender.id !== chrome.runtime.id) {
+          sendResponse({ ok: false, error: "UNAUTHORIZED_SENDER" });
+          return true;
+        }
+        const rawPayload = (request as { payload?: unknown }).payload;
+        const payload =
+          rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload)
+            ? (rawPayload as Record<string, unknown>)
+            : null;
+        const senderUrl = sender.tab?.url || "";
+        const payloadSourceUrl = typeof payload?.sourceUrl === "string" ? payload.sourceUrl : "";
+        const payloadOriginPlatform = typeof payload?.originPlatform === "string" ? payload.originPlatform : "";
+        if (
+          isPassiveCaptureHostDenied(senderUrl) ||
+          isPassiveCaptureHostDenied(payloadSourceUrl) ||
+          isPassiveCapturePlatformDenied(payloadOriginPlatform)
+        ) {
+          sendResponse({ ok: false, skipped: "denied_host" });
+          return true;
+        }
+        if (resolvePassiveCapturePlatform(senderUrl) === null) {
+          sendResponse({ ok: false, skipped: "unlisted_host" });
+          return true;
+        }
+        if (handlers?.isActivePublishTab?.(sender.tab?.id, sender.tab?.windowId)) {
+          sendResponse({ ok: false, skipped: "postpilot_active_publish_tab" });
+          return true;
+        }
+        if (!payload) {
+          sendResponse({ ok: false, error: "INVALID_PAYLOAD" });
+          return true;
+        }
+        void (async () => {
+          const secret = await key();
+          const res = await fetch(`${BRIDGE_URL}/v1/extension/inbound-capture`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ key: secret, post: payload, payload }),
+            signal: AbortSignal.timeout(10_000),
+          });
+          const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+          if (!res.ok) {
+            const errObj = data?.error as { message?: string; code?: string } | string | undefined;
+            const message =
+              typeof errObj === "string" ? errObj : errObj?.message || errObj?.code || `HTTP_${res.status}`;
+            return { ok: false, status: res.status, error: message, data };
+          }
+          return data ?? { ok: true };
+        })()
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return true;
+      }
       if (action === "POSTPILOT_BRIDGE_REQUEST") {
         if (!isTrustedExtensionSender(sender)) {
           sendResponse({ ok: false, error: "UNAUTHORIZED_SENDER" });
@@ -1960,7 +2118,12 @@ export function startLocalBridge(next: BridgeHandlers): void {
         }
         const requestedTimeout = Number(reqObj.timeoutMs);
         const defaultTimeout =
-          path.startsWith("/v1/ai/repurpose") || path.startsWith("/v1/style-memory/distill") ? 30_000 : 12_000;
+          path.startsWith("/v1/ai/repurpose") ||
+          path.startsWith("/v1/style-memory/distill") ||
+          path.startsWith("/v1/inbound-sync/poll") ||
+          path.startsWith("/v1/ingest/capture")
+            ? 30_000
+            : 12_000;
         const timeoutMs =
           Number.isFinite(requestedTimeout) && requestedTimeout >= 1000
             ? Math.min(Math.floor(requestedTimeout), 45_000)
@@ -1997,6 +2160,14 @@ export function startLocalBridge(next: BridgeHandlers): void {
                 error: message,
                 data: payload,
               };
+            }
+            if (path.startsWith("/v1/inbound-sync/config") || path.startsWith("/v1/inbound-sync/status")) {
+              const passiveEnabled = extractPassiveBrowserCaptureEnabled(payload);
+              if (typeof passiveEnabled === "boolean") {
+                await chrome.storage.local
+                  .set({ [PASSIVE_CAPTURE_STORAGE_KEY]: passiveEnabled })
+                  .catch(() => undefined);
+              }
             }
             const result = payload && "result" in payload ? payload.result : payload;
             return {

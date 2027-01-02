@@ -345,6 +345,7 @@ const PLATFORM_CATALOG: Record<string, PlatformCatalogEntry> = {
     },
     rules: [
       "Verified accounts with AppID/AppSecret + IP whitelist publish QR-free via Official API (draft/add + freepublish/submit).",
+      "Official API draft/add does not support WeChat original-article declaration; browser draft mode declares original via operate_appmsg.",
       "Unverified personal accounts return 48001 on API publish and automatically fall back to local browser draft mode.",
       "Title <= 64 chars; cover image required for Official API draft/add.",
     ],
@@ -356,6 +357,37 @@ const PLATFORM_CATALOG: Record<string, PlatformCatalogEntry> = {
         description: "Submit freepublish immediately or save only to Draft Box.",
       },
       author: { type: "string", maxLength: 32, description: "Article byline author name." },
+      original: {
+        type: "boolean",
+        default: true,
+        description: "Declare original article (声明原创) in WeChat MP browser draft mode.",
+      },
+      original_article_type: {
+        type: "string",
+        maxLength: 32,
+        description: "Optional WeChat original article category label.",
+      },
+      allow_reprint: {
+        type: "boolean",
+        default: true,
+        description: "Allow other official accounts to reprint when declaring original.",
+      },
+      reprint_permit_type: {
+        type: "string",
+        enum: ["allow_reprint", "white_list_only", "forbid_reprint"],
+        default: "allow_reprint",
+        description: "Reprint permission policy for declared original articles.",
+      },
+      allow_reprint_modify: {
+        type: "boolean",
+        default: false,
+        description: "Allow reprint accounts to modify text.",
+      },
+      can_reward: {
+        type: "boolean",
+        default: false,
+        description: "Enable reader tipping (赞赏) when original is declared.",
+      },
       content_source_url: { type: "string", maxLength: 512, description: "Read-original source URL." },
       open_comment: { type: "boolean", default: true, description: "Enable reader comments when supported." },
       signature: COMMON_SIGNATURE_PROP,

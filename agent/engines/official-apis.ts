@@ -19,7 +19,8 @@ export type OfficialApiProvider =
   | "instagram"
   | "threads"
   | "pinterest"
-  | "facebook";
+  | "facebook"
+  | "reddit";
 
 export const PLATFORM_TO_OFFICIAL_PROVIDER: Record<string, OfficialApiProvider> = {
   VIDEO_YOUTUBE: "youtube",
@@ -32,6 +33,8 @@ export const PLATFORM_TO_OFFICIAL_PROVIDER: Record<string, OfficialApiProvider> 
   DYNAMIC_THREADS: "threads",
   DYNAMIC_PINTEREST: "pinterest",
   DYNAMIC_FACEBOOK: "facebook",
+  DYNAMIC_REDDIT: "reddit",
+  ARTICLE_REDDIT: "reddit",
 };
 
 const DEFAULT_API_BASES: Record<OfficialApiProvider, string> = {
@@ -43,6 +46,7 @@ const DEFAULT_API_BASES: Record<OfficialApiProvider, string> = {
   threads: "https://graph.threads.net",
   pinterest: "https://api.pinterest.com",
   facebook: "https://graph.facebook.com",
+  reddit: "https://oauth.reddit.com",
 };
 
 const DEFAULT_TOKEN_URLS: Record<OfficialApiProvider, string> = {
@@ -54,6 +58,7 @@ const DEFAULT_TOKEN_URLS: Record<OfficialApiProvider, string> = {
   threads: "https://graph.threads.net/refresh_access_token",
   pinterest: "https://api.pinterest.com/v5/oauth/token",
   facebook: "https://graph.facebook.com/v21.0/oauth/access_token",
+  reddit: "https://www.reddit.com/api/v1/access_token",
 };
 
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -109,6 +114,8 @@ export interface OfficialApiConnectorConfig {
   pageId?: string;
   pageName?: string;
   defaultBoardId?: string;
+  defaultSubreddit?: string;
+  userAgent?: string;
   privacyStatus?: "public" | "unlisted" | "private";
   apiBaseUrl?: string;
   uploadBaseUrl?: string;
@@ -138,6 +145,8 @@ export interface OfficialApiConnectorSummary {
   pageId?: string;
   pageName?: string;
   defaultBoardId?: string;
+  defaultSubreddit?: string;
+  userAgent?: string;
   privacyStatus?: "public" | "unlisted" | "private";
   verifiedAt: string | null;
   lastError: string | null;
@@ -198,10 +207,14 @@ export interface OfficialApiPublishParams {
   linkAttachment?: string;
   replyToId?: string;
   quotePostId?: string;
-  // Pinterest / Facebook extras
+  // Pinterest / Facebook / Reddit extras
   boardId?: string;
   link?: string;
   pageId?: string;
+  subreddit?: string;
+  flairId?: string;
+  flairText?: string;
+  postKind?: "self" | "link";
   // Transport & polling overrides
   apiBaseUrl?: string;
   uploadBaseUrl?: string;
@@ -409,7 +422,8 @@ function normalizeProvider(raw: unknown): OfficialApiProvider | null {
     raw === "instagram" ||
     raw === "threads" ||
     raw === "pinterest" ||
-    raw === "facebook"
+    raw === "facebook" ||
+    raw === "reddit"
   ) {
     return raw;
   }
@@ -423,6 +437,7 @@ function normalizeProvider(raw: unknown): OfficialApiProvider | null {
     if (key === "dynamic_threads") return "threads";
     if (key === "dynamic_pinterest" || key === "pin") return "pinterest";
     if (key === "dynamic_facebook" || key === "fb") return "facebook";
+    if (key === "dynamic_reddit" || key === "article_reddit" || key === "rd") return "reddit";
   }
   return null;
 }
@@ -662,6 +677,7 @@ function normalizeConnector(raw: Partial<OfficialApiConnectorConfig>, idx: numbe
     threads: "Threads Official API",
     pinterest: "Pinterest API v5",
     facebook: "Facebook Pages Graph API",
+    reddit: "Reddit BYO OAuth2 API",
   };
   const id =
     typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : `${provider}:api:${idx === 0 ? "default" : idx + 1}`;
@@ -693,6 +709,15 @@ function normalizeConnector(raw: Partial<OfficialApiConnectorConfig>, idx: numbe
     ...(typeof raw.defaultBoardId === "string" && raw.defaultBoardId.trim()
       ? { defaultBoardId: raw.defaultBoardId.trim() }
       : {}),
+    ...(typeof raw.defaultSubreddit === "string" && raw.defaultSubreddit.trim()
+      ? {
+          defaultSubreddit: raw.defaultSubreddit
+            .trim()
+            .replace(/^\/?r\//i, "")
+            .replace(/\/.*$/, ""),
+        }
+      : {}),
+    ...(typeof raw.userAgent === "string" && raw.userAgent.trim() ? { userAgent: raw.userAgent.trim() } : {}),
     privacyStatus: sanitizePrivacy(raw.privacyStatus),
     ...(typeof raw.apiBaseUrl === "string" && raw.apiBaseUrl.trim()
       ? { apiBaseUrl: raw.apiBaseUrl.trim().replace(/\/+$/, "") }
@@ -774,6 +799,8 @@ function summarizeConnector(cfg: OfficialApiConnectorConfig): OfficialApiConnect
     ...(cfg.pageId ? { pageId: cfg.pageId } : {}),
     ...(cfg.pageName ? { pageName: cfg.pageName } : {}),
     ...(cfg.defaultBoardId ? { defaultBoardId: cfg.defaultBoardId } : {}),
+    ...(cfg.defaultSubreddit ? { defaultSubreddit: cfg.defaultSubreddit } : {}),
+    ...(cfg.userAgent ? { userAgent: cfg.userAgent } : {}),
     privacyStatus: cfg.privacyStatus,
     verifiedAt: cfg.verifiedAt ?? null,
     lastError: cfg.lastError ?? null,
@@ -856,7 +883,10 @@ async function parseJsonLoose(res: Response): Promise<Record<string, unknown>> {
   const text = await res.text();
   try {
     const parsed = JSON.parse(text) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    if (parsed && typeof parsed === "object") {
+      if (Array.isArray(parsed)) {
+        return { items: parsed };
+      }
       return parsed as Record<string, unknown>;
     }
   } catch {
@@ -1022,8 +1052,9 @@ async function resolveAccessToken(
   }
   const headers: Record<string, string> = {
     "content-type": "application/x-www-form-urlencoded",
+    ...(cfg.provider === "reddit" ? { "user-agent": buildRedditUserAgent(cfg) } : {}),
   };
-  if ((cfg.provider === "x" || cfg.provider === "pinterest") && cfg.clientSecret) {
+  if ((cfg.provider === "x" || cfg.provider === "pinterest" || cfg.provider === "reddit") && cfg.clientSecret) {
     headers.authorization = `Basic ${Buffer.from(`${cfg.clientId}:${cfg.clientSecret}`).toString("base64")}`;
   }
 
@@ -1152,6 +1183,7 @@ export async function verifyOfficialApiCredentials(
     const headers: Record<string, string> = {
       authorization: `Bearer ${accessToken}`,
       ...(cfg.provider === "linkedin" ? { "X-Restli-Protocol-Version": "2.0.0" } : {}),
+      ...(cfg.provider === "reddit" ? { "user-agent": buildRedditUserAgent(cfg) } : {}),
     };
 
     let endpoint = "";
@@ -1165,6 +1197,7 @@ export async function verifyOfficialApiCredentials(
         : `${apiBase}/v21.0/me/accounts?fields=id,name,instagram_business_account{id,username}`;
     } else if (cfg.provider === "threads") endpoint = `${apiBase}/v1.0/me?fields=id,username,name`;
     else if (cfg.provider === "pinterest") endpoint = `${apiBase}/v5/user_account`;
+    else if (cfg.provider === "reddit") endpoint = `${apiBase}/api/v1/me`;
     else {
       endpoint = cfg.pageId
         ? `${apiBase}/v21.0/${encodeURIComponent(cfg.pageId)}?fields=id,name`
@@ -1259,6 +1292,17 @@ export async function verifyOfficialApiCredentials(
     const username = typeof data.username === "string" ? data.username : undefined;
     return { ok: true, checkedAt, ...(username ? { username } : {}) };
   }
+  if (cfg.provider === "reddit") {
+    if (data.is_suspended === true) {
+      return {
+        ok: false,
+        code: "REDDIT_ACCOUNT_SUSPENDED",
+        errmsg: "Reddit account reports is_suspended=true; stop all publishing and review manually.",
+      };
+    }
+    const username = typeof data.name === "string" ? data.name : undefined;
+    return { ok: true, checkedAt, ...(username ? { username } : {}) };
+  }
   // Facebook Pages
   if (cfg.pageId) {
     const pageName = typeof data.name === "string" ? data.name : undefined;
@@ -1298,6 +1342,8 @@ export async function saveLocalOfficialApiConfig(input: {
   pageId?: string;
   pageName?: string;
   defaultBoardId?: string;
+  defaultSubreddit?: string;
+  userAgent?: string;
   privacyStatus?: "public" | "unlisted" | "private";
   apiBaseUrl?: string;
   uploadBaseUrl?: string;
@@ -1351,6 +1397,8 @@ export async function saveLocalOfficialApiConfig(input: {
       pageId: input.pageId?.trim() || existing?.pageId,
       pageName: input.pageName?.trim() || existing?.pageName,
       defaultBoardId: input.defaultBoardId?.trim() || existing?.defaultBoardId,
+      defaultSubreddit: input.defaultSubreddit?.trim() || existing?.defaultSubreddit,
+      userAgent: input.userAgent?.trim() || existing?.userAgent,
       privacyStatus: input.privacyStatus ?? existing?.privacyStatus ?? "public",
       apiBaseUrl: input.apiBaseUrl?.trim() || existing?.apiBaseUrl,
       uploadBaseUrl: input.uploadBaseUrl?.trim() || existing?.uploadBaseUrl,
@@ -2979,6 +3027,183 @@ export async function fetchFacebookWorkMetrics(
   };
 }
 
+export function buildRedditUserAgent(cfg?: Pick<OfficialApiConnectorConfig, "userAgent" | "username"> | null): string {
+  if (cfg?.userAgent?.trim()) return cfg.userAgent.trim();
+  const user = (cfg?.username || "local-owner").replace(/^\/?u\//i, "").trim() || "local-owner";
+  return `web:postpilot-byo:1.1.4 (by /u/${user})`;
+}
+
+export interface RedditSubredditPreflightResult {
+  ok: boolean;
+  subreddit: string;
+  rules: Array<{ shortName: string; description: string; kind: string }>;
+  requirements: Record<string, unknown>;
+  flairs: Array<{ id: string; text: string; textEditable?: boolean }>;
+  flairRequired: boolean;
+  error?: ClassifiedPlatformError;
+  fallbackToBrowser?: boolean;
+}
+
+export async function fetchRedditSubredditPreflight(
+  subreddit: string,
+  opts?: ApiCallOptions,
+  overrideConfig?: OfficialApiConnectorConfig,
+): Promise<RedditSubredditPreflightResult> {
+  const cleanSub = (subreddit || "")
+    .trim()
+    .replace(/^https?:\/\/(?:www\.|old\.|new\.)?reddit\.com\/r\//i, "")
+    .replace(/^\/?r\//i, "")
+    .replace(/\/.*$/, "")
+    .trim();
+  if (!cleanSub) {
+    return {
+      ok: false,
+      subreddit: "",
+      rules: [],
+      requirements: {},
+      flairs: [],
+      flairRequired: false,
+      error: classifyPlatformError(400, "Subreddit name is required."),
+      fallbackToBrowser: false,
+    };
+  }
+  const cfg = overrideConfig ?? (await readLocalOfficialApiConfig("reddit", opts?.accountId));
+  if (!cfg || !cfg.enabled) {
+    return {
+      ok: false,
+      subreddit: cleanSub,
+      rules: [],
+      requirements: {},
+      flairs: [],
+      flairRequired: false,
+      error: classifyPlatformError(401, "Reddit BYO OAuth2 API is not configured."),
+      fallbackToBrowser: false,
+    };
+  }
+  const fetchFn = opts?.fetchFn ?? fetch;
+  const apiBase = (opts?.apiBaseUrl || cfg.apiBaseUrl || DEFAULT_API_BASES.reddit).replace(/\/+$/, "");
+  const ua = buildRedditUserAgent(cfg);
+
+  const [rulesCall, reqCall, flairsCall] = await Promise.all([
+    fetchJsonWith401Retry(cfg, { tokenUrl: opts?.tokenUrl, fetchFn }, (token) =>
+      fetchFn(`${apiBase}/r/${encodeURIComponent(cleanSub)}/about/rules`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${token}`, "user-agent": ua },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      }),
+    ),
+    fetchJsonWith401Retry(cfg, { tokenUrl: opts?.tokenUrl, fetchFn }, (token) =>
+      fetchFn(`${apiBase}/r/${encodeURIComponent(cleanSub)}/api/post_requirements`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${token}`, "user-agent": ua },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      }),
+    ),
+    fetchJsonWith401Retry(cfg, { tokenUrl: opts?.tokenUrl, fetchFn }, (token) =>
+      fetchFn(`${apiBase}/r/${encodeURIComponent(cleanSub)}/api/link_flair_v2`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${token}`, "user-agent": ua },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      }),
+    ),
+  ]);
+
+  const firstFail = !rulesCall.ok ? rulesCall : !reqCall.ok ? reqCall : !flairsCall.ok ? flairsCall : null;
+  if (firstFail && (firstFail.error.status === 429 || firstFail.error.status === 403)) {
+    return {
+      ok: false,
+      subreddit: cleanSub,
+      rules: [],
+      requirements: {},
+      flairs: [],
+      flairRequired: false,
+      error: { ...firstFail.error, fallbackToBrowser: false },
+      fallbackToBrowser: false,
+    };
+  }
+
+  const rulesRaw = rulesCall.ok && Array.isArray(rulesCall.data.rules) ? rulesCall.data.rules : [];
+  const rules = (rulesRaw as Array<Record<string, unknown>>).map((r) => ({
+    shortName: typeof r.short_name === "string" ? r.short_name : "",
+    description: typeof r.description === "string" ? r.description : "",
+    kind: typeof r.kind === "string" ? r.kind : "all",
+  }));
+  const requirements = reqCall.ok ? reqCall.data : {};
+  const rawFlairData = flairsCall.ok
+    ? Array.isArray(flairsCall.data)
+      ? flairsCall.data
+      : Array.isArray((flairsCall.data as Record<string, unknown>).items)
+        ? (flairsCall.data as Record<string, unknown>).items
+        : []
+    : [];
+  const flairs = (rawFlairData as Array<Record<string, unknown>>)
+    .map((f) => ({
+      id: typeof f.id === "string" ? f.id : "",
+      text: typeof f.text === "string" ? f.text : "",
+      ...(typeof f.text_editable === "boolean" ? { textEditable: f.text_editable } : {}),
+    }))
+    .filter((f) => Boolean(f.id || f.text));
+  const flairRequired = Boolean(requirements.is_flair_required === true);
+
+  if (firstFail) {
+    return {
+      ok: false,
+      subreddit: cleanSub,
+      rules,
+      requirements,
+      flairs,
+      flairRequired,
+      error: firstFail.error,
+      fallbackToBrowser: firstFail.error.fallbackToBrowser,
+    };
+  }
+
+  return {
+    ok: true,
+    subreddit: cleanSub,
+    rules,
+    requirements,
+    flairs,
+    flairRequired,
+  };
+}
+
+export async function fetchRedditAccountMetrics(
+  opts?: ApiCallOptions,
+  overrideConfig?: OfficialApiConnectorConfig,
+): Promise<OfficialAccountMetrics> {
+  const fetchedAt = new Date().toISOString();
+  const cfg = overrideConfig ?? (await readLocalOfficialApiConfig("reddit", opts?.accountId));
+  if (!cfg || !cfg.enabled) {
+    return {
+      ok: false,
+      provider: "reddit",
+      fetchedAt,
+      error: classifyPlatformError(401, "Reddit BYO OAuth2 API is not configured."),
+    };
+  }
+  const fetchFn = opts?.fetchFn ?? fetch;
+  const apiBase = (opts?.apiBaseUrl || cfg.apiBaseUrl || DEFAULT_API_BASES.reddit).replace(/\/+$/, "");
+  const call = await fetchJsonWith401Retry(cfg, { tokenUrl: opts?.tokenUrl, fetchFn }, (token) =>
+    fetchFn(`${apiBase}/api/v1/me`, {
+      method: "GET",
+      headers: { authorization: `Bearer ${token}`, "user-agent": buildRedditUserAgent(cfg) },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    }),
+  );
+  if (!call.ok) return { ok: false, provider: "reddit", fetchedAt, error: call.error };
+  return {
+    ok: true,
+    provider: "reddit",
+    accountId: typeof call.data.id === "string" ? call.data.id : cfg.id,
+    displayName: typeof call.data.name === "string" ? `u/${call.data.name}` : cfg.username,
+    username: typeof call.data.name === "string" ? call.data.name : cfg.username,
+    likesTotal: toNumberOpt(call.data.total_karma),
+    fetchedAt,
+    raw: call.data,
+  };
+}
+
 export async function fetchOfficialMetrics(input: {
   platform: string;
   workId?: string;
@@ -3031,6 +3256,18 @@ export async function fetchOfficialMetrics(input: {
       case "facebook":
         work = await fetchFacebookWorkMetrics(wid, opts);
         break;
+      case "reddit":
+        work = {
+          ok: false,
+          provider: "reddit",
+          workId: wid,
+          fetchedAt: new Date().toISOString(),
+          error: classifyPlatformError(
+            400,
+            "Reddit per-post OAuth2 metrics are read via /r/<sub>/comments/<id>.json or RSS; pass no workId for account karma.",
+          ),
+        };
+        break;
     }
     return { ok: work.ok, provider, kind: "work", work, ...(work.error ? { error: work.error } : {}) };
   }
@@ -3057,6 +3294,9 @@ export async function fetchOfficialMetrics(input: {
       break;
     case "facebook":
       account = await fetchFacebookAccountMetrics(opts);
+      break;
+    case "reddit":
+      account = await fetchRedditAccountMetrics(opts);
       break;
     case "linkedin":
       account = {
@@ -3272,6 +3512,66 @@ export async function executeOfficialApiComment(
           code: `${provider.toUpperCase()}_COMMENT_FAILED`,
           errmsg: call.ok ? `${provider} comment missing id` : call.error.message,
           fallbackToBrowser: cfg.fallbackToBrowser !== false,
+        };
+      }
+      return { ok: true, provider, commentId };
+    }
+
+    if (provider === "reddit") {
+      const thingId = targetId.startsWith("t3_") || targetId.startsWith("t1_") ? targetId : `t3_${targetId}`;
+      const form = new URLSearchParams({
+        api_type: "json",
+        thing_id: thingId,
+        text,
+      });
+      const call = await fetchJsonWith401Retry(cfg, { tokenUrl: params.tokenUrl, fetchFn }, (token) =>
+        fetchFn(`${apiBase}/api/comment`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "user-agent": buildRedditUserAgent(cfg),
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: form.toString(),
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        }),
+      );
+      if (!call.ok) {
+        return {
+          ok: false,
+          provider,
+          code: "REDDIT_COMMENT_FAILED",
+          errmsg: call.error.message,
+          fallbackToBrowser:
+            call.error.status === 429 || call.error.status === 403
+              ? false
+              : shouldFallbackToBrowserForProvider(provider, cfg.fallbackToBrowser) && call.error.fallbackToBrowser,
+        };
+      }
+      const jsonObj = (call.data.json ?? {}) as Record<string, unknown>;
+      const errors = Array.isArray(jsonObj.errors) ? (jsonObj.errors as unknown[]) : [];
+      if (errors.length > 0) {
+        const msg = JSON.stringify(errors);
+        const stopFallback = /RATELIMIT|USER_SUSPENDED|BAD_CAPTCHA|FORBIDDEN|403|429/i.test(msg);
+        return {
+          ok: false,
+          provider,
+          code: "REDDIT_COMMENT_REJECTED",
+          errmsg: msg,
+          fallbackToBrowser: !stopFallback && shouldFallbackToBrowserForProvider(provider, cfg.fallbackToBrowser),
+        };
+      }
+      const things = (((jsonObj.data ?? {}) as Record<string, unknown>).things ?? []) as Array<{
+        data?: { id?: string; name?: string };
+      }>;
+      const commentId = things[0]?.data?.name || things[0]?.data?.id || "";
+      if (!commentId) {
+        return {
+          ok: false,
+          provider,
+          code: "REDDIT_COMMENT_MISSING_ID",
+          errmsg: "Reddit comment response missing id",
+          fallbackToBrowser: false,
         };
       }
       return { ok: true, provider, commentId };
@@ -4705,6 +5005,127 @@ export async function executeLocalOfficialApiPublish(
         url: `https://www.pinterest.com/pin/${pinId}/`,
         scheduled: false,
         metadata: { boardId },
+      };
+    }
+
+    // 7b) Reddit BYO OAuth2 API (/api/submit, zero #hashtags, strict 429/403 stop without DOM fallback)
+    if (provider === "reddit") {
+      const subreddit = (
+        params.subreddit ||
+        (typeof settings.subreddit === "string" ? settings.subreddit : "") ||
+        cfg.defaultSubreddit ||
+        ""
+      )
+        .trim()
+        .replace(/^https?:\/\/(?:www\.|old\.|new\.)?reddit\.com\/r\//i, "")
+        .replace(/^\/?r\//i, "")
+        .replace(/\/.*$/, "")
+        .trim();
+      if (!subreddit) {
+        return {
+          ok: false,
+          provider: "reddit",
+          code: "REDDIT_SUBREDDIT_REQUIRED",
+          errmsg: "Reddit submission requires a target subreddit (pass params.subreddit or settings.subreddit).",
+          fallbackToBrowser: false,
+          errorCategory: "validation",
+        };
+      }
+      const linkUrl = params.link || (typeof settings.url === "string" ? settings.url : "");
+      const postKind: "self" | "link" =
+        params.postKind || (settings.postKind === "link" || (!params.content?.trim() && linkUrl) ? "link" : "self");
+      const form = new URLSearchParams({
+        api_type: "json",
+        sr: subreddit,
+        kind: postKind,
+        title: (params.title || "").trim().slice(0, 300),
+        resubmit: "false",
+        sendreplies: "true",
+      });
+      if (postKind === "link" && linkUrl) {
+        form.set("url", linkUrl.trim());
+      } else {
+        // Never append #hashtags on Reddit (anti-spam rule)
+        form.set("text", (params.content || params.description || "").trim());
+      }
+      const flairId = params.flairId || (typeof settings.flairId === "string" ? settings.flairId.trim() : "");
+      const flairText = params.flairText || (typeof settings.flair === "string" ? settings.flair.trim() : "");
+      if (flairId) form.set("flair_id", flairId);
+      if (flairText) form.set("flair_text", flairText);
+
+      const submitCall = await fetchJsonWith401Retry(cfg, { tokenUrl: params.tokenUrl, fetchFn }, (token) =>
+        fetchFn(`${apiBase}/api/submit`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "user-agent": buildRedditUserAgent(cfg),
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: form.toString(),
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        }),
+      );
+      if (!submitCall.ok) {
+        const err = submitCall.error;
+        const allowFallback = err.status === 429 || err.status === 403 ? false : fallback && err.fallbackToBrowser;
+        return {
+          ok: false,
+          provider: "reddit",
+          code:
+            err.status === 429
+              ? "REDDIT_RATE_LIMITED"
+              : err.status === 403
+                ? "REDDIT_FORBIDDEN"
+                : "REDDIT_SUBMIT_FAILED",
+          ...(err.status ? { status: err.status } : {}),
+          errmsg: err.message,
+          fallbackToBrowser: allowFallback,
+          errorCategory: err.category,
+          needsReauth: err.needsReauth,
+        };
+      }
+
+      const jsonObj = (submitCall.data.json ?? {}) as Record<string, unknown>;
+      const errors = Array.isArray(jsonObj.errors) ? (jsonObj.errors as unknown[]) : [];
+      if (errors.length > 0) {
+        const errMsg = JSON.stringify(errors);
+        const stopFallback = /RATELIMIT|USER_SUSPENDED|BAD_CAPTCHA|FORBIDDEN|SUBREDDIT_NOTALLOWED|NO_TEXT/i.test(
+          errMsg,
+        );
+        return {
+          ok: false,
+          provider: "reddit",
+          code: /RATELIMIT/i.test(errMsg)
+            ? "REDDIT_RATE_LIMITED"
+            : /USER_SUSPENDED/i.test(errMsg)
+              ? "REDDIT_ACCOUNT_SUSPENDED"
+              : "REDDIT_SUBMIT_REJECTED",
+          errmsg: errMsg,
+          fallbackToBrowser: !stopFallback && fallback,
+          errorCategory: /RATELIMIT/i.test(errMsg) ? "rate_limit" : "platform_policy",
+        };
+      }
+
+      const resData = (jsonObj.data ?? {}) as Record<string, unknown>;
+      const postId = typeof resData.id === "string" ? resData.id : typeof resData.name === "string" ? resData.name : "";
+      const url = typeof resData.url === "string" ? resData.url : "";
+      if (!postId && !url) {
+        return {
+          ok: false,
+          provider: "reddit",
+          code: "REDDIT_SUBMIT_MISSING_RECEIPT",
+          errmsg: "Reddit /api/submit returned ok without post id or URL.",
+          fallbackToBrowser: false,
+          errorCategory: "unknown",
+        };
+      }
+      return {
+        ok: true,
+        provider: "reddit",
+        remoteId: postId || url,
+        url: url || `https://www.reddit.com/r/${encodeURIComponent(subreddit)}/comments/${encodeURIComponent(postId)}/`,
+        scheduled: false,
+        metadata: { subreddit, postKind, ...(flairId ? { flairId } : {}) },
       };
     }
 

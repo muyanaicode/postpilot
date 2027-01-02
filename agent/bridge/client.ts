@@ -1501,3 +1501,152 @@ export async function bridgeRoutingPreview(payload: {
     body: JSON.stringify(payload),
   });
 }
+
+export async function bridgeInboundSyncStatus(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/inbound-sync/status");
+}
+
+export async function bridgeInboundSyncConfig(payload: {
+  globalEnabled?: boolean;
+  passiveBrowserCaptureEnabled?: boolean;
+  sourceKind?: string;
+  enabled?: boolean;
+  folderPath?: string;
+  feedUrl?: string;
+  channelId?: string;
+  blueskyActor?: string;
+  ownerWxid?: string;
+  decryptedVaultDir?: string;
+  wechatMpAccountId?: string;
+  wecomCreator?: string;
+  wecomFilterType?: 0 | 1 | 2;
+  pollIntervalMinutes?: number;
+  name?: string;
+  targetPlatforms?: string[];
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/inbound-sync/config", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeInboundSyncRules(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/inbound-sync/rules");
+}
+
+export async function bridgeInboundSyncSaveRule(rule: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/inbound-sync/rules", {
+    method: "POST",
+    body: JSON.stringify(rule),
+  });
+}
+
+export async function bridgeInboundSyncDeleteRule(ruleId: string): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(
+    await ensureBridge(),
+    `/v1/inbound-sync/rules/${encodeURIComponent(ruleId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export async function bridgeInboundSyncPoll(payload?: {
+  sourceKind?: string;
+  ruleId?: string;
+}): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/inbound-sync/poll", {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+export async function bridgeInboundSyncCapture(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/ingest/capture", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bridgeInboundSyncInbox(params?: {
+  status?: string;
+  sourceKind?: string;
+  limit?: number;
+}): Promise<Record<string, unknown>> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set("status", params.status);
+  if (params?.sourceKind) qs.set("sourceKind", params.sourceKind);
+  if (typeof params?.limit === "number" && Number.isFinite(params.limit)) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/inbound-sync/inbox${suffix}`);
+}
+
+export async function bridgeInboundSyncApprove(
+  id: string,
+  payload?: {
+    selectedPlatforms?: string[];
+    overrides?: Record<string, { title?: string; content?: string; tags?: string[] }>;
+    note?: string;
+  },
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(
+    await ensureBridge(),
+    `/v1/inbound-sync/inbox/${encodeURIComponent(id)}/approve`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    },
+  );
+}
+
+export async function bridgeInboundSyncDigest(
+  id: string,
+  payload?: { note?: string },
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(
+    await ensureBridge(),
+    `/v1/inbound-sync/inbox/${encodeURIComponent(id)}/digest`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    },
+  );
+}
+
+export async function bridgeInboundSyncReject(
+  id: string,
+  payload?: { note?: string },
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(
+    await ensureBridge(),
+    `/v1/inbound-sync/inbox/${encodeURIComponent(id)}/reject`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    },
+  );
+}
+
+export async function bridgeInboundSyncCancel(
+  id: string,
+  payload?: { note?: string },
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(
+    await ensureBridge(),
+    `/v1/inbound-sync/inbox/${encodeURIComponent(id)}/cancel`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    },
+  );
+}
+
+export async function bridgeInboundSyncShortcut(): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(await ensureBridge(), "/v1/inbound-sync/shortcut-blueprint");
+}
+
+export async function bridgeInboundSyncAudit(limit?: number): Promise<Record<string, unknown>> {
+  const suffix =
+    typeof limit === "number" && Number.isFinite(limit) ? `?limit=${encodeURIComponent(String(limit))}` : "";
+  return request<Record<string, unknown>>(await ensureBridge(), `/v1/inbound-sync/audit${suffix}`);
+}

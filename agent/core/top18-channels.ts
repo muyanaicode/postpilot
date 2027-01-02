@@ -391,7 +391,7 @@ export const TOP_18_CORE_CHANNELS: readonly CoreChannelDefinition[] = Object.fre
     legacyPlatformKeys: ["DYNAMIC_REDDIT", "ARTICLE_REDDIT"],
     aliases: ["reddit"],
     defaultTier: "channel_b_local_extension",
-    officialApiAvailable: false,
+    officialApiAvailable: true,
     forceCloudOAuth: false,
     domInjectionBlockedByDefault: false,
     preferNativeSchedule: false,
@@ -399,7 +399,7 @@ export const TOP_18_CORE_CHANNELS: readonly CoreChannelDefinition[] = Object.fre
     xLinkTaxSensitive: false,
     adapterFiles: ["src/sync/dynamic/reddit.ts"],
     deprecatedLongTail: false,
-    shortHint: "Runs cleanly via your local companion browser session.",
+    shortHint: "Supports local BYO Reddit OAuth2 API (strict 429/403 stop) and hardened Shreddit DOM fallback.",
   },
   {
     id: "substack",

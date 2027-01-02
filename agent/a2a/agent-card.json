@@ -1,7 +1,7 @@
 {
   "name": "PostPilot Agent",
   "description": "PostPilot v1.1 多渠道适配、Ed25519 云端签名 DOM Recipes 热更新、静默排期发布与 CDP/biliup 双引擎调度",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "url": "http://127.0.0.1:8796",
   "capabilities": {
     "streaming": false,
@@ -171,6 +171,13 @@
       "description": "预览三层混合发布路由（官方 API A / 本地浏览器 B / 24/7 云端静态住宅 IP 容器 C）、查询云端拉取器状态及管理住宅 IP 槽位（含 LinkedIn 防封锁、X 外链省 $0.20 与离线自动切换）",
       "tags": ["hybrid", "routing", "cloud-residential", "cloud-runner", "channel-c"],
       "examples": ["预览这条带外链的 X 帖子走哪一层执行", "查看云端 24/7 静态住宅 IP 容器槽位状态"]
+    },
+    {
+      "id": "inbound-auto-sync",
+      "name": "源端感知与跨平台自动同步",
+      "description": "感知微信朋友圈、企业微信、公众号、RSS/Substack/YouTube、Bluesky/Threads、Webhook/iOS 快捷指令与浏览器被动捕获，经 Fail-Closed 隐私门禁与 3 层防回声防火墙，按三通道（即时随手发/黄金时段/素材沉淀）自动编排并跨平台同步",
+      "tags": ["inbound-sync", "echosync", "moments", "rss", "webhook", "anti-echo"],
+      "examples": ["查看源端自动同步状态与收件箱待审条目", "将这条朋友圈内容捕获并跨平台同步到小红书和 X"]
     }
   ]
 }

@@ -17,6 +17,7 @@ import {
   PenLine,
   Plus,
   RefreshCw,
+  Repeat,
   Search,
   Settings,
   Smartphone,
@@ -27,7 +28,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { type ClipboardEvent as ReactClipboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type ClipboardEvent as ReactClipboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AiImageDialog, { type ImageTarget } from "~components/AiImageDialog";
 import TabsManager from "~components/Sidepanel/Tabs/TabsManager";
 import ExtraInfoConfig from "~components/Sync/ExtraInfoConfig";
@@ -104,6 +105,7 @@ import { EXTRA_CONFIG_STORAGE_KEY } from "~sync/extraconfig";
 import { publicationUrl } from "../../agent/core/publication";
 import PlatformLogo from "./PlatformLogo";
 import WorkspaceAgents from "./WorkspaceAgents";
+import WorkspaceAutoSync from "./WorkspaceAutoSync";
 import WorkspaceCalendar, { type CalendarJob } from "./WorkspaceCalendar";
 import WorkspaceDetails, { type CoverRole } from "./WorkspaceDetails";
 import WorkspaceGuide from "./WorkspaceGuide";
@@ -134,6 +136,7 @@ const NAV = {
   workbench: "wsWorkbench",
   calendar: "wsCalendarNav",
   materials: "wsMaterialsNav",
+  autosync: "wsAutoSyncNav",
   drafts: "wsDrafts",
   channels: "wsChannels",
   images: "wsImages",
@@ -246,6 +249,7 @@ export default function Workspace() {
   const [calendarJobs, setCalendarJobs] = useState<CalendarJob[]>([]);
   const [calendarLoading, setCalendarLoading] = useState(false);
   const [materialsLoading, setMaterialsLoading] = useState(false);
+  const [autoSyncPendingCount, setAutoSyncPendingCount] = useState(0);
   const [followUpComments, setFollowUpComments] = useState<
     Array<{ id: string; content: string; delayMinutes: number }>
   >([]);
@@ -565,6 +569,23 @@ export default function Workspace() {
     () => platforms.map((platform) => ({ ...platform, platformName: translatePlatformName(platform.platformName) })),
     [platforms, locale],
   );
+  const autoSyncPlatforms = useMemo(
+    () => localized.map((platform) => ({ key: platform.name, label: platform.platformName })),
+    [localized],
+  );
+  const autoSyncBridgeRequest = useCallback(
+    async <T = unknown>(path: string, init?: { method?: string; body?: unknown }): Promise<T> => {
+      const rawMethod = (init?.method ?? "GET").toUpperCase();
+      const method: "GET" | "POST" | "PATCH" | "DELETE" =
+        rawMethod === "POST" || rawMethod === "PATCH" || rawMethod === "DELETE" ? rawMethod : "GET";
+      const res = await callBridgeProxy<T>(method, path, init?.body);
+      if (!res.ok) {
+        throw new Error(res.error || (res.offline ? "LOCAL_BRIDGE_OFFLINE" : "BRIDGE_REQUEST_FAILED"));
+      }
+      return res.result as T;
+    },
+    [],
+  );
   const byId = useMemo(() => new Map(localized.map((platform) => [platform.name, platform])), [localized]);
   const selected = draft?.platforms ?? [];
   const unverifiedAutoTargets = draft?.autoPublish ? unverifiedAutoPublishPlatforms(selected) : [];
@@ -834,6 +855,23 @@ export default function Workspace() {
     if (!bridgeOnline) return;
     void refreshCalendarJobs();
     void refreshMaterialsAndVoice();
+    let active = true;
+    void callBridgeProxy<{
+      store?: { inbox?: Array<{ status?: string }> };
+      status?: { inbox?: Array<{ status?: string }> };
+      inbox?: Array<{ status?: string }>;
+    }>("GET", "/v1/inbound-sync/status").then((res) => {
+      if (!active || !res.ok || !res.result) return;
+      const inbox = res.result.store?.inbox ?? res.result.status?.inbox ?? res.result.inbox;
+      if (Array.isArray(inbox)) {
+        setAutoSyncPendingCount(
+          inbox.filter((item) => item?.status === "pending_review" || item?.status === "grace_waiting").length,
+        );
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [bridgeOnline]);
 
   useEffect(() => {
@@ -1634,8 +1672,8 @@ export default function Workspace() {
             digest: snapshot.description ?? "",
             author: snapshot.author,
             category: snapshot.category,
-            original: snapshot.original,
-            allowComment: snapshot.allowComment,
+            original: snapshot.original ?? true,
+            allowComment: snapshot.allowComment ?? true,
             htmlContent: articleHtml(snapshot, mediaUrls),
             markdownContent: articleMarkdown(snapshot, mediaUrls),
             cover,
@@ -2176,6 +2214,7 @@ export default function Workspace() {
     ["workbench", PenLine],
     ["calendar", Calendar],
     ["materials", Layers],
+    ["autosync", Repeat],
     ["channels", Grid2X2],
     ["drafts", Files],
     ["images", Images],
@@ -2242,7 +2281,9 @@ export default function Workspace() {
             ? [id, t(NAV[id]), "calendar", "schedule", "日历", "排期", "节气"]
             : id === "materials"
               ? [id, t(NAV[id]), "materials", "voice", "memory", "素材库", "品牌人设", "风格记忆"]
-              : [id, t(NAV[id])],
+              : id === "autosync"
+                ? [id, t(NAV[id]), "autosync", "同步", "朋友圈", "echo", "inbound", "rss"]
+                : [id, t(NAV[id])],
         onSelect: () => void navigate(id),
       })),
       {
@@ -2592,7 +2633,14 @@ export default function Workspace() {
           </div>
           <nav aria-label={t("wsNavigation")}>
             {navItems.map(([id, Icon]) => {
-              const badgeCount = id === "calendar" ? activeScheduledCount : id === "materials" ? libraryItemCount : 0;
+              const badgeCount =
+                id === "calendar"
+                  ? activeScheduledCount
+                  : id === "materials"
+                    ? libraryItemCount
+                    : id === "autosync"
+                      ? autoSyncPendingCount
+                      : 0;
               return (
                 <button
                   type="button"
@@ -4033,6 +4081,14 @@ export default function Workspace() {
                 )}
                 {nav === "calendar" && renderCalendarPanel()}
                 {nav === "materials" && renderMaterialsPanel()}
+                {nav === "autosync" && (
+                  <WorkspaceAutoSync
+                    isEn={!isZhLocale}
+                    bridgeRequest={autoSyncBridgeRequest}
+                    availablePlatforms={autoSyncPlatforms}
+                    onCountChange={setAutoSyncPendingCount}
+                  />
+                )}
                 {nav === "drafts" && (
                   <section>
                     <div className="pp-subtabs" role="tablist" aria-label={isZhLocale ? "内容库视图" : "Library views"}>

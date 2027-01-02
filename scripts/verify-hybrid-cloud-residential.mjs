@@ -611,15 +611,16 @@ try {
     }
   });
 
-  // 4. 57 Annotated MCP Tools + 26/26 A2A Parity + CLI Colon Commands + Skill Manifest
-  await runSection("4_mcp_57_tools_a2a_26_parity_and_cli", async () => {
+  // 4. 61 Annotated MCP Tools + 27/27 A2A Parity + CLI Colon Commands + Skill Manifest
+  await runSection("4_mcp_61_tools_a2a_27_parity_and_cli", async () => {
     const mcpSrc = await readFile(join(REPO_ROOT, "agent/mcp/server.ts"), "utf8");
     const toolNames = [...mcpSrc.matchAll(/name:\s*"(postpilot_[^"]+)"/g)].map((m) => m[1]);
-    assert.equal(toolNames.length, 57, `Expected exactly 57 MCP tools, got ${toolNames.length}`);
+    assert.equal(toolNames.length, 61, `Expected exactly 61 MCP tools, got ${toolNames.length}`);
     for (const expected of [
       "postpilot_hybrid_route_preview",
       "postpilot_cloud_runner_status",
       "postpilot_cloud_residential_slots",
+      "postpilot_inbound_sync_status",
     ]) {
       assert.ok(toolNames.includes(expected), `Missing required MCP tool: ${expected}`);
     }
@@ -627,7 +628,7 @@ try {
     assert.ok(mcpSrc.includes("destructiveHint"));
     assert.ok(mcpSrc.includes("idempotentHint"));
 
-    // Live MCP stdio tools/list check confirming all 57 tools carry safety annotations
+    // Live MCP stdio tools/list check confirming all 61 tools carry safety annotations
     const mcpProc = spawn(process.execPath, [resolve(REPO_ROOT, "agent/dist/mcp/server.js")], {
       env: { ...process.env, POSTPILOT_HOME: tempHome, POSTPILOT_ALLOW_AUTO_OFFLINE_CLOUD_FAILOVER: "1" },
       stdio: ["pipe", "pipe", "pipe"],
@@ -667,7 +668,7 @@ try {
       mcpProc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`);
       const listResp = await waitForId(2);
       const liveTools = listResp.result.tools;
-      assert.equal(liveTools.length, 57, `Expected 57 live MCP tools, got ${liveTools.length}`);
+      assert.equal(liveTools.length, 61, `Expected 61 live MCP tools, got ${liveTools.length}`);
       for (const t of liveTools) {
         assert.equal(typeof t.annotations?.readOnlyHint, "boolean", `Tool ${t.name} missing readOnlyHint`);
         assert.equal(typeof t.annotations?.destructiveHint, "boolean", `Tool ${t.name} missing destructiveHint`);
@@ -698,7 +699,7 @@ try {
       mcpProc.kill("SIGTERM");
     }
 
-    // 26/26 A2A parity
+    // 27/27 A2A parity
     const cardRaw = JSON.parse(await readFile(join(REPO_ROOT, "agent/a2a/agent-card.json"), "utf8"));
     const a2aSrc = await readFile(join(REPO_ROOT, "agent/a2a/server.ts"), "utf8");
     const cardIds = cardRaw.skills.map((s) => s.id).sort();
@@ -706,8 +707,9 @@ try {
     assert.ok(serverSkillsBlock, "Missing AGENT_CARD.skills in agent/a2a/server.ts");
     const serverIds = [...serverSkillsBlock[1].matchAll(/id:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
     assert.deepEqual(cardIds, serverIds, "A2A agent-card.json and server.ts skills must match 1:1");
-    assert.equal(cardIds.length, 26, `Expected 26 A2A skills, got ${cardIds.length}`);
+    assert.equal(cardIds.length, 27, `Expected 27 A2A skills, got ${cardIds.length}`);
     assert.ok(cardIds.includes("hybrid-cloud-residential-routing"));
+    assert.ok(cardIds.includes("inbound-auto-sync"));
 
     // CLI routing:preview & cloud:status smoke
     const cliJs = resolve(REPO_ROOT, "agent/dist/cli.js");

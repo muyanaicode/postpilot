@@ -1275,6 +1275,9 @@
   "wsMaterialsNav": {
     "message": "Materials & Voice"
   },
+  "wsAutoSyncNav": {
+    "message": "Auto-Sync"
+  },
   "wsQuickJumpPill": {
     "message": "Quick jump"
   },
